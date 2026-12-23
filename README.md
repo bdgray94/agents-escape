@@ -52,13 +52,23 @@ pip install -r requirements.txt
 python run_server.py
 ```
 
-**Connect to a Local GPU LLM (`llama-server` Vulkan or Ollama):**
+**Connect to a Local GPU LLM (Ollama, `llama-server`, or LM Studio):**
+- By default (`AE_LLM_PROVIDER=auto`), `python run_server.py` **automatically discovers** Ollama (`http://127.0.0.1:11434`), `llama-server` (`http://127.0.0.1:8080/v1`), or LM Studio (`http://127.0.0.1:1234/v1`) and selects the best installed chat model (preferring `qwen3.5` / `qwen3` / `qwen2.5` / `llama`).
+- For **Ollama + Qwen 3 / Qwen 3.5**, the server automatically uses Ollama's native `/api/chat` endpoint with `think: false` so reasoning models produce fast JSON game decisions instead of burning tokens on hidden `<think>` output.
+- You can optionally pin a model or endpoint via `server/.env` (works on Windows, macOS, and Linux):
+```env
+# server/.env (optional)
+AE_LLM_PROVIDER=ollama
+AE_LLM_BASE_URL=http://127.0.0.1:11434
+AE_LLM_MODEL=qwen3.5
+```
+- Or via shell env vars:
 ```bash
-# Example using llama.cpp llama-server on http://127.0.0.1:8080/v1 (auto-detected by default!)
-AE_LLM_PROVIDER=auto AE_LLM_BASE_URL=http://127.0.0.1:8080/v1 AE_LLM_MODEL=qwen2.5-14b python run_server.py
+# Linux / macOS
+AE_LLM_PROVIDER=ollama AE_LLM_MODEL=qwen3.5 python run_server.py
 
-# Example using Ollama on http://127.0.0.1:11434/v1
-AE_LLM_PROVIDER=openai_compat AE_LLM_BASE_URL=http://127.0.0.1:11434/v1 AE_LLM_MODEL=qwen2.5:7b python run_server.py
+# Windows PowerShell
+$env:AE_LLM_PROVIDER="ollama"; $env:AE_LLM_MODEL="qwen3.5"; python run_server.py
 ```
 
 **Access from another device on your LAN or Tailscale (e.g., Windows PC or Pixel phone):**

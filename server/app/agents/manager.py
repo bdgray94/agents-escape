@@ -112,7 +112,8 @@ class AgentManager:
         self.engine.set_agent_metrics_provider(self.get_metrics)
 
     async def initialize(self, spawn_initial_if_empty: bool = True) -> None:
-        """Load persisted AI profiles from SQLite, and optionally spawn the starter arrival batch."""
+        """Probe local LLM server, load persisted AI profiles, and optionally spawn the starter batch."""
+        await self.llm.probe()
         await self.reload_from_db()
 
         existing_ai = [
@@ -965,6 +966,7 @@ class AgentManager:
         return {
             "active_agents": len(self.profiles),
             "provider": self.llm.provider_name,
+            "llm_last_error": self.llm.last_error,
             "embedder": self.embedder.backend_name,
             "queue_depth": len(self._pending_priority),
             "in_flight": len(self._in_flight),

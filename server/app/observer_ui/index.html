@@ -748,7 +748,8 @@
       aiCountEl.textContent = String(aiActive);
       if (metrics.provider) {
         llmProviderBadge.textContent = metrics.provider;
-        llmMetricsLine.textContent = `Queue: ${metrics.queue_depth || 0} (in-flight ${metrics.in_flight || 0}) • Decisions: ${metrics.total_decisions || 0} • Reflections: ${metrics.total_reflections || 0} • Avg: ${metrics.avg_latency_ms || 0}ms`;
+        const errHint = metrics.llm_last_error ? ` • Note: ${metrics.llm_last_error}` : '';
+        llmMetricsLine.textContent = `Queue: ${metrics.queue_depth || 0} (in-flight ${metrics.in_flight || 0}) • Decisions: ${metrics.total_decisions || 0} • Reflections: ${metrics.total_reflections || 0} • Avg: ${metrics.avg_latency_ms || 0}ms${errHint}`;
       }
 
       const mindsActive = document.getElementById('tab-minds').classList.contains('active');

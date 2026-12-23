@@ -13,6 +13,28 @@ DEFAULT_NPCS_PATH = WORLD_DATA_DIR / "npcs.json"
 DEFAULT_DB_PATH = PROJECT_ROOT / "server" / "data" / "world.db"
 
 
+def _load_dotenv_files() -> None:
+    """Load simple KEY=VALUE lines from server/.env or .env without overriding shell env vars."""
+    for env_path in (PROJECT_ROOT / "server" / ".env", PROJECT_ROOT / ".env"):
+        if not env_path.is_file():
+            continue
+        try:
+            for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip()
+                val = val.strip().strip('"').strip("'")
+                if key:
+                    os.environ.setdefault(key, val)
+        except OSError:
+            continue
+
+
+_load_dotenv_files()
+
+
 class ServerConfig(BaseModel):
     """Runtime settings for the headless World Simulation Server."""
 
@@ -73,23 +95,30 @@ class ServerConfig(BaseModel):
     nearby_radius: int = 64
 
     # Stage 3: Autonomous AI Inhabitants, Local LLM & Scheduler (§7, §17 #9-10)
-    # llm_provider: 'auto' (probe local OpenAI-compatible server, fallback to mock),
-    #               'openai_compat' (llama-server / Ollama / LM Studio), or 'mock'
+    # llm_provider: 'auto' (auto-detect Ollama / llama-server / LM Studio, fallback to mock),
+    #               'ollama', 'openai_compat', or 'mock'
     llm_provider: str = Field(
         default_factory=lambda: os.getenv("AE_LLM_PROVIDER", "auto")
     )
+    # Empty default auto-probes Ollama (:11434), llama-server (:8080/v1), and LM Studio (:1234/v1)
     llm_base_url: str = Field(
-        default_factory=lambda: os.getenv("AE_LLM_BASE_URL", "http://127.0.0.1:8080/v1")
+        default_factory=lambda: os.getenv("AE_LLM_BASE_URL", "")
     )
+    # 'auto' picks the best loaded chat model (preferring qwen3.5/qwen3/qwen2.5/llama);
+    # short prefixes like 'qwen3.5' automatically match tags like 'qwen3.5:9b' or 'qwen3.5:latest'
     llm_model: str = Field(
-        default_factory=lambda: os.getenv("AE_LLM_MODEL", "local-model")
+        default_factory=lambda: os.getenv("AE_LLM_MODEL", "auto")
     )
     llm_api_key: str = Field(
         default_factory=lambda: os.getenv("AE_LLM_API_KEY", "not-needed")
     )
     llm_timeout_seconds: float = Field(
-        default_factory=lambda: float(os.getenv("AE_LLM_TIMEOUT", "25.0")),
+        default_factory=lambda: float(os.getenv("AE_LLM_TIMEOUT", "60.0")),
         gt=1.0,
+    )
+    # Disable thinking mode by default on reasoning models (Qwen 3 / Qwen 3.5) for fast JSON decisions
+    llm_disable_thinking: bool = Field(
+        default_factory=lambda: os.getenv("AE_LLM_THINK", "0") != "1"
     )
     llm_max_concurrent: int = Field(
         default_factory=lambda: int(os.getenv("AE_LLM_MAX_CONCURRENT", "2")),

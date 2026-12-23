@@ -22,10 +22,97 @@ from app.llm.schemas import (
 logger = logging.getLogger("agents_escape.llm")
 
 _JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+
+_VALID_ACTIONS: frozenset[str] = frozenset(
+    {
+        "move_to",
+        "gather",
+        "attack",
+        "flee",
+        "eat",
+        "equip",
+        "pickup",
+        "interact",
+        "rest",
+        "bank_deposit",
+        "give_item",
+        "say",
+        "whisper",
+        "stop",
+        "idle",
+    }
+)
+
+_ACTION_ALIASES: dict[str, str] = {
+    "move": "move_to",
+    "walk": "move_to",
+    "walk_to": "move_to",
+    "go": "move_to",
+    "go_to": "move_to",
+    "explore": "move_to",
+    "chop": "gather",
+    "mine": "gather",
+    "fish": "gather",
+    "harvest": "gather",
+    "fight": "attack",
+    "hit": "attack",
+    "run": "flee",
+    "retreat": "flee",
+    "escape": "flee",
+    "heal": "rest",
+    "sleep": "rest",
+    "pick_up": "pickup",
+    "take": "pickup",
+    "loot": "pickup",
+    "talk": "say",
+    "speak": "say",
+    "chat": "say",
+    "reply": "say",
+    "give": "give_item",
+    "deposit": "bank_deposit",
+    "bank": "bank_deposit",
+    "read": "interact",
+    "use": "interact",
+    "wait": "idle",
+    "none": "idle",
+    "nothing": "idle",
+}
+
+_EMBED_MODEL_HINTS: tuple[str, ...] = (
+    "embed",
+    "bge-",
+    "nomic-embed",
+    "mxbai-embed",
+    "arctic-embed",
+    "e5-",
+    "rerank",
+)
+
+_PREFERRED_CHAT_HINTS: tuple[str, ...] = (
+    "qwen3.5",
+    "qwen3",
+    "qwen2.5",
+    "qwen",
+    "llama",
+    "mistral",
+    "gemma",
+    "deepseek",
+    "phi",
+)
+
+
+def _strip_thinking_tags(raw_text: str) -> str:
+    text = _THINK_BLOCK_RE.sub("", raw_text).strip()
+    # If a model ran out of tokens inside an unclosed <think> block, keep only anything before it
+    idx = text.lower().find("<think>")
+    if idx != -1:
+        text = text[:idx].strip()
+    return text
 
 
 def _extract_json_dict(raw_text: str) -> dict[str, Any]:
-    text = raw_text.strip()
+    text = _strip_thinking_tags(raw_text)
     if text.startswith("```"):
         text = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
@@ -43,12 +130,129 @@ def _extract_json_dict(raw_text: str) -> dict[str, Any]:
     raise ValueError("LLM response did not contain a valid JSON object.")
 
 
+def _opt_str(val: Any, max_len: int) -> str | None:
+    if val is None:
+        return None
+    s = str(val).strip()
+    if not s or s.lower() in ("null", "none"):
+        return None
+    return s[:max_len]
+
+
+def _coerce_decision_dict(raw: dict[str, Any]) -> dict[str, Any]:
+    """Sanitize minor local-LLM JSON quirks before strict Pydantic validation."""
+    thought = str(raw.get("thought") or "").strip()[:400]
+    speech = _opt_str(raw.get("speech"), 240)
+    speech_target_id = _opt_str(raw.get("speech_target_id"), 128)
+    whisper_target_id = _opt_str(raw.get("whisper_target_id"), 128)
+    whisper_message = _opt_str(raw.get("whisper_message"), 240)
+    goal_update = _opt_str(raw.get("goal_update"), 160)
+    memory_note = _opt_str(raw.get("memory_note"), 240)
+
+    raw_action = str(raw.get("action") or "idle").strip().lower()
+    if raw_action not in _VALID_ACTIONS:
+        raw_action = _ACTION_ALIASES.get(raw_action, "idle")
+
+    raw_params = raw.get("action_params")
+    action_params: dict[str, Any] = dict(raw_params) if isinstance(raw_params, dict) else {}
+
+    # Normalize common LLM parameter naming slips
+    if raw_action == "say":
+        if "message" not in action_params:
+            msg = action_params.pop("text", None) or action_params.pop("msg", None) or speech
+            if msg:
+                action_params["message"] = str(msg)[:240]
+        if speech_target_id and "target_id" not in action_params:
+            action_params["target_id"] = speech_target_id
+    elif raw_action == "whisper":
+        if "message" not in action_params and whisper_message:
+            action_params["message"] = whisper_message
+        if "target_id" not in action_params and whisper_target_id:
+            action_params["target_id"] = whisper_target_id
+    elif raw_action in ("gather", "attack", "interact"):
+        if "target_id" not in action_params:
+            for alt in ("id", "target", "object_id", "entity_id"):
+                if alt in action_params and action_params[alt]:
+                    action_params["target_id"] = str(action_params.pop(alt))
+                    break
+        action_params.setdefault("auto_approach", True)
+    elif raw_action == "pickup":
+        if "loot_id" not in action_params:
+            for alt in ("target_id", "id", "item_id"):
+                if alt in action_params and action_params[alt]:
+                    action_params["loot_id"] = str(action_params.pop(alt))
+                    break
+        action_params.setdefault("auto_approach", True)
+    elif raw_action == "move_to":
+        for coord in ("x", "y"):
+            if coord in action_params:
+                try:
+                    action_params[coord] = int(float(action_params[coord]))
+                except (TypeError, ValueError):
+                    pass
+
+    social_impression = None
+    raw_si = raw.get("social_impression")
+    if isinstance(raw_si, dict):
+        tid = _opt_str(raw_si.get("target_id"), 128)
+        if tid:
+            def _clamp_delta(v: Any) -> float:
+                try:
+                    return max(-0.25, min(0.25, float(v)))
+                except (TypeError, ValueError):
+                    return 0.0
+
+            social_impression = {
+                "target_id": tid,
+                "trust_delta": _clamp_delta(raw_si.get("trust_delta", 0.0)),
+                "affinity_delta": _clamp_delta(raw_si.get("affinity_delta", 0.0)),
+                "note": str(raw_si.get("note") or "").strip()[:200],
+            }
+
+    return {
+        "thought": thought,
+        "speech": speech,
+        "speech_target_id": speech_target_id,
+        "whisper_target_id": whisper_target_id,
+        "whisper_message": whisper_message,
+        "action": raw_action,
+        "action_params": action_params,
+        "goal_update": goal_update,
+        "memory_note": memory_note,
+        "social_impression": social_impression,
+    }
+
+
+def _coerce_reflection_dict(raw: dict[str, Any]) -> dict[str, Any]:
+    summary = str(raw.get("consolidated_summary") or "Reflected quietly on recent days in Ashbrook Vale.").strip()[:400]
+    if not summary:
+        summary = "Reflected quietly on recent days in Ashbrook Vale."
+    raw_deltas = raw.get("trait_deltas")
+    deltas: dict[str, float] = {}
+    if isinstance(raw_deltas, dict):
+        for k, v in raw_deltas.items():
+            try:
+                deltas[str(k)] = max(-0.05, min(0.05, float(v)))
+            except (TypeError, ValueError):
+                continue
+    return {
+        "consolidated_summary": summary,
+        "trait_deltas": deltas,
+        "new_goal": _opt_str(raw.get("new_goal"), 160),
+    }
+
+
 class BaseLLMProvider(ABC):
-    """Swappable LLM provider interface supporting llama.cpp, Ollama, LM Studio, or Mock (§7.1)."""
+    """Swappable LLM provider interface supporting Ollama, llama.cpp, LM Studio, or Mock (§7.1)."""
+
+    last_error: str | None = None
 
     @property
     @abstractmethod
     def provider_name(self) -> str: ...
+
+    async def probe(self) -> bool:
+        return True
 
     @abstractmethod
     async def decide(
@@ -66,45 +270,257 @@ class BaseLLMProvider(ABC):
 
 class OpenAICompatibleLLMProvider(BaseLLMProvider):
     """
-    Speaks standard OpenAI-compatible HTTP (`/v1/chat/completions`) to `llama-server`
-    (Vulkan on RX 6700 XT), Ollama, LM Studio, or vLLM with JSON-Schema constrained outputs.
+    Speaks both:
+      - Native Ollama HTTP (`/api/tags` + `/api/chat` with `"think": false` so Qwen 3 / Qwen 3.5
+        never burn their token budget in hidden reasoning and return empty content!)
+      - Standard OpenAI-compatible HTTP (`/v1/models` + `/v1/chat/completions`) for `llama-server`,
+        LM Studio, vLLM, etc.
+    Supports automatic local endpoint discovery and fuzzy model-tag resolution (e.g. `qwen3.5` -> `qwen3.5:9b`).
     """
 
     def __init__(
         self,
-        base_url: str,
-        model: str,
+        base_url: str = "",
+        model: str = "auto",
         api_key: str = "not-needed",
-        timeout_seconds: float = 25.0,
+        timeout_seconds: float = 60.0,
+        disable_thinking: bool = True,
+        force_ollama: bool = False,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
-        self.model = model
+        self.configured_base_url = base_url.strip().rstrip("/")
+        self.configured_model = model.strip() or "auto"
         self.api_key = api_key
+        self.disable_thinking = disable_thinking
+        self.force_ollama = force_ollama
+
+        # Resolved connection details (populated by health_check/probe)
+        self._backend_kind: str = "ollama" if force_ollama else "openai_compat"
+        self._ollama_root: str = (
+            self._strip_v1(self.configured_base_url) if self.configured_base_url else "http://127.0.0.1:11434"
+        )
+        self._openai_base_url: str = (
+            self._ensure_v1(self.configured_base_url) if self.configured_base_url else "http://127.0.0.1:8080/v1"
+        )
+        self._active_model: str = self.configured_model
+        self._probed: bool = False
+        self.last_error: str | None = None
+
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(timeout_seconds),
             headers={"Authorization": f"Bearer {api_key}"},
         )
 
+    @staticmethod
+    def _strip_v1(url: str) -> str:
+        clean = url.rstrip("/")
+        if clean.endswith("/v1"):
+            return clean[:-3]
+        return clean
+
+    @staticmethod
+    def _ensure_v1(url: str) -> str:
+        clean = url.rstrip("/")
+        if clean.endswith("/v1"):
+            return clean
+        return f"{clean}/v1"
+
+    @property
+    def base_url(self) -> str:
+        return self._ollama_root if self._backend_kind == "ollama" else self._openai_base_url
+
+    @property
+    def model(self) -> str:
+        return self._active_model
+
     @property
     def provider_name(self) -> str:
-        return f"openai_compat:{self.model}"
+        prefix = "ollama" if self._backend_kind == "ollama" else "openai_compat"
+        return f"{prefix}:{self._active_model}"
+
+    @staticmethod
+    def _select_model(requested: str, available: list[str]) -> str | None:
+        if not available:
+            return None
+        req = requested.strip()
+        req_lower = req.lower()
+
+        # Auto-pick best installed chat model when unspecified
+        if req_lower in ("", "auto", "local-model"):
+            chat_models = [
+                m for m in available if not any(h in m.lower() for h in _EMBED_MODEL_HINTS)
+            ]
+            pool = chat_models or available
+            for hint in _PREFERRED_CHAT_HINTS:
+                for m in pool:
+                    if hint in m.lower():
+                        return m
+            return pool[0]
+
+        # 1. Exact match
+        for m in available:
+            if m.lower() == req_lower:
+                return m
+        # 2. Match `:latest`
+        for m in available:
+            if m.lower() == f"{req_lower}:latest":
+                return m
+        # 3. Tag prefix match (e.g. "qwen3.5" -> "qwen3.5:9b" or "qwen3.5:4b")
+        for m in available:
+            if m.lower().startswith(f"{req_lower}:"):
+                return m
+        # 4. Substring match
+        for m in available:
+            if req_lower in m.lower():
+                return m
+        return None
+
+    async def _probe_ollama(self, root_url: str) -> list[str] | None:
+        try:
+            res = await self._client.get(f"{root_url.rstrip('/')}/api/tags", timeout=2.5)
+            if res.status_code != 200:
+                return None
+            data = res.json()
+            if isinstance(data, dict) and isinstance(data.get("models"), list):
+                return [
+                    str(m.get("name") or m.get("model") or "").strip()
+                    for m in data["models"]
+                    if isinstance(m, dict) and (m.get("name") or m.get("model"))
+                ]
+        except Exception:
+            return None
+        return None
+
+    async def _probe_openai_models(self, v1_url: str) -> list[str] | None:
+        try:
+            res = await self._client.get(f"{v1_url.rstrip('/')}/models", timeout=2.5)
+            if res.status_code != 200:
+                return None
+            data = res.json()
+            if isinstance(data, dict) and isinstance(data.get("data"), list):
+                return [
+                    str(m.get("id", "")).strip()
+                    for m in data["data"]
+                    if isinstance(m, dict) and m.get("id")
+                ]
+            return []
+        except Exception:
+            return None
 
     async def health_check(self) -> bool:
-        try:
-            res = await self._client.get(f"{self.base_url}/models", timeout=2.0)
-            return res.status_code == 200
-        except Exception:
-            return False
+        self._probed = True
+        self.last_error = None
 
-    async def _chat_json(
+        candidates: list[str]
+        if self.configured_base_url:
+            candidates = [self.configured_base_url]
+        elif self.force_ollama:
+            candidates = ["http://127.0.0.1:11434"]
+        else:
+            # Zero-config local discovery: Ollama -> llama-server -> LM Studio
+            candidates = [
+                "http://127.0.0.1:11434",
+                "http://127.0.0.1:8080/v1",
+                "http://127.0.0.1:1234/v1",
+            ]
+
+        for cand in candidates:
+            root = self._strip_v1(cand)
+            # 1. Check native Ollama endpoint first (needed for reliable Qwen 3 / 3.5 `think: false`)
+            ollama_models = await self._probe_ollama(root)
+            if ollama_models is not None:
+                chosen = self._select_model(self.configured_model, ollama_models)
+                if chosen is None:
+                    self.last_error = (
+                        f"Ollama at {root} is reachable, but model '{self.configured_model}' "
+                        f"was not found (installed: {', '.join(ollama_models) or 'none'})."
+                    )
+                    logger.warning("%s", self.last_error)
+                    return False
+                self._backend_kind = "ollama"
+                self._ollama_root = root
+                self._active_model = chosen
+                return True
+
+            if self.force_ollama:
+                continue
+
+            # 2. Check OpenAI-compatible `/v1/models`
+            v1_url = self._ensure_v1(cand)
+            oai_models = await self._probe_openai_models(v1_url)
+            if oai_models is not None:
+                chosen = self._select_model(self.configured_model, oai_models)
+                if chosen is None:
+                    # Some llama-server setups return an empty model list or single alias; allow fallback
+                    if not oai_models:
+                        chosen = "local-model" if self.configured_model in ("", "auto") else self.configured_model
+                    else:
+                        self.last_error = (
+                            f"OpenAI-compatible server at {v1_url} is reachable, but model "
+                            f"'{self.configured_model}' was not found (available: {', '.join(oai_models)})."
+                        )
+                        logger.warning("%s", self.last_error)
+                        return False
+                self._backend_kind = "openai_compat"
+                self._openai_base_url = v1_url
+                self._active_model = chosen
+                return True
+
+        self.last_error = f"No local LLM server reachable (checked: {', '.join(candidates)})."
+        return False
+
+    async def probe(self) -> bool:
+        return await self.health_check()
+
+    async def _chat_json_ollama(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        schema_dict: dict[str, Any],
+        max_tokens: int,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": self._active_model,
+            "stream": False,
+            "format": schema_dict,
+            "options": {
+                "temperature": 0.7,
+                "num_predict": max_tokens,
+            },
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        if self.disable_thinking:
+            payload["think"] = False
+
+        url = f"{self._ollama_root}/api/chat"
+        res = await self._client.post(url, json=payload)
+        if res.status_code >= 400:
+            # Fallback 1: simplify structured format to plain "json"
+            payload["format"] = "json"
+            res = await self._client.post(url, json=payload)
+        if res.status_code >= 400 and "think" in payload:
+            # Fallback 2: older Ollama versions that don't accept the `think` field
+            payload.pop("think", None)
+            res = await self._client.post(url, json=payload)
+        res.raise_for_status()
+        data = res.json()
+        msg = data.get("message") or {}
+        content = str(msg.get("content") or "")
+        if not content.strip() and msg.get("thinking"):
+            content = str(msg["thinking"])
+        return _extract_json_dict(content)
+
+    async def _chat_json_openai(
         self,
         system_prompt: str,
         user_prompt: str,
         response_format: dict[str, Any],
-        max_tokens: int = 260,
+        max_tokens: int,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": self._active_model,
             "temperature": 0.7,
             "max_tokens": max_tokens,
             "messages": [
@@ -113,27 +529,53 @@ class OpenAICompatibleLLMProvider(BaseLLMProvider):
             ],
             "response_format": response_format,
         }
-        res = await self._client.post(f"{self.base_url}/chat/completions", json=payload)
+        if self.disable_thinking:
+            payload["reasoning_effort"] = "none"
+
+        url = f"{self._openai_base_url}/chat/completions"
+        res = await self._client.post(url, json=payload)
+        if res.status_code >= 400 and "reasoning_effort" in payload:
+            payload.pop("reasoning_effort", None)
+            res = await self._client.post(url, json=payload)
         if res.status_code >= 400:
             # Some OpenAI-compatible servers only accept json_object rather than json_schema
             payload["response_format"] = {"type": "json_object"}
-            res = await self._client.post(f"{self.base_url}/chat/completions", json=payload)
+            res = await self._client.post(url, json=payload)
         res.raise_for_status()
         data = res.json()
-        content = str(data["choices"][0]["message"]["content"])
+        msg = data["choices"][0]["message"]
+        content = str(msg.get("content") or "")
+        if not content.strip() and msg.get("reasoning"):
+            content = str(msg["reasoning"])
         return _extract_json_dict(content)
+
+    async def _chat_json(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        response_format: dict[str, Any],
+        max_tokens: int = 450,
+    ) -> dict[str, Any]:
+        if not self._probed:
+            await self.health_check()
+        if self._backend_kind == "ollama":
+            schema_dict = response_format.get("json_schema", {}).get("schema", "json")
+            return await self._chat_json_ollama(system_prompt, user_prompt, schema_dict, max_tokens)
+        return await self._chat_json_openai(system_prompt, user_prompt, response_format, max_tokens)
 
     async def decide(
         self, context: dict[str, Any], system_prompt: str, user_prompt: str
     ) -> AgentDecisionOutput:
-        raw = await self._chat_json(system_prompt, user_prompt, DECISION_RESPONSE_FORMAT, max_tokens=260)
-        return AgentDecisionOutput.model_validate(raw)
+        raw = await self._chat_json(system_prompt, user_prompt, DECISION_RESPONSE_FORMAT, max_tokens=450)
+        self.last_error = None
+        return AgentDecisionOutput.model_validate(_coerce_decision_dict(raw))
 
     async def reflect(
         self, context: dict[str, Any], system_prompt: str, user_prompt: str
     ) -> ReflectionOutput:
-        raw = await self._chat_json(system_prompt, user_prompt, REFLECTION_RESPONSE_FORMAT, max_tokens=220)
-        return ReflectionOutput.model_validate(raw)
+        raw = await self._chat_json(system_prompt, user_prompt, REFLECTION_RESPONSE_FORMAT, max_tokens=350)
+        self.last_error = None
+        return ReflectionOutput.model_validate(_coerce_reflection_dict(raw))
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -752,7 +1194,7 @@ class HeuristicMockLLMProvider(BaseLLMProvider):
 
 class AutoLLMProvider(BaseLLMProvider):
     """
-    Probes the configured OpenAI-compatible local LLM server (`llama-server` / Ollama).
+    Auto-discovers a local LLM server (Ollama / `llama-server` / LM Studio).
     Uses the live local GPU model whenever reachable, and cleanly falls back to
     `HeuristicMockLLMProvider` when offline so Ashbrook Vale always stays alive.
     """
@@ -761,13 +1203,14 @@ class AutoLLMProvider(BaseLLMProvider):
         self,
         remote: OpenAICompatibleLLMProvider,
         fallback: HeuristicMockLLMProvider,
-        probe_interval_sec: float = 60.0,
+        probe_interval_sec: float = 20.0,
     ) -> None:
         self._remote = remote
         self._fallback = fallback
         self._probe_interval_sec = probe_interval_sec
         self._remote_available: bool | None = None
         self._last_probe_at: float = 0.0
+        self.last_error: str | None = None
 
     @property
     def provider_name(self) -> str:
@@ -775,13 +1218,22 @@ class AutoLLMProvider(BaseLLMProvider):
             return self._remote.provider_name
         return f"auto->{self._fallback.provider_name}"
 
-    async def _use_remote(self) -> bool:
+    async def probe(self) -> bool:
+        return await self._use_remote(force=True)
+
+    async def _use_remote(self, force: bool = False) -> bool:
         now = time.monotonic()
-        if self._remote_available is None or (now - self._last_probe_at) >= self._probe_interval_sec:
+        if force or self._remote_available is None or (now - self._last_probe_at) >= self._probe_interval_sec:
             self._remote_available = await self._remote.health_check()
             self._last_probe_at = now
+            self.last_error = self._remote.last_error
             if self._remote_available:
-                logger.info("Connected to local LLM server: %s", self._remote.provider_name)
+                logger.info(
+                    "Connected to local LLM server: %s (%s, think=%s)",
+                    self._remote.provider_name,
+                    self._remote.base_url,
+                    "off" if self._remote.disable_thinking else "on",
+                )
         return bool(self._remote_available)
 
     async def decide(
@@ -789,9 +1241,12 @@ class AutoLLMProvider(BaseLLMProvider):
     ) -> AgentDecisionOutput:
         if await self._use_remote():
             try:
-                return await self._remote.decide(context, system_prompt, user_prompt)
+                res = await self._remote.decide(context, system_prompt, user_prompt)
+                self.last_error = None
+                return res
             except Exception as exc:
-                logger.warning("Local LLM decide failed (%s); falling back to mock", exc)
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                logger.warning("Local LLM decide failed (%s); falling back to mock", self.last_error)
                 self._remote_available = False
                 self._last_probe_at = time.monotonic()
         return await self._fallback.decide(context, system_prompt, user_prompt)
@@ -801,9 +1256,12 @@ class AutoLLMProvider(BaseLLMProvider):
     ) -> ReflectionOutput:
         if await self._use_remote():
             try:
-                return await self._remote.reflect(context, system_prompt, user_prompt)
+                res = await self._remote.reflect(context, system_prompt, user_prompt)
+                self.last_error = None
+                return res
             except Exception as exc:
-                logger.warning("Local LLM reflect failed (%s); falling back to mock", exc)
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                logger.warning("Local LLM reflect failed (%s); falling back to mock", self.last_error)
                 self._remote_available = False
                 self._last_probe_at = time.monotonic()
         return await self._fallback.reflect(context, system_prompt, user_prompt)
@@ -821,7 +1279,9 @@ def build_llm_provider(config: ServerConfig, rng_seed: int | None = None) -> Bas
         model=config.llm_model,
         api_key=config.llm_api_key,
         timeout_seconds=config.llm_timeout_seconds,
+        disable_thinking=config.llm_disable_thinking,
+        force_ollama=(mode == "ollama"),
     )
-    if mode == "openai_compat":
+    if mode in ("openai_compat", "ollama"):
         return remote
     return AutoLLMProvider(remote=remote, fallback=HeuristicMockLLMProvider(rng_seed=rng_seed))

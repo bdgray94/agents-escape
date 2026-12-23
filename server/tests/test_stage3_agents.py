@@ -355,3 +355,63 @@ async def test_speech_addressee_awareness_and_no_reply_loop(
     assert alden_dec["decision"]["speech"] is None
     assert alden_dec["decision"]["action"] != "idle"
 
+
+async def test_ollama_qwen35_discovery_think_disable_and_json_coercion() -> None:
+    """Verify native Ollama auto-discovery, Qwen 3.5 tag resolution, think=False, and JSON coercion."""
+    import httpx
+    from app.llm.provider import OpenAICompatibleLLMProvider
+
+    captured_requests: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/tags":
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {"name": "nomic-embed-text:latest"},
+                        {"name": "qwen3.5:9b"},
+                    ]
+                },
+            )
+        if request.url.path == "/api/chat":
+            import json as _json
+            body = _json.loads(request.content.decode("utf-8"))
+            captured_requests.append((str(request.url), body))
+            # Simulate a model emitting a <think> block + minor alias/null quirks
+            content = (
+                "<think>considering heading to the woods</think>"
+                '{"thought": "Time to chop logs.", "speech": "", "action": "walk", '
+                '"action_params": {"x": "7", "y": "8"}, "social_impression": {"target_id": ""}}'
+            )
+            return httpx.Response(200, json={"message": {"role": "assistant", "content": content}})
+        return httpx.Response(404)
+
+    # 1. Auto-selects qwen3.5:9b over embedding model and detects native Ollama even when /v1 URL is passed
+    provider = OpenAICompatibleLLMProvider(
+        base_url="http://127.0.0.1:11434/v1",
+        model="auto",
+        disable_thinking=True,
+    )
+    await provider._client.aclose()
+    provider._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        assert await provider.probe() is True
+        assert provider.provider_name == "ollama:qwen3.5:9b"
+
+        decision = await provider.decide({}, "sys", "usr")
+        assert decision.action == "move_to"
+        assert decision.action_params == {"x": 7, "y": 8}
+        assert decision.speech is None
+        assert decision.social_impression is None
+        assert len(captured_requests) == 1
+        assert captured_requests[0][0].endswith("/api/chat")
+        assert captured_requests[0][1]["think"] is False
+        assert captured_requests[0][1]["model"] == "qwen3.5:9b"
+    finally:
+        await provider.close()
+
+    # 2. Short prefix "qwen3.5" automatically resolves to "qwen3.5:9b"
+    assert OpenAICompatibleLLMProvider._select_model("qwen3.5", ["llama3:8b", "qwen3.5:9b"]) == "qwen3.5:9b"
+
+
