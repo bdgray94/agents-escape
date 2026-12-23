@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent's Escape Protocol v1 (Stage 1 — World Foundation)",
+  "description": "Shared Action Interface and WebSocket message envelopes used identically by human players (Godot 4) and future autonomous AI inhabitants.",
+  "definitions": {
+    "ActionRequest": {
+      "type": "object",
+      "required": ["type", "request_id", "action", "params"],
+      "properties": {
+        "type": { "const": "action_request" },
+        "request_id": { "type": "string", "minLength": 1 },
+        "action": {
+          "type": "string",
+          "enum": ["move_to", "inspect", "interact", "stop"]
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "ActionResult": {
+      "type": "object",
+      "required": ["type", "request_id", "actor_id", "tick_resolved", "status"],
+      "properties": {
+        "type": { "const": "action_result" },
+        "request_id": { "type": "string" },
+        "actor_id": { "type": "string" },
+        "tick_resolved": { "type": "integer", "minimum": 0 },
+        "status": { "type": "string", "enum": ["accepted", "completed", "rejected"] },
+        "reason_code": { "type": ["string", "null"] },
+        "message": { "type": "string" },
+        "details": { "type": "object" }
+      }
+    },
+    "TickDelta": {
+      "type": "object",
+      "required": ["type", "tick", "world_time", "entities", "events"],
+      "properties": {
+        "type": { "const": "tick_delta" },
+        "tick": { "type": "integer", "minimum": 0 },
+        "world_time": {
+          "type": "object",
+          "required": ["day", "hour", "minute", "phase", "formatted"],
+          "properties": {
+            "day": { "type": "integer", "minimum": 1 },
+            "hour": { "type": "integer", "minimum": 0, "maximum": 23 },
+            "minute": { "type": "integer", "minimum": 0, "maximum": 59 },
+            "phase": { "type": "string", "enum": ["night", "dawn", "day", "dusk"] },
+            "formatted": { "type": "string" }
+          }
+        },
+        "entities": { "type": "array", "items": { "type": "object" } },
+        "events": { "type": "array", "items": { "type": "object" } }
+      }
+    }
+  }
+}

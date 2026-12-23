@@ -1,0 +1,163 @@
+{
+  "starter_inventory": [
+    { "item_id": "bronze_axe", "quantity": 1 },
+    { "item_id": "bronze_pickaxe", "quantity": 1 },
+    { "item_id": "fishing_net", "quantity": 1 },
+    { "item_id": "bread", "quantity": 3 }
+  ],
+  "starter_equipment": {
+    "weapon": "bronze_sword"
+  },
+  "items": {
+    "coins": {
+      "name": "Copper Coins",
+      "category": "currency",
+      "stackable": true,
+      "value": 1,
+      "description": "Stamped copper pieces accepted across Ashbrook Vale."
+    },
+    "bronze_axe": {
+      "name": "Bronze Axe",
+      "category": "tool",
+      "equip_slot": "weapon",
+      "tool_tags": ["axe"],
+      "tool_tier": 1,
+      "attack_bonus": 4,
+      "strength_bonus": 4,
+      "speed_ticks": 5,
+      "value": 16,
+      "description": "A simple bronze woodcutting axe."
+    },
+    "iron_axe": {
+      "name": "Iron Axe",
+      "category": "tool",
+      "equip_slot": "weapon",
+      "tool_tags": ["axe"],
+      "tool_tier": 2,
+      "attack_bonus": 7,
+      "strength_bonus": 7,
+      "speed_ticks": 5,
+      "req_skill": "woodcutting",
+      "req_level": 10,
+      "value": 56,
+      "description": "A sturdy iron axe that bites cleanly into hardwood."
+    },
+    "bronze_pickaxe": {
+      "name": "Bronze Pickaxe",
+      "category": "tool",
+      "equip_slot": "weapon",
+      "tool_tags": ["pickaxe"],
+      "tool_tier": 1,
+      "attack_bonus": 4,
+      "strength_bonus": 4,
+      "speed_ticks": 5,
+      "value": 18,
+      "description": "A light pickaxe for breaking copper and tin veins."
+    },
+    "fishing_net": {
+      "name": "Small Fishing Net",
+      "category": "tool",
+      "tool_tags": ["fishing_net"],
+      "tool_tier": 1,
+      "value": 10,
+      "description": "A woven hemp net suited for shallow riverbanks."
+    },
+    "bronze_sword": {
+      "name": "Bronze Sword",
+      "category": "weapon",
+      "equip_slot": "weapon",
+      "attack_bonus": 8,
+      "strength_bonus": 7,
+      "speed_ticks": 4,
+      "value": 26,
+      "description": "A balanced bronze blade favored by new arrivals."
+    },
+    "bronze_dagger": {
+      "name": "Bronze Dagger",
+      "category": "weapon",
+      "equip_slot": "weapon",
+      "attack_bonus": 5,
+      "strength_bonus": 4,
+      "speed_ticks": 3,
+      "value": 14,
+      "description": "A quick, short bronze blade."
+    },
+    "wooden_shield": {
+      "name": "Wooden Shield",
+      "category": "armor",
+      "equip_slot": "shield",
+      "defense_bonus": 8,
+      "value": 20,
+      "description": "Planked pine reinforced with iron studs."
+    },
+    "leather_vest": {
+      "name": "Leather Vest",
+      "category": "armor",
+      "equip_slot": "armor",
+      "defense_bonus": 10,
+      "value": 32,
+      "description": "Stitched cowhide offering modest protection."
+    },
+    "goblin_mail": {
+      "name": "Goblin Mail",
+      "category": "misc",
+      "value": 25,
+      "description": "Cramped, rusty mail clearly sized for a goblin."
+    },
+    "logs": {
+      "name": "Pine Logs",
+      "category": "resource",
+      "value": 4,
+      "description": "Freshly cut pine timber."
+    },
+    "oak_logs": {
+      "name": "Oak Logs",
+      "category": "resource",
+      "value": 14,
+      "description": "Dense hardwood logs prized by crafters."
+    },
+    "copper_ore": {
+      "name": "Copper Ore",
+      "category": "resource",
+      "value": 8,
+      "description": "Heavy stone streaked with raw copper."
+    },
+    "tin_ore": {
+      "name": "Tin Ore",
+      "category": "resource",
+      "value": 8,
+      "description": "Silvery tin ore ready to smelt with copper."
+    },
+    "raw_shrimp": {
+      "name": "Raw River Shrimp",
+      "category": "resource",
+      "value": 5,
+      "description": "Freshly netted river shrimp; better cooked."
+    },
+    "raw_trout": {
+      "name": "Raw Trout",
+      "category": "resource",
+      "value": 16,
+      "description": "A plump silver trout pulled from Millstream River."
+    },
+    "raw_beef": {
+      "name": "Raw Beef",
+      "category": "resource",
+      "value": 7,
+      "description": "Raw cut of beef from a pasture cow."
+    },
+    "cowhide": {
+      "name": "Cowhide",
+      "category": "resource",
+      "value": 12,
+      "description": "Tough hide useful for future leather crafting."
+    },
+    "bread": {
+      "name": "Village Bread",
+      "category": "food",
+      "heal_hp": 5,
+      "value": 12,
+      "description": "A hearty loaf that restores 5 Hitpoints."
+    }
+  }
+}

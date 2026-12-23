@@ -1,0 +1,2305 @@
+from __future__ import annotations
+
+import asyncio
+import random
+import uuid
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Awaitable, Callable
+
+from app.config import ServerConfig
+from app.persistence.db import (
+    PersistedEntity,
+    PersistedEvent,
+    PersistedGroundLoot,
+    PersistedItem,
+    PersistedResourceState,
+    PersistedSkill,
+    PersistedWorldMeta,
+    WorldDatabase,
+)
+from app.protocol import (
+    ActionRequest,
+    ActionResult,
+    DayPhase,
+    EntityKind,
+    EntityObserverView,
+    EntityPublicView,
+    GroundLootView,
+    MortalityMode,
+    ObjectStateDelta,
+    ObserverSnapshotPayload,
+    ProcessingTier,
+    SelfStateView,
+    TickDeltaPayload,
+    VisualRole,
+    WorldEventView,
+    WorldInitPayload,
+    WorldObjectView,
+    WorldTimeView,
+)
+from app.sim.combat import calculate_max_hit, resolve_melee_swing
+from app.sim.inventory import EQUIP_SLOTS, INVENTORY_CAPACITY, InventoryState, ItemRegistry
+from app.sim.pathfinding import find_path, find_path_to_any
+from app.sim.skills import SkillBook
+from app.sim.world_data import NpcSpawnDef, ResourceTypeDef, load_npc_spawns, load_resource_types
+from app.sim.world_map import WorldMap
+
+
+INSPECT_MAX_RANGE = 12
+SHRINE_RESPAWN_TILE = (15, 12)
+NPC_LEASH_RADIUS = 10
+
+
+@dataclass
+class ResourceNodeState:
+    object_id: str
+    depleted: bool = False
+    respawn_at_tick: int = 0
+
+
+@dataclass
+class GroundLootItem:
+    id: str
+    x: int
+    y: int
+    item_id: str
+    quantity: int
+    exclusive_entity_id: str | None
+    public_at_tick: int
+    despawn_at_tick: int
+    source_kind: str = "drop"
+
+    def can_be_picked_up_by(self, entity_id: str, current_tick: int) -> bool:
+        if self.exclusive_entity_id is None:
+            return True
+        if entity_id == self.exclusive_entity_id:
+            return True
+        return current_tick >= self.public_at_tick
+
+    def to_view(self, viewer_id: str | None, current_tick: int, items: ItemRegistry) -> GroundLootView:
+        idef = items.get(self.item_id)
+        is_pub = self.exclusive_entity_id is None or current_tick >= self.public_at_tick
+        can_pick = True if viewer_id is None else self.can_be_picked_up_by(viewer_id, current_tick)
+        return GroundLootView(
+            id=self.id,
+            x=self.x,
+            y=self.y,
+            item_id=self.item_id,
+            name=idef.name if idef else self.item_id,
+            quantity=self.quantity,
+            is_public=is_pub,
+            can_pickup=can_pick,
+            public_in_ticks=max(0, self.public_at_tick - current_tick) if not is_pub else 0,
+        )
+
+    def to_persisted(self) -> PersistedGroundLoot:
+        return PersistedGroundLoot(
+            id=self.id,
+            tile_x=self.x,
+            tile_y=self.y,
+            item_id=self.item_id,
+            quantity=self.quantity,
+            exclusive_entity_id=self.exclusive_entity_id,
+            public_at_tick=self.public_at_tick,
+            despawn_at_tick=self.despawn_at_tick,
+            source_kind=self.source_kind,
+        )
+
+
+@dataclass
+class SimEntity:
+    """In-memory authoritative representation of any inhabitant or traditional NPC."""
+
+    id: str
+    kind: EntityKind
+    name: str
+    x: int
+    y: int
+    prev_x: int
+    prev_y: int
+    visual_role: VisualRole = "inhabitant"
+    combat_capable: bool = True
+    mortality_mode: MortalityMode = "normal"
+    arrival_group_id: str | None = None
+    facing: str = "s"
+    processing_tier: ProcessingTier = "distant"
+    hp: int = 10
+    max_hp: int = 10
+    coins: int = 0
+    activity: str = "idle"
+    path: list[tuple[int, int]] = field(default_factory=list)
+    pending_interact_target: str | None = None
+    pending_interact_request_id: str | None = None
+    pending_gather_target: str | None = None
+    pending_gather_request_id: str | None = None
+    gathering_target_id: str | None = None
+    gathering_next_tick: int = 0
+    pending_pickup_loot_id: str | None = None
+    pending_pickup_request_id: str | None = None
+    combat_target_id: str | None = None
+    next_attack_tick: int = 0
+    dead_respawn_at_tick: int = 0
+    travel_state: dict[str, Any] = field(default_factory=dict)
+    connected: bool = False
+
+    # Stage 2 character systems
+    skills: SkillBook = field(default_factory=SkillBook.default_new)
+    inv: InventoryState = field(default_factory=InventoryState)
+
+    # Traditional NPC fields (None for human players & autonomous AI inhabitants)
+    npc_def: NpcSpawnDef | None = None
+    patrol_index: int = 0
+    npc_next_move_tick: int = 0
+
+    @property
+    def is_alive(self) -> bool:
+        return self.dead_respawn_at_tick == 0 and self.hp > 0
+
+    @property
+    def is_inhabitant(self) -> bool:
+        return self.kind in ("player", "ai_inhabitant")
+
+    def sync_coins(self) -> None:
+        if self.is_inhabitant:
+            self.coins = self.inv.count_item("coins")
+
+    def to_public_view(self) -> EntityPublicView:
+        return EntityPublicView(
+            id=self.id,
+            name=self.name,
+            visual_role=self.visual_role,
+            combat_capable=self.combat_capable,
+            x=self.x,
+            y=self.y,
+            prev_x=self.prev_x,
+            prev_y=self.prev_y,
+            facing=self.facing,  # type: ignore[arg-type]
+            hp=self.hp,
+            max_hp=self.max_hp,
+            in_combat=self.combat_target_id is not None,
+            activity=self.activity,
+            path_remaining=[[px, py] for px, py in self.path],
+        )
+
+    def to_observer_view(self) -> EntityObserverView:
+        return EntityObserverView(
+            id=self.id,
+            name=self.name,
+            visual_role=self.visual_role,
+            combat_capable=self.combat_capable,
+            x=self.x,
+            y=self.y,
+            prev_x=self.prev_x,
+            prev_y=self.prev_y,
+            facing=self.facing,  # type: ignore[arg-type]
+            hp=self.hp,
+            max_hp=self.max_hp,
+            in_combat=self.combat_target_id is not None,
+            activity=self.activity,
+            path_remaining=[[px, py] for px, py in self.path],
+            kind=self.kind,
+            mortality_mode=self.mortality_mode,
+            processing_tier=self.processing_tier,
+            coins=self.coins,
+            connected=self.connected,
+            inventory_count=len(self.inv.inventory),
+            bank_count=sum(self.inv.bank.values()),
+            total_level=self.skills.total_level(),
+        )
+
+    def to_self_state(self, items: ItemRegistry) -> SelfStateView:
+        atk_b, str_b, def_b, _ = self.inv.combat_bonuses(items)
+        return SelfStateView(
+            entity_id=self.id,
+            hp=self.hp,
+            max_hp=self.max_hp,
+            coins=self.coins,
+            in_combat=self.combat_target_id is not None,
+            combat_target_id=self.combat_target_id,
+            attack_bonus=atk_b,
+            strength_bonus=str_b,
+            defense_bonus=def_b,
+            inventory_capacity=INVENTORY_CAPACITY,
+            inventory=self.inv.to_inventory_views(items),
+            equipment=dict(self.inv.equipment),
+            bank=self.inv.to_bank_views(items),
+            skills=self.skills.to_views(),
+        )
+
+    def to_persisted(self) -> PersistedEntity:
+        active_task: dict[str, Any] = {}
+        if self.path:
+            active_task["path"] = [[px, py] for px, py in self.path]
+        if self.pending_interact_target:
+            active_task["pending_interact_target"] = self.pending_interact_target
+        if self.pending_interact_request_id:
+            active_task["pending_interact_request_id"] = self.pending_interact_request_id
+        if self.gathering_target_id:
+            active_task["gathering_target_id"] = self.gathering_target_id
+            active_task["gathering_next_tick"] = self.gathering_next_tick
+        if self.dead_respawn_at_tick > 0:
+            active_task["dead_respawn_at_tick"] = self.dead_respawn_at_tick
+        return PersistedEntity(
+            id=self.id,
+            kind=self.kind,
+            name=self.name,
+            mortality_mode=self.mortality_mode,
+            arrival_group_id=self.arrival_group_id,
+            tile_x=self.x,
+            tile_y=self.y,
+            facing=self.facing,
+            processing_tier=self.processing_tier,
+            hp=self.hp,
+            max_hp=self.max_hp,
+            coins=self.coins,
+            activity=self.activity,
+            active_task=active_task,
+            travel_state=dict(self.travel_state),
+        )
+
+    @classmethod
+    def from_persisted(
+        cls,
+        row: PersistedEntity,
+        skills: SkillBook,
+        inv: InventoryState,
+    ) -> SimEntity:
+        raw_path = row.active_task.get("path", [])
+        path = [(int(p[0]), int(p[1])) for p in raw_path]
+        ent = cls(
+            id=row.id,
+            kind=row.kind,  # type: ignore[arg-type]
+            name=row.name,
+            x=row.tile_x,
+            y=row.tile_y,
+            prev_x=row.tile_x,
+            prev_y=row.tile_y,
+            visual_role="inhabitant",
+            mortality_mode=row.mortality_mode,  # type: ignore[arg-type]
+            arrival_group_id=row.arrival_group_id,
+            facing=row.facing,
+            processing_tier=row.processing_tier,  # type: ignore[arg-type]
+            hp=row.hp,
+            max_hp=row.max_hp,
+            coins=row.coins,
+            activity=row.activity,
+            path=path,
+            pending_interact_target=row.active_task.get("pending_interact_target"),
+            pending_interact_request_id=row.active_task.get("pending_interact_request_id"),
+            gathering_target_id=row.active_task.get("gathering_target_id"),
+            gathering_next_tick=int(row.active_task.get("gathering_next_tick", 0)),
+            dead_respawn_at_tick=int(row.active_task.get("dead_respawn_at_tick", 0)),
+            travel_state=dict(row.travel_state),
+            connected=False,
+            skills=skills,
+            inv=inv,
+        )
+        ent.sync_coins()
+        return ent
+
+
+def format_world_time(total_minutes: float) -> WorldTimeView:
+    """Convert cumulative simulated minutes into Day / HH:MM / phase."""
+    day = int(total_minutes // 1440) + 1
+    day_minutes = total_minutes % 1440
+    hour = int(day_minutes // 60)
+    minute = int(day_minutes % 60)
+    if 5 <= hour <= 6:
+        phase: DayPhase = "dawn"
+    elif 7 <= hour <= 17:
+        phase = "day"
+    elif 18 <= hour <= 20:
+        phase = "dusk"
+    else:
+        phase = "night"
+    return WorldTimeView(
+        day=day,
+        hour=hour,
+        minute=minute,
+        total_minutes=round(total_minutes, 3),
+        phase=phase,
+        formatted=f"Day {day} — {hour:02d}:{minute:02d} ({phase.capitalize()})",
+    )
+
+
+def _compute_facing(dx: int, dy: int, fallback: str) -> str:
+    if abs(dx) >= abs(dy) and dx != 0:
+        return "e" if dx > 0 else "w"
+    if dy != 0:
+        return "s" if dy > 0 else "n"
+    return fallback
+
+
+TickListener = Callable[[int, list[WorldEventView]], Awaitable[None]]
+ActionResultListener = Callable[[ActionResult], Awaitable[None]]
+
+
+class WorldEngine:
+    """
+    Authoritative, headless World Simulation Engine (§4.1–4.2, §5.1–5.3).
+    Runs independently of whether any client is connected.
+    """
+
+    def __init__(
+        self,
+        config: ServerConfig,
+        world_map: WorldMap,
+        db: WorldDatabase,
+        rng_seed: int | None = None,
+    ) -> None:
+        self.config = config
+        self.world_map = world_map
+        self.db = db
+        self.rng = random.Random(rng_seed)
+
+        self.items = ItemRegistry.from_json_file(config.items_path)
+        self.resource_types: dict[str, ResourceTypeDef] = load_resource_types(config.resources_path)
+        self.npc_spawns: list[NpcSpawnDef] = load_npc_spawns(config.npcs_path)
+
+        self.meta = PersistedWorldMeta(time_scale=config.time_scale)
+        self.entities: dict[str, SimEntity] = {}
+        self.resource_states: dict[str, ResourceNodeState] = {
+            obj.id: ResourceNodeState(object_id=obj.id)
+            for obj in self.world_map.objects.values()
+            if obj.kind in self.resource_types
+        }
+        self.ground_loot: dict[str, GroundLootItem] = {}
+
+        self.recent_events: deque[WorldEventView] = deque(maxlen=100)
+        self._pending_db_events: list[PersistedEvent] = []
+        self._tick_events: list[WorldEventView] = []
+        self._pending_action_results: list[ActionResult] = []
+        self._dirty_object_ids: set[str] = set()
+
+        self._tick_listeners: list[TickListener] = []
+        self._action_result_listeners: list[ActionResultListener] = []
+        self._loop_task: asyncio.Task[None] | None = None
+        self._running = False
+        self._ticks_since_checkpoint = 0
+
+    def add_tick_listener(self, listener: TickListener) -> None:
+        self._tick_listeners.append(listener)
+
+    def add_action_result_listener(self, listener: ActionResultListener) -> None:
+        self._action_result_listeners.append(listener)
+
+    async def initialize(self) -> None:
+        """Connect SQLite, load persisted state (or initialize a fresh world), and spawn NPCs."""
+        await self.db.connect()
+        self.meta, existed = await self.db.load_or_init_meta(self.config.time_scale)
+
+        persisted_skills = await self.db.load_skills()
+        persisted_items = await self.db.load_items()
+        persisted_resources = await self.db.load_resources()
+        persisted_loot = await self.db.load_ground_loot()
+
+        for obj_id, res_row in persisted_resources.items():
+            if obj_id in self.resource_states:
+                self.resource_states[obj_id] = ResourceNodeState(
+                    object_id=obj_id,
+                    depleted=res_row.depleted,
+                    respawn_at_tick=res_row.respawn_at_tick,
+                )
+
+        for loot_row in persisted_loot:
+            if loot_row.despawn_at_tick > self.meta.current_tick:
+                self.ground_loot[loot_row.id] = GroundLootItem(
+                    id=loot_row.id,
+                    x=loot_row.tile_x,
+                    y=loot_row.tile_y,
+                    item_id=loot_row.item_id,
+                    quantity=loot_row.quantity,
+                    exclusive_entity_id=loot_row.exclusive_entity_id,
+                    public_at_tick=loot_row.public_at_tick,
+                    despawn_at_tick=loot_row.despawn_at_tick,
+                    source_kind=loot_row.source_kind,
+                )
+
+        npc_defs_by_id = {d.id: d for d in self.npc_spawns}
+        for row in await self.db.load_entities():
+            sk = SkillBook.from_persisted(persisted_skills.get(row.id))
+            inv = InventoryState.from_persisted(persisted_items.get(row.id))
+            ent = SimEntity.from_persisted(row, skills=sk, inv=inv)
+            if ent.kind == "npc" and ent.id in npc_defs_by_id:
+                ndef = npc_defs_by_id[ent.id]
+                ent.npc_def = ndef
+                ent.visual_role = ndef.template  # type: ignore[assignment]
+                ent.combat_capable = ndef.combat_capable
+            elif ent.is_inhabitant:
+                ent.visual_role = "inhabitant"
+                ent.max_hp = ent.skills.level("hitpoints")
+                ent.hp = min(ent.hp, ent.max_hp)
+                # Ensure legacy Stage 1 entities get starter items if completely empty
+                if not ent.inv.inventory and not any(ent.inv.equipment.values()) and not ent.inv.bank:
+                    ent.inv = InventoryState.create_starter(self.items)
+                    ent.sync_coins()
+
+            if not self.world_map.is_walkable(ent.x, ent.y):
+                ent.x, ent.y = self.world_map.spawn_tile
+                ent.prev_x, ent.prev_y = ent.x, ent.y
+                ent.path.clear()
+                ent.activity = "idle"
+            self.entities[ent.id] = ent
+
+        # Ensure all scripted traditional NPCs exist in the world
+        self._ensure_traditional_npcs()
+
+        for ev in await self.db.load_recent_events(limit=50):
+            self.recent_events.append(
+                WorldEventView(
+                    id=ev.id,
+                    tick=ev.tick,
+                    event_type=ev.event_type,
+                    actor_id=ev.actor_id,
+                    x=ev.x,
+                    y=ev.y,
+                    summary=ev.summary,
+                    payload=ev.payload,
+                )
+            )
+
+        if existed:
+            self._record_event(
+                event_type="world_resumed",
+                summary=f"World resumed cleanly at tick {self.meta.current_tick} ({self.world_time.formatted}).",
+                payload={"previous_wall_clock_utc": self.meta.last_wall_clock_utc},
+            )
+        else:
+            self._record_event(
+                event_type="world_initialized",
+                summary=f"{self.world_map.region_name} awakened at {self.world_time.formatted}.",
+            )
+        await self.save_checkpoint()
+
+    def _ensure_traditional_npcs(self) -> None:
+        for ndef in self.npc_spawns:
+            if ndef.id in self.entities:
+                continue
+            npc = SimEntity(
+                id=ndef.id,
+                kind="npc",
+                name=ndef.name,
+                x=ndef.x,
+                y=ndef.y,
+                prev_x=ndef.x,
+                prev_y=ndef.y,
+                visual_role=ndef.template,  # type: ignore[arg-type]
+                combat_capable=ndef.combat_capable,
+                hp=ndef.max_hp,
+                max_hp=ndef.max_hp,
+                activity="patrolling" if ndef.behavior == "patrol" else "idle",
+                npc_def=ndef,
+                npc_next_move_tick=self.current_tick + self.rng.randint(2, 8),
+            )
+            self.entities[npc.id] = npc
+
+    async def shutdown(self) -> None:
+        await self.stop_loop()
+        self._record_event(
+            event_type="world_shutdown",
+            summary=f"World checkpoint saved cleanly at tick {self.meta.current_tick}.",
+        )
+        await self.save_checkpoint()
+        await self.db.close()
+
+    @property
+    def current_tick(self) -> int:
+        return self.meta.current_tick
+
+    @property
+    def world_time(self) -> WorldTimeView:
+        return format_world_time(self.meta.world_time_minutes)
+
+    @property
+    def paused(self) -> bool:
+        return self.meta.paused
+
+    def set_paused(self, paused: bool) -> None:
+        if self.meta.paused != paused:
+            self.meta.paused = paused
+            state = "paused" if paused else "resumed"
+            self._record_event(
+                event_type=f"sim_{state}",
+                summary=f"Simulation {state} via administrative controls at tick {self.current_tick}.",
+            )
+
+    def set_time_scale(self, time_scale: float) -> None:
+        clamped = max(1.0, min(1440.0, float(time_scale)))
+        self.meta.time_scale = clamped
+        self._record_event(
+            event_type="time_scale_changed",
+            summary=f"World clock scale set to {clamped:.1f}x.",
+            payload={"time_scale": clamped},
+        )
+
+    def ensure_entity(
+        self,
+        entity_id: str,
+        name: str,
+        kind: EntityKind = "player",
+        spawn_xy: tuple[int, int] | None = None,
+        mortality_mode: MortalityMode = "normal",
+    ) -> SimEntity:
+        """Get an existing inhabitant or register a new one with starter skills & gear."""
+        existing = self.entities.get(entity_id)
+        if existing is not None:
+            if name and existing.name != name:
+                existing.name = name
+            return existing
+
+        sx, sy = spawn_xy or self.world_map.spawn_tile
+        if not self.world_map.is_walkable(sx, sy):
+            sx, sy = self.world_map.spawn_tile
+
+        skills = SkillBook.default_new()
+        inv = InventoryState.create_starter(self.items) if kind != "npc" else InventoryState()
+        max_hp = skills.level("hitpoints")
+        entity = SimEntity(
+            id=entity_id,
+            kind=kind,
+            name=name,
+            x=sx,
+            y=sy,
+            prev_x=sx,
+            prev_y=sy,
+            visual_role="inhabitant",
+            mortality_mode=mortality_mode,
+            hp=max_hp,
+            max_hp=max_hp,
+            skills=skills,
+            inv=inv,
+        )
+        entity.sync_coins()
+        self.entities[entity_id] = entity
+        self._record_event(
+            event_type="inhabitant_arrived",
+            actor_id=entity_id,
+            x=sx,
+            y=sy,
+            summary=f"{name} arrived in {self.world_map.region_name} at ({sx}, {sy}).",
+        )
+        self._update_processing_tiers()
+        return entity
+
+    def set_entity_connected(self, entity_id: str, connected: bool) -> None:
+        ent = self.entities.get(entity_id)
+        if ent is not None:
+            ent.connected = connected
+            self._update_processing_tiers()
+
+    def _clear_active_tasks(self, actor: SimEntity) -> None:
+        actor.path.clear()
+        actor.pending_interact_target = None
+        actor.pending_interact_request_id = None
+        actor.pending_gather_target = None
+        actor.pending_gather_request_id = None
+        actor.gathering_target_id = None
+        actor.pending_pickup_loot_id = None
+        actor.pending_pickup_request_id = None
+        actor.combat_target_id = None
+
+    # ------------------------------------------------------------------
+    # Shared Action Interface (§4.2) — identical for Players & AI Agents
+    # ------------------------------------------------------------------
+    def submit_action(self, actor_id: str, req: ActionRequest) -> ActionResult:
+        actor = self.entities.get(actor_id)
+        if actor is None or not actor.is_alive:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor_id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="UNKNOWN_ACTOR",
+                message="Character is unavailable in the simulation.",
+            )
+
+        handlers = {
+            "stop": self._handle_stop,
+            "move_to": self._handle_move_to,
+            "inspect": self._handle_inspect,
+            "interact": self._handle_interact,
+            "gather": self._handle_gather,
+            "attack": self._handle_attack,
+            "flee": self._handle_flee,
+            "eat": self._handle_eat,
+            "equip": self._handle_equip,
+            "unequip": self._handle_unequip,
+            "drop": self._handle_drop,
+            "pickup": self._handle_pickup,
+            "bank_deposit": self._handle_bank_deposit,
+            "bank_withdraw": self._handle_bank_withdraw,
+        }
+        handler = handlers.get(req.action)
+        if handler is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor_id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="UNSUPPORTED_ACTION",
+                message=f"Unsupported action '{req.action}'.",
+            )
+        return handler(actor, req)
+
+    def _handle_stop(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        self._clear_active_tasks(actor)
+        actor.activity = "idle"
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message="Stopped current activity.",
+        )
+
+    def _handle_move_to(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        try:
+            tx = int(req.params["x"])
+            ty = int(req.params["y"])
+        except (KeyError, TypeError, ValueError):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVALID_PARAMS",
+                message="move_to requires integer 'x' and 'y' tile coordinates.",
+            )
+
+        if not self.world_map.in_bounds(tx, ty):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_OUT_OF_BOUNDS",
+                message=f"Tile ({tx}, {ty}) is outside the world bounds.",
+            )
+
+        if not self.world_map.is_walkable(tx, ty):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NOT_WALKABLE",
+                message=f"Tile ({tx}, {ty}) cannot be walked onto.",
+            )
+
+        path = find_path(self.world_map, (actor.x, actor.y), (tx, ty))
+        if path is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NO_PATH_FOUND",
+                message=f"No walkable route exists to ({tx}, {ty}).",
+            )
+
+        self._clear_active_tasks(actor)
+        actor.path = path
+        if not path:
+            actor.activity = "idle"
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="completed",
+                message=f"Already standing at ({tx}, {ty}).",
+                details={"x": tx, "y": ty, "path_length": 0},
+            )
+
+        actor.activity = "moving"
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="accepted",
+            message=f"Walking toward ({tx}, {ty}).",
+            details={"destination": [tx, ty], "path_length": len(path)},
+        )
+
+    def _handle_inspect(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        target_id = req.params.get("target_id")
+        if target_id:
+            tid = str(target_id)
+            obj = self.world_map.get_object(tid)
+            if obj is not None:
+                dist = self.world_map.chebyshev_distance(actor.x, actor.y, obj.x, obj.y)
+                if dist > INSPECT_MAX_RANGE:
+                    return ActionResult(
+                        request_id=req.request_id,
+                        actor_id=actor.id,
+                        tick_resolved=self.current_tick,
+                        status="rejected",
+                        reason_code="OUT_OF_SIGHT_RANGE",
+                        message=f"{obj.name} is too far away to inspect clearly.",
+                        details={"distance": dist, "max_range": INSPECT_MAX_RANGE},
+                    )
+                res_state = self.resource_states.get(obj.id)
+                res_def = self.resource_types.get(obj.kind)
+                if res_state and res_state.depleted and res_def:
+                    msg = f"{res_def.depleted_name}: Currently depleted; will regrow over time."
+                    available = False
+                elif res_def:
+                    msg = (
+                        f"{obj.name}: {obj.description} "
+                        f"(Requires {res_def.skill.capitalize()} lvl {res_def.req_level} and {res_def.tool_tag.replace('_', ' ')})."
+                    )
+                    available = True
+                else:
+                    msg = f"{obj.name}: {obj.description}"
+                    available = True
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="completed",
+                    message=msg,
+                    details={
+                        "target_type": "object",
+                        "target_id": obj.id,
+                        "name": obj.name,
+                        "kind": obj.kind,
+                        "available": available,
+                        "x": obj.x,
+                        "y": obj.y,
+                        "tags": obj.tags,
+                    },
+                )
+
+            other = self.entities.get(tid)
+            if other is not None and other.is_alive:
+                dist = self.world_map.chebyshev_distance(actor.x, actor.y, other.x, other.y)
+                if dist > INSPECT_MAX_RANGE:
+                    return ActionResult(
+                        request_id=req.request_id,
+                        actor_id=actor.id,
+                        tick_resolved=self.current_tick,
+                        status="rejected",
+                        reason_code="OUT_OF_SIGHT_RANGE",
+                        message="Too far away to inspect clearly.",
+                        details={"distance": dist, "max_range": INSPECT_MAX_RANGE},
+                    )
+                if other.npc_def is not None:
+                    desc = f"{other.name} ({other.hp}/{other.max_hp} HP): {other.npc_def.description}"
+                    return ActionResult(
+                        request_id=req.request_id,
+                        actor_id=actor.id,
+                        tick_resolved=self.current_tick,
+                        status="completed",
+                        message=desc,
+                        details={
+                            "target_type": "npc",
+                            "target_id": other.id,
+                            "name": other.name,
+                            "hp": other.hp,
+                            "max_hp": other.max_hp,
+                        },
+                    )
+                # Strictly never leak player vs AI inhabitant distinction (§11.3)
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="completed",
+                    message=f"{other.name} ({other.hp}/{other.max_hp} HP) appears to be {other.activity}.",
+                    details={
+                        "target_type": "inhabitant",
+                        "target_id": other.id,
+                        "name": other.name,
+                        "x": other.x,
+                        "y": other.y,
+                        "hp": other.hp,
+                        "max_hp": other.max_hp,
+                        "activity": other.activity,
+                    },
+                )
+
+            loot = self.ground_loot.get(tid)
+            if loot is not None:
+                dist = self.world_map.chebyshev_distance(actor.x, actor.y, loot.x, loot.y)
+                if dist > INSPECT_MAX_RANGE:
+                    return ActionResult(
+                        request_id=req.request_id,
+                        actor_id=actor.id,
+                        tick_resolved=self.current_tick,
+                        status="rejected",
+                        reason_code="OUT_OF_SIGHT_RANGE",
+                        message="Too far away to inspect that item.",
+                    )
+                idef = self.items.get(loot.item_id)
+                iname = idef.name if idef else loot.item_id
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="completed",
+                    message=f"Ground item: {iname} x{loot.quantity}.",
+                    details={"target_type": "loot", "loot_id": loot.id, "item_id": loot.item_id, "quantity": loot.quantity},
+                )
+
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NOT_FOUND",
+                message=f"Could not find target '{target_id}'.",
+            )
+
+        if "x" in req.params and "y" in req.params:
+            tx, ty = int(req.params["x"]), int(req.params["y"])
+            if not self.world_map.in_bounds(tx, ty):
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="TARGET_OUT_OF_BOUNDS",
+                    message="That location lies beyond the edge of Ashbrook Vale.",
+                )
+            dist = self.world_map.chebyshev_distance(actor.x, actor.y, tx, ty)
+            if dist > INSPECT_MAX_RANGE:
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="OUT_OF_SIGHT_RANGE",
+                    message="That tile is too far away to inspect.",
+                    details={"distance": dist, "max_range": INSPECT_MAX_RANGE},
+                )
+            obj = self.world_map.get_object_at(tx, ty)
+            if obj is not None:
+                return self._handle_inspect(
+                    actor,
+                    ActionRequest(request_id=req.request_id, action="inspect", params={"target_id": obj.id}),
+                )
+            tile = self.world_map.get_tile(tx, ty)
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="completed",
+                message=f"Ground at ({tx}, {ty}): {tile.tile_type.replace('_', ' ')}.",
+                details={"target_type": "tile", "x": tx, "y": ty, "tile_type": tile.tile_type, "walkable": tile.walkable},
+            )
+
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="rejected",
+            reason_code="INVALID_PARAMS",
+            message="inspect requires 'target_id' or ('x', 'y').",
+        )
+
+    def _handle_interact(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        target_id = req.params.get("target_id")
+        if not target_id:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVALID_PARAMS",
+                message="interact requires 'target_id'.",
+            )
+        obj = self.world_map.get_object(str(target_id))
+        if obj is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NOT_FOUND",
+                message=f"World object '{target_id}' does not exist.",
+            )
+
+        # Seamless click-to-gather for resource nodes
+        if obj.kind in self.resource_types:
+            return self._handle_gather(actor, req)
+
+        dist = self.world_map.chebyshev_distance(actor.x, actor.y, obj.x, obj.y)
+        if dist <= obj.interact_range:
+            return self._execute_object_interaction(actor, obj.id, req.request_id)
+
+        if not bool(req.params.get("auto_approach", False)):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message=f"You are too far from {obj.name} to interact.",
+                details={"distance": dist, "required_range": obj.interact_range},
+            )
+
+        candidates = self.world_map.walkable_tiles_in_range(obj.x, obj.y, obj.interact_range)
+        path = find_path_to_any(self.world_map, (actor.x, actor.y), candidates)
+        if path is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NO_PATH_FOUND",
+                message=f"Cannot reach {obj.name}.",
+            )
+
+        self._clear_active_tasks(actor)
+        actor.path = path
+        actor.pending_interact_target = obj.id
+        actor.pending_interact_request_id = req.request_id
+        actor.activity = f"approaching:{obj.name}"
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="accepted",
+            message=f"Heading toward {obj.name}...",
+            details={"target_id": obj.id, "path_length": len(path)},
+        )
+
+    def _execute_object_interaction(
+        self, actor: SimEntity, target_id: str, request_id: str
+    ) -> ActionResult:
+        obj = self.world_map.get_object(target_id)
+        if obj is None:
+            return ActionResult(
+                request_id=request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NOT_FOUND",
+                message="Target no longer exists.",
+            )
+
+        dist = self.world_map.chebyshev_distance(actor.x, actor.y, obj.x, obj.y)
+        if dist > obj.interact_range:
+            return ActionResult(
+                request_id=request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message=f"Too far from {obj.name}.",
+                details={"distance": dist, "required_range": obj.interact_range},
+            )
+
+        actor.facing = _compute_facing(obj.x - actor.x, obj.y - actor.y, actor.facing)
+        self._clear_active_tasks(actor)
+        actor.activity = "idle"
+
+        msg = obj.interact_message or f"You interact with {obj.name}."
+        if obj.kind == "bank_chest":
+            stored_total = sum(actor.inv.bank.values())
+            msg = f"You open the Ashbrook Bank Chest ({stored_total} items safely stored). Use the Bank tab to deposit or withdraw."
+
+        self._record_event(
+            event_type="object_interacted",
+            actor_id=actor.id,
+            x=obj.x,
+            y=obj.y,
+            summary=f"{actor.name} interacted with {obj.name}.",
+            payload={"target_id": obj.id, "kind": obj.kind},
+        )
+        return ActionResult(
+            request_id=request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=msg,
+            details={"target_id": obj.id, "name": obj.name, "kind": obj.kind, "tags": obj.tags},
+        )
+
+    # ------------------------------------------------------------------
+    # Stage 2: Gathering & Resource Validation
+    # ------------------------------------------------------------------
+    def _validate_gather_requirements(self, actor: SimEntity, target_id: str) -> tuple[ResourceTypeDef | None, str | None, str]:
+        obj = self.world_map.get_object(target_id)
+        if obj is None:
+            return None, "TARGET_NOT_FOUND", f"World object '{target_id}' does not exist."
+        res_def = self.resource_types.get(obj.kind)
+        if res_def is None:
+            return None, "NOT_GATHERABLE", f"{obj.name} cannot be gathered."
+        res_state = self.resource_states.get(obj.id)
+        if res_state and res_state.depleted:
+            return None, "RESOURCE_DEPLETED", f"{res_def.depleted_name} is currently depleted."
+        if actor.skills.level(res_def.skill) < res_def.req_level:
+            return (
+                None,
+                "INSUFFICIENT_SKILL_LEVEL",
+                f"Requires {res_def.skill.capitalize()} level {res_def.req_level} to gather from {obj.name}.",
+            )
+        if actor.inv.has_tool_tag(self.items, res_def.tool_tag) is None:
+            return (
+                None,
+                "MISSING_REQUIRED_TOOL",
+                f"You need a {res_def.tool_tag.replace('_', ' ')} to gather from {obj.name}.",
+            )
+        if not actor.inv.can_add_item(self.items, res_def.yield_item, 1):
+            return None, "INVENTORY_FULL", "Your inventory is full."
+        return res_def, None, ""
+
+    def _handle_gather(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        target_id = str(req.params.get("target_id", ""))
+        if not target_id:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVALID_PARAMS",
+                message="gather requires 'target_id'.",
+            )
+
+        res_def, err_code, err_msg = self._validate_gather_requirements(actor, target_id)
+        if err_code is not None or res_def is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code=err_code,
+                message=err_msg,
+            )
+
+        obj = self.world_map.get_object(target_id)
+        assert obj is not None
+        dist = self.world_map.chebyshev_distance(actor.x, actor.y, obj.x, obj.y)
+        if dist <= obj.interact_range:
+            return self._begin_gathering(actor, target_id, req.request_id)
+
+        if not bool(req.params.get("auto_approach", False)):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message=f"You are too far from {obj.name} to gather.",
+                details={"distance": dist, "required_range": obj.interact_range},
+            )
+
+        candidates = self.world_map.walkable_tiles_in_range(obj.x, obj.y, obj.interact_range)
+        path = find_path_to_any(self.world_map, (actor.x, actor.y), candidates)
+        if path is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NO_PATH_FOUND",
+                message=f"Cannot reach {obj.name}.",
+            )
+
+        self._clear_active_tasks(actor)
+        actor.path = path
+        actor.pending_gather_target = obj.id
+        actor.pending_gather_request_id = req.request_id
+        actor.activity = f"approaching:{obj.name}"
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="accepted",
+            message=f"Heading to {obj.name}...",
+            details={"target_id": obj.id, "path_length": len(path)},
+        )
+
+    def _begin_gathering(self, actor: SimEntity, target_id: str, request_id: str) -> ActionResult:
+        res_def, err_code, err_msg = self._validate_gather_requirements(actor, target_id)
+        if err_code is not None or res_def is None:
+            self._clear_active_tasks(actor)
+            actor.activity = "idle"
+            return ActionResult(
+                request_id=request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code=err_code,
+                message=err_msg,
+            )
+
+        obj = self.world_map.get_object(target_id)
+        assert obj is not None
+        actor.facing = _compute_facing(obj.x - actor.x, obj.y - actor.y, actor.facing)
+        self._clear_active_tasks(actor)
+        actor.gathering_target_id = obj.id
+        actor.gathering_next_tick = self.current_tick + res_def.cycle_ticks
+        actor.activity = f"{res_def.skill}:{obj.name}"
+        return ActionResult(
+            request_id=request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="accepted",
+            message=f"Started {res_def.skill} at {obj.name}.",
+            details={"target_id": obj.id, "skill": res_def.skill, "cycle_ticks": res_def.cycle_ticks},
+        )
+
+    # ------------------------------------------------------------------
+    # Stage 2: Combat, Eat, Equip, Drop, Pickup, Bank
+    # ------------------------------------------------------------------
+    def _handle_attack(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        target_id = str(req.params.get("target_id", ""))
+        target = self.entities.get(target_id)
+        if target is None or not target.is_alive:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NOT_FOUND",
+                message="Target is not available to attack.",
+            )
+        if target.id == actor.id:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVALID_TARGET",
+                message="You cannot attack yourself.",
+            )
+        if not target.combat_capable:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NON_COMBAT",
+                message=f"{target.name} cannot be attacked.",
+            )
+
+        dist = self.world_map.chebyshev_distance(actor.x, actor.y, target.x, target.y)
+        auto_approach = bool(req.params.get("auto_approach", True))
+        if dist > 1 and not auto_approach:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message=f"{target.name} is out of melee range.",
+                details={"distance": dist, "required_range": 1},
+            )
+
+        self._clear_active_tasks(actor)
+        actor.combat_target_id = target.id
+        actor.activity = f"fighting:{target.name}"
+        if dist > 1:
+            candidates = self.world_map.walkable_tiles_in_range(target.x, target.y, 1)
+            path = find_path_to_any(self.world_map, (actor.x, actor.y), candidates)
+            if path is not None:
+                actor.path = path
+
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="accepted",
+            message=f"Engaging {target.name} in combat.",
+            details={"target_id": target.id, "target_name": target.name},
+        )
+
+    def _handle_flee(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        self._clear_active_tasks(actor)
+        path = find_path(self.world_map, (actor.x, actor.y), self.world_map.spawn_tile)
+        if path:
+            actor.path = path[:6]
+            actor.activity = "fleeing"
+        else:
+            actor.activity = "idle"
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message="You disengage and retreat toward Ashbrook Plaza.",
+        )
+
+    def _handle_eat(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        item_id = str(req.params.get("item_id", ""))
+        idef = self.items.get(item_id)
+        if idef is None or idef.heal_hp <= 0:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NOT_EDIBLE",
+                message="That item cannot be eaten.",
+            )
+        if not actor.inv.remove_item(item_id, 1):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="ITEM_NOT_IN_INVENTORY",
+                message=f"You do not have any {idef.name}.",
+            )
+        old_hp = actor.hp
+        actor.hp = min(actor.max_hp, actor.hp + idef.heal_hp)
+        healed = actor.hp - old_hp
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"You eat {idef.name} and restore {healed} HP ({actor.hp}/{actor.max_hp}).",
+            details={"item_id": item_id, "healed": healed, "hp": actor.hp, "max_hp": actor.max_hp},
+        )
+
+    def _handle_equip(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        item_id = str(req.params.get("item_id", ""))
+        idef = self.items.get(item_id)
+        if idef is None or idef.equip_slot not in EQUIP_SLOTS:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NOT_EQUIPPABLE",
+                message="That item cannot be equipped.",
+            )
+        if idef.req_skill and actor.skills.level(idef.req_skill) < idef.req_level:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INSUFFICIENT_SKILL_LEVEL",
+                message=f"Requires {idef.req_skill.capitalize()} level {idef.req_level} to equip {idef.name}.",
+            )
+        if not actor.inv.remove_item(item_id, 1):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="ITEM_NOT_IN_INVENTORY",
+                message=f"You don't have {idef.name} in your inventory.",
+            )
+        prev = actor.inv.equipment.get(idef.equip_slot)
+        if prev:
+            actor.inv.add_item(self.items, prev, 1)
+        actor.inv.equipment[idef.equip_slot] = item_id
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Equipped {idef.name}.",
+            details={"slot": idef.equip_slot, "item_id": item_id},
+        )
+
+    def _handle_unequip(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        slot = str(req.params.get("slot", ""))
+        if slot not in EQUIP_SLOTS:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVALID_SLOT",
+                message=f"Unknown equipment slot '{slot}'.",
+            )
+        item_id = actor.inv.equipment.get(slot)
+        if not item_id:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="SLOT_EMPTY",
+                message=f"Nothing equipped in {slot} slot.",
+            )
+        if not actor.inv.can_add_item(self.items, item_id, 1):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVENTORY_FULL",
+                message="Not enough inventory space to unequip.",
+            )
+        actor.inv.equipment[slot] = None
+        actor.inv.add_item(self.items, item_id, 1)
+        idef = self.items.get(item_id)
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Unequipped {idef.name if idef else item_id}.",
+            details={"slot": slot, "item_id": item_id},
+        )
+
+    def _handle_drop(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        item_id = str(req.params.get("item_id", ""))
+        qty = max(1, int(req.params.get("quantity", 1)))
+        idef = self.items.get(item_id)
+        if idef is None or not actor.inv.remove_item(item_id, qty):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="ITEM_NOT_IN_INVENTORY",
+                message="You do not have that item to drop.",
+            )
+        actor.sync_coins()
+        loot = self._spawn_ground_loot(
+            x=actor.x,
+            y=actor.y,
+            item_id=item_id,
+            quantity=qty,
+            exclusive_entity_id=None,
+            public_at_tick=self.current_tick,
+            despawn_at_tick=self.current_tick + self.config.loot_despawn_ticks,
+            source_kind="drop",
+        )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Dropped {idef.name} x{qty}.",
+            details={"loot_id": loot.id, "item_id": item_id, "quantity": qty},
+        )
+
+    def _handle_pickup(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        loot_id = str(req.params.get("loot_id", ""))
+        loot = self.ground_loot.get(loot_id)
+        if loot is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="LOOT_NOT_FOUND",
+                message="That item is no longer on the ground.",
+            )
+        if not loot.can_be_picked_up_by(actor.id, self.current_tick):
+            rem = max(1, loot.public_at_tick - self.current_tick)
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="LOOT_PROTECTED",
+                message="Those belongings are still claimed by someone else for now.",
+                details={"public_in_ticks": rem},
+            )
+
+        dist = self.world_map.chebyshev_distance(actor.x, actor.y, loot.x, loot.y)
+        if dist <= 1:
+            return self._execute_pickup(actor, loot_id, req.request_id)
+
+        if not bool(req.params.get("auto_approach", True)):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message="You are too far away to pick that up.",
+                details={"distance": dist, "required_range": 1},
+            )
+
+        candidates = self.world_map.walkable_tiles_in_range(loot.x, loot.y, 1)
+        path = find_path_to_any(self.world_map, (actor.x, actor.y), candidates)
+        if path is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NO_PATH_FOUND",
+                message="Cannot reach that item.",
+            )
+        self._clear_active_tasks(actor)
+        actor.path = path
+        actor.pending_pickup_loot_id = loot_id
+        actor.pending_pickup_request_id = req.request_id
+        actor.activity = "picking_up"
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="accepted",
+            message="Walking to pick up item...",
+            details={"loot_id": loot_id, "path_length": len(path)},
+        )
+
+    def _execute_pickup(self, actor: SimEntity, loot_id: str, request_id: str) -> ActionResult:
+        loot = self.ground_loot.get(loot_id)
+        if loot is None:
+            return ActionResult(
+                request_id=request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="LOOT_NOT_FOUND",
+                message="That item is no longer there.",
+            )
+        if not loot.can_be_picked_up_by(actor.id, self.current_tick):
+            return ActionResult(
+                request_id=request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="LOOT_PROTECTED",
+                message="Those belongings are still claimed by someone else.",
+            )
+        if not actor.inv.can_add_item(self.items, loot.item_id, loot.quantity):
+            return ActionResult(
+                request_id=request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVENTORY_FULL",
+                message="Your inventory is full.",
+            )
+        actor.inv.add_item(self.items, loot.item_id, loot.quantity)
+        actor.sync_coins()
+        del self.ground_loot[loot_id]
+        idef = self.items.get(loot.item_id)
+        iname = idef.name if idef else loot.item_id
+        actor.activity = "idle"
+        return ActionResult(
+            request_id=request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Picked up {iname} x{loot.quantity}.",
+            details={"item_id": loot.item_id, "quantity": loot.quantity},
+        )
+
+    def _is_near_bank(self, actor: SimEntity) -> bool:
+        for obj in self.world_map.objects.values():
+            if "bank" in obj.tags:
+                if self.world_map.chebyshev_distance(actor.x, actor.y, obj.x, obj.y) <= obj.interact_range:
+                    return True
+        return False
+
+    def _handle_bank_deposit(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        if not self._is_near_bank(actor):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NOT_NEAR_BANK",
+                message="You must stand next to the Ashbrook Bank Chest to deposit items.",
+            )
+        item_id = str(req.params.get("item_id", ""))
+        qty = max(1, int(req.params.get("quantity", 1)))
+        moved = actor.inv.deposit_to_bank(item_id, qty)
+        if moved <= 0:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="ITEM_NOT_IN_INVENTORY",
+                message="You do not have that item to deposit.",
+            )
+        actor.sync_coins()
+        idef = self.items.get(item_id)
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Deposited {idef.name if idef else item_id} x{moved} into your bank.",
+            details={"item_id": item_id, "quantity": moved},
+        )
+
+    def _handle_bank_withdraw(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        if not self._is_near_bank(actor):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NOT_NEAR_BANK",
+                message="You must stand next to the Ashbrook Bank Chest to withdraw items.",
+            )
+        item_id = str(req.params.get("item_id", ""))
+        qty = max(1, int(req.params.get("quantity", 1)))
+        moved = actor.inv.withdraw_from_bank(self.items, item_id, qty)
+        if moved <= 0:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="WITHDRAW_FAILED",
+                message="Could not withdraw item (check bank balance or free inventory slots).",
+            )
+        actor.sync_coins()
+        idef = self.items.get(item_id)
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Withdrew {idef.name if idef else item_id} x{moved} from your bank.",
+            details={"item_id": item_id, "quantity": moved},
+        )
+
+    # ------------------------------------------------------------------
+    # Authoritative 0.6s Tick Loop
+    # ------------------------------------------------------------------
+    async def step_tick(self) -> list[WorldEventView]:
+        if self.meta.paused:
+            return []
+
+        self._tick_events = []
+        self._pending_action_results = []
+        self._dirty_object_ids.clear()
+
+        # 1. Advance independent world clock
+        self.meta.current_tick += 1
+        sim_minutes_delta = (self.config.tick_duration_ms / 60000.0) * self.meta.time_scale
+        self.meta.world_time_minutes += sim_minutes_delta
+
+        # 2. Respawn depleted resources & expire old ground loot
+        self._tick_resources_and_loot()
+
+        # 3. Traditional scripted NPC schedules, aggro, & respawns
+        self._tick_traditional_npcs()
+
+        # 4. Movement & arrival triggers
+        self._tick_movement()
+
+        # 5. Tick-paced gathering
+        self._tick_gathering()
+
+        # 6. Tick-paced deterministic combat & passive HP regen
+        self._tick_combat()
+
+        # 7. Visibility processing tiers (§6.2)
+        self._update_processing_tiers()
+
+        # 8. Periodic checkpointing (§5.3)
+        self._ticks_since_checkpoint += 1
+        if self._ticks_since_checkpoint >= self.config.checkpoint_interval_ticks:
+            await self.save_checkpoint()
+            self._ticks_since_checkpoint = 0
+
+        # 9. Emit results & tick deltas
+        for res in self._pending_action_results:
+            for listener in self._action_result_listeners:
+                await listener(res)
+
+        tick_events = list(self._tick_events)
+        for listener in self._tick_listeners:
+            await listener(self.current_tick, tick_events)
+
+        return tick_events
+
+    def _tick_resources_and_loot(self) -> None:
+        for res_state in self.resource_states.values():
+            if res_state.depleted and self.current_tick >= res_state.respawn_at_tick:
+                res_state.depleted = False
+                res_state.respawn_at_tick = 0
+                self._dirty_object_ids.add(res_state.object_id)
+                obj = self.world_map.get_object(res_state.object_id)
+                if obj:
+                    self._record_event(
+                        event_type="resource_respawned",
+                        x=obj.x,
+                        y=obj.y,
+                        summary=f"{obj.name} has replenished.",
+                        payload={"object_id": obj.id},
+                    )
+
+        expired_ids = [
+            lid for lid, loot in self.ground_loot.items() if self.current_tick >= loot.despawn_at_tick
+        ]
+        for lid in expired_ids:
+            del self.ground_loot[lid]
+
+    def _tick_traditional_npcs(self) -> None:
+        for npc in self.entities.values():
+            if npc.kind != "npc" or npc.npc_def is None:
+                continue
+            ndef = npc.npc_def
+
+            # Respawn dead NPCs
+            if not npc.is_alive:
+                if self.current_tick >= npc.dead_respawn_at_tick:
+                    npc.dead_respawn_at_tick = 0
+                    npc.hp = ndef.max_hp
+                    npc.max_hp = ndef.max_hp
+                    npc.x, npc.y = ndef.x, ndef.y
+                    npc.prev_x, npc.prev_y = ndef.x, ndef.y
+                    npc.path.clear()
+                    npc.combat_target_id = None
+                    npc.activity = "patrolling" if ndef.behavior == "patrol" else "idle"
+                continue
+
+            # Leash check if pulled too far from home
+            home_dist = self.world_map.chebyshev_distance(npc.x, npc.y, ndef.x, ndef.y)
+            if home_dist > NPC_LEASH_RADIUS:
+                npc.combat_target_id = None
+                path_home = find_path(self.world_map, (npc.x, npc.y), (ndef.x, ndef.y))
+                if path_home:
+                    npc.path = path_home
+                    npc.activity = "returning"
+                continue
+
+            # Aggressive NPC scan (e.g., Goblins)
+            if ndef.aggressive and npc.combat_target_id is None:
+                for other in self.entities.values():
+                    if other.is_inhabitant and other.is_alive:
+                        if self.world_map.chebyshev_distance(npc.x, npc.y, other.x, other.y) <= ndef.aggro_radius:
+                            npc.combat_target_id = other.id
+                            npc.activity = f"fighting:{other.name}"
+                            break
+
+            if npc.combat_target_id is not None:
+                continue
+
+            # Patrol or wander schedules when not fighting
+            if ndef.behavior == "patrol" and ndef.patrol_points and not npc.path:
+                if self.current_tick >= npc.npc_next_move_tick:
+                    target_pt = ndef.patrol_points[npc.patrol_index % len(ndef.patrol_points)]
+                    npc.patrol_index = (npc.patrol_index + 1) % len(ndef.patrol_points)
+                    p = find_path(self.world_map, (npc.x, npc.y), target_pt)
+                    if p:
+                        npc.path = p
+                        npc.activity = "patrolling"
+                    npc.npc_next_move_tick = self.current_tick + 6
+            elif ndef.behavior == "wander" and not npc.path:
+                if self.current_tick >= npc.npc_next_move_tick:
+                    candidates = self.world_map.walkable_tiles_in_range(ndef.x, ndef.y, ndef.wander_radius)
+                    if candidates:
+                        dest = self.rng.choice(candidates)
+                        p = find_path(self.world_map, (npc.x, npc.y), dest)
+                        if p:
+                            npc.path = p[:3]
+                            npc.activity = "wandering"
+                    npc.npc_next_move_tick = self.current_tick + self.rng.randint(5, 12)
+
+    def _tick_movement(self) -> None:
+        for ent in self.entities.values():
+            if not ent.is_alive:
+                continue
+            ent.prev_x = ent.x
+            ent.prev_y = ent.y
+
+            # Combat pursuit pathing
+            if ent.combat_target_id is not None:
+                target = self.entities.get(ent.combat_target_id)
+                if target is None or not target.is_alive:
+                    ent.combat_target_id = None
+                    ent.path.clear()
+                    ent.activity = "idle"
+                else:
+                    dist = self.world_map.chebyshev_distance(ent.x, ent.y, target.x, target.y)
+                    if dist <= 1:
+                        ent.path.clear()
+                    else:
+                        candidates = self.world_map.walkable_tiles_in_range(target.x, target.y, 1)
+                        p = find_path_to_any(self.world_map, (ent.x, ent.y), candidates)
+                        if p:
+                            ent.path = p
+
+            if ent.path:
+                nx, ny = ent.path[0]
+                if self.world_map.is_walkable(nx, ny):
+                    ent.facing = _compute_facing(nx - ent.x, ny - ent.y, ent.facing)
+                    ent.x, ent.y = nx, ny
+                    ent.path.pop(0)
+                else:
+                    ent.path.clear()
+                    ent.pending_interact_target = None
+                    ent.pending_gather_target = None
+                    ent.pending_pickup_loot_id = None
+                    if ent.combat_target_id is None:
+                        ent.activity = "idle"
+
+                if not ent.path:
+                    if ent.pending_interact_target is not None:
+                        tid = ent.pending_interact_target
+                        rid = ent.pending_interact_request_id or f"tick_{self.current_tick}"
+                        res = self._execute_object_interaction(ent, tid, rid)
+                        self._pending_action_results.append(res)
+                    elif ent.pending_gather_target is not None:
+                        tid = ent.pending_gather_target
+                        rid = ent.pending_gather_request_id or f"tick_{self.current_tick}"
+                        res = self._begin_gathering(ent, tid, rid)
+                        self._pending_action_results.append(res)
+                    elif ent.pending_pickup_loot_id is not None:
+                        lid = ent.pending_pickup_loot_id
+                        rid = ent.pending_pickup_request_id or f"tick_{self.current_tick}"
+                        ent.pending_pickup_loot_id = None
+                        ent.pending_pickup_request_id = None
+                        res = self._execute_pickup(ent, lid, rid)
+                        self._pending_action_results.append(res)
+                    elif ent.combat_target_id is None:
+                        ent.activity = "idle"
+
+    def _tick_gathering(self) -> None:
+        for ent in self.entities.values():
+            if not ent.is_alive or ent.gathering_target_id is None:
+                continue
+            if self.current_tick < ent.gathering_next_tick:
+                continue
+
+            target_id = ent.gathering_target_id
+            obj = self.world_map.get_object(target_id)
+            res_def, err_code, err_msg = self._validate_gather_requirements(ent, target_id)
+            if obj is None or res_def is None or err_code is not None:
+                ent.gathering_target_id = None
+                ent.activity = "idle"
+                self._pending_action_results.append(
+                    ActionResult(
+                        request_id=f"gather_{self.current_tick}",
+                        actor_id=ent.id,
+                        tick_resolved=self.current_tick,
+                        status="rejected",
+                        reason_code=err_code or "GATHER_STOPPED",
+                        message=err_msg or "Stopped gathering.",
+                    )
+                )
+                continue
+
+            if self.world_map.chebyshev_distance(ent.x, ent.y, obj.x, obj.y) > obj.interact_range:
+                ent.gathering_target_id = None
+                ent.activity = "idle"
+                continue
+
+            tool = ent.inv.has_tool_tag(self.items, res_def.tool_tag)
+            tool_tier = tool.tool_tier if tool else 1
+            lvl = ent.skills.level(res_def.skill)
+            chance = min(
+                0.95,
+                res_def.base_success + max(0, lvl - res_def.req_level) * res_def.level_bonus_per_lvl + (tool_tier - 1) * 0.08,
+            )
+
+            if self.rng.random() <= chance:
+                ent.inv.add_item(self.items, res_def.yield_item, 1)
+                ent.sync_coins()
+                gained_xp, leveled_up, new_lvl = ent.skills.add_xp(
+                    res_def.skill, res_def.xp, self.config.xp_rate_multiplier
+                )
+                idef = self.items.get(res_def.yield_item)
+                item_name = idef.name if idef else res_def.yield_item
+
+                msg = f"Gathered {item_name} (+{gained_xp} {res_def.skill.capitalize()} XP)."
+                if leveled_up:
+                    msg += f" Level up! {res_def.skill.capitalize()} is now level {new_lvl}."
+                    self._record_event(
+                        event_type="skill_level_up",
+                        actor_id=ent.id,
+                        x=ent.x,
+                        y=ent.y,
+                        summary=f"{ent.name} reached {res_def.skill.capitalize()} level {new_lvl}!",
+                        payload={"skill": res_def.skill, "level": new_lvl},
+                    )
+
+                self._pending_action_results.append(
+                    ActionResult(
+                        request_id=f"gather_{self.current_tick}",
+                        actor_id=ent.id,
+                        tick_resolved=self.current_tick,
+                        status="completed",
+                        message=msg,
+                        details={
+                            "item_id": res_def.yield_item,
+                            "skill": res_def.skill,
+                            "xp_gained": gained_xp,
+                            "level": new_lvl,
+                        },
+                    )
+                )
+
+                # Roll resource depletion
+                if self.rng.random() <= res_def.deplete_chance:
+                    rstate = self.resource_states[obj.id]
+                    rstate.depleted = True
+                    rstate.respawn_at_tick = self.current_tick + res_def.respawn_ticks
+                    self._dirty_object_ids.add(obj.id)
+                    self._record_event(
+                        event_type="resource_depleted",
+                        actor_id=ent.id,
+                        x=obj.x,
+                        y=obj.y,
+                        summary=f"{obj.name} was depleted by {ent.name}.",
+                        payload={"object_id": obj.id, "respawn_at_tick": rstate.respawn_at_tick},
+                    )
+                    # Stop everyone gathering this depleted node
+                    for other in self.entities.values():
+                        if other.gathering_target_id == obj.id:
+                            other.gathering_target_id = None
+                            other.activity = "idle"
+                    continue
+
+                if not ent.inv.can_add_item(self.items, res_def.yield_item, 1):
+                    ent.gathering_target_id = None
+                    ent.activity = "idle"
+                    continue
+
+            ent.gathering_next_tick = self.current_tick + res_def.cycle_ticks
+
+    def _tick_combat(self) -> None:
+        # Passive out-of-combat HP regeneration
+        if self.current_tick % self.config.hp_regen_interval_ticks == 0:
+            for ent in self.entities.values():
+                if ent.is_alive and ent.combat_target_id is None and ent.hp < ent.max_hp:
+                    ent.hp = min(ent.max_hp, ent.hp + 1)
+
+        for attacker in list(self.entities.values()):
+            if not attacker.is_alive or attacker.combat_target_id is None:
+                continue
+            target = self.entities.get(attacker.combat_target_id)
+            if target is None or not target.is_alive:
+                attacker.combat_target_id = None
+                attacker.activity = "idle"
+                continue
+
+            if self.world_map.chebyshev_distance(attacker.x, attacker.y, target.x, target.y) > 1:
+                continue
+            if self.current_tick < attacker.next_attack_tick:
+                continue
+
+            attacker.facing = _compute_facing(target.x - attacker.x, target.y - attacker.y, attacker.facing)
+            atk_lvl, atk_bonus, max_hit, speed = self._combat_offense(attacker)
+            def_lvl, def_bonus = self._combat_defense(target)
+
+            hit, damage = resolve_melee_swing(
+                self.rng, atk_lvl, atk_bonus, def_lvl, def_bonus, max_hit
+            )
+            attacker.next_attack_tick = self.current_tick + speed
+
+            if hit and damage > 0:
+                target.hp = max(0, target.hp - damage)
+                self._record_event(
+                    event_type="combat_hit",
+                    actor_id=attacker.id,
+                    x=target.x,
+                    y=target.y,
+                    summary=f"{attacker.name} hit {target.name} for {damage} ({target.hp}/{target.max_hp} HP).",
+                    payload={"attacker_id": attacker.id, "target_id": target.id, "damage": damage},
+                )
+                if attacker.is_inhabitant:
+                    self._award_combat_xp(attacker, damage)
+            else:
+                self._record_event(
+                    event_type="combat_miss",
+                    actor_id=attacker.id,
+                    x=target.x,
+                    y=target.y,
+                    summary=f"{attacker.name}'s strike missed {target.name}.",
+                    payload={"attacker_id": attacker.id, "target_id": target.id, "damage": 0},
+                )
+
+            # Target auto-retaliates if alive and not already fighting someone
+            if target.hp > 0:
+                if target.combat_target_id is None and target.combat_capable:
+                    self._clear_active_tasks(target)
+                    target.combat_target_id = attacker.id
+                    target.activity = f"fighting:{attacker.name}"
+            else:
+                self._handle_entity_death(victim=target, killer=attacker)
+
+    def _combat_offense(self, ent: SimEntity) -> tuple[int, int, int, int]:
+        if ent.npc_def is not None:
+            return ent.npc_def.attack_lvl, 0, ent.npc_def.max_hit, ent.npc_def.attack_speed_ticks
+        atk_b, str_b, _, speed = ent.inv.combat_bonuses(self.items)
+        atk_lvl = ent.skills.level("attack")
+        return atk_lvl, atk_b, calculate_max_hit(atk_lvl, str_b), speed
+
+    def _combat_defense(self, ent: SimEntity) -> tuple[int, int]:
+        if ent.npc_def is not None:
+            return ent.npc_def.defense_lvl, 0
+        _, _, def_b, _ = ent.inv.combat_bonuses(self.items)
+        return ent.skills.level("defense"), def_b
+
+    def _award_combat_xp(self, ent: SimEntity, damage: int) -> None:
+        for skill_name, mult in (("attack", 4), ("defense", 2), ("hitpoints", 2)):
+            _, leveled_up, new_lvl = ent.skills.add_xp(
+                skill_name, damage * mult, self.config.xp_rate_multiplier
+            )
+            if leveled_up:
+                if skill_name == "hitpoints":
+                    ent.max_hp = new_lvl
+                    ent.hp = min(ent.max_hp, ent.hp + 1)
+                self._record_event(
+                    event_type="skill_level_up",
+                    actor_id=ent.id,
+                    x=ent.x,
+                    y=ent.y,
+                    summary=f"{ent.name} reached {skill_name.capitalize()} level {new_lvl}!",
+                    payload={"skill": skill_name, "level": new_lvl},
+                )
+
+    def _handle_entity_death(self, victim: SimEntity, killer: SimEntity) -> None:
+        death_x, death_y = victim.x, victim.y
+        # Clear combat targeting victim across all entities
+        for ent in self.entities.values():
+            if ent.combat_target_id == victim.id:
+                ent.combat_target_id = None
+                ent.activity = "idle"
+
+        self._clear_active_tasks(victim)
+
+        # Case 1: Traditional scripted NPC defeated
+        if victim.kind == "npc" and victim.npc_def is not None:
+            victim.dead_respawn_at_tick = self.current_tick + victim.npc_def.respawn_ticks
+            victim.activity = "defeated"
+            for drop in victim.npc_def.drops:
+                if self.rng.random() <= drop.chance:
+                    qty = self.rng.randint(drop.min_qty, drop.max_qty)
+                    self._spawn_ground_loot(
+                        x=death_x,
+                        y=death_y,
+                        item_id=drop.item_id,
+                        quantity=qty,
+                        exclusive_entity_id=killer.id,
+                        public_at_tick=self.current_tick + self.config.loot_private_ticks,
+                        despawn_at_tick=self.current_tick + self.config.loot_despawn_ticks,
+                        source_kind="npc_drop",
+                    )
+            self._record_event(
+                event_type="npc_defeated",
+                actor_id=killer.id,
+                x=death_x,
+                y=death_y,
+                summary=f"{killer.name} defeated {victim.name}.",
+                payload={"victim_id": victim.id, "killer_id": killer.id},
+            )
+            return
+
+        # Case 2: Inhabitant (player or AI inhabitant) defeated
+        is_ava = killer.is_inhabitant
+        dropped = victim.inv.drain_for_death(include_equipment=is_ava)
+        victim.sync_coins()
+
+        # PvE: fallen owner gets retrieval window; AvA: victor gets immediate access
+        exclusive_holder = killer.id if is_ava else victim.id
+        public_tick = self.current_tick + self.config.loot_private_ticks
+        despawn_tick = self.current_tick + self.config.loot_despawn_ticks
+
+        for item_id, qty in dropped:
+            self._spawn_ground_loot(
+                x=death_x,
+                y=death_y,
+                item_id=item_id,
+                quantity=qty,
+                exclusive_entity_id=exclusive_holder,
+                public_at_tick=public_tick,
+                despawn_at_tick=despawn_tick,
+                source_kind="ava_death" if is_ava else "pve_death",
+            )
+
+        # Respawn safely at Shrine of the Oath; personal bank remains 100% untouched
+        rx, ry = SHRINE_RESPAWN_TILE
+        victim.x, victim.y = rx, ry
+        victim.prev_x, victim.prev_y = rx, ry
+        victim.hp = victim.max_hp
+        victim.activity = "idle"
+
+        mode_label = "AvA" if is_ava else "PvE"
+        self._record_event(
+            event_type="inhabitant_defeated",
+            actor_id=victim.id,
+            x=death_x,
+            y=death_y,
+            summary=(
+                f"{victim.name} was defeated by {killer.name} ({mode_label}) and respawned at the Shrine of the Oath."
+            ),
+            payload={
+                "victim_id": victim.id,
+                "killer_id": killer.id,
+                "death_kind": mode_label,
+                "dropped_count": len(dropped),
+            },
+        )
+        self._pending_action_results.append(
+            ActionResult(
+                request_id=f"death_{self.current_tick}",
+                actor_id=victim.id,
+                tick_resolved=self.current_tick,
+                status="completed",
+                message=(
+                    f"You fell to {killer.name} and awakened at the Shrine of the Oath. "
+                    + (
+                        "Your carried items and gear fell to your victor; your personal bank remains safe."
+                        if is_ava
+                        else "Your inventory dropped where you fell—retrieve it before the timer expires. Your worn gear and bank remain safe."
+                    )
+                ),
+            )
+        )
+
+    def _spawn_ground_loot(
+        self,
+        x: int,
+        y: int,
+        item_id: str,
+        quantity: int,
+        exclusive_entity_id: str | None,
+        public_at_tick: int,
+        despawn_at_tick: int,
+        source_kind: str,
+    ) -> GroundLootItem:
+        loot = GroundLootItem(
+            id=f"loot_{uuid.uuid4().hex[:10]}",
+            x=x,
+            y=y,
+            item_id=item_id,
+            quantity=quantity,
+            exclusive_entity_id=exclusive_entity_id,
+            public_at_tick=public_at_tick,
+            despawn_at_tick=despawn_at_tick,
+            source_kind=source_kind,
+        )
+        self.ground_loot[loot.id] = loot
+        return loot
+
+    async def start_loop(self) -> None:
+        if self._running:
+            return
+        self._running = True
+        self._loop_task = asyncio.create_task(self._run_loop(), name="world_tick_loop")
+
+    async def stop_loop(self) -> None:
+        self._running = False
+        if self._loop_task is not None:
+            self._loop_task.cancel()
+            try:
+                await self._loop_task
+            except asyncio.CancelledError:
+                pass
+            self._loop_task = None
+
+    async def _run_loop(self) -> None:
+        tick_seconds = self.config.tick_duration_ms / 1000.0
+        loop = asyncio.get_running_loop()
+        next_tick_at = loop.time() + tick_seconds
+        while self._running:
+            now = loop.time()
+            sleep_for = next_tick_at - now
+            if sleep_for > 0:
+                await asyncio.sleep(sleep_for)
+            await self.step_tick()
+            next_tick_at += tick_seconds
+            if loop.time() - next_tick_at > tick_seconds * 3:
+                next_tick_at = loop.time() + tick_seconds
+
+    async def save_checkpoint(self) -> None:
+        all_skills: list[PersistedSkill] = []
+        all_items: list[PersistedItem] = []
+        for ent in self.entities.values():
+            if ent.is_inhabitant:
+                all_skills.extend(ent.skills.to_persisted(ent.id))
+                all_items.extend(ent.inv.to_persisted(ent.id))
+
+        all_resources = [
+            PersistedResourceState(
+                object_id=r.object_id,
+                depleted=r.depleted,
+                respawn_at_tick=r.respawn_at_tick,
+            )
+            for r in self.resource_states.values()
+        ]
+        all_loot = [loot.to_persisted() for loot in self.ground_loot.values()]
+
+        saved = await self.db.save_checkpoint(
+            self.meta,
+            [e.to_persisted() for e in self.entities.values()],
+            self._pending_db_events,
+            skills=all_skills,
+            items=all_items,
+            resources=all_resources,
+            ground_loot=all_loot,
+        )
+        if saved:
+            self._pending_db_events.clear()
+
+    def _record_event(
+        self,
+        event_type: str,
+        summary: str,
+        actor_id: str | None = None,
+        x: int | None = None,
+        y: int | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> WorldEventView:
+        now_utc = datetime.now(timezone.utc).isoformat()
+        p_event = PersistedEvent(
+            tick=self.current_tick,
+            event_type=event_type,
+            actor_id=actor_id,
+            x=x,
+            y=y,
+            summary=summary,
+            payload=payload or {},
+            wall_clock_utc=now_utc,
+        )
+        self._pending_db_events.append(p_event)
+        view = WorldEventView(
+            tick=self.current_tick,
+            event_type=event_type,
+            actor_id=actor_id,
+            x=x,
+            y=y,
+            summary=summary,
+            payload=payload or {},
+        )
+        self._tick_events.append(view)
+        self.recent_events.append(view)
+        return view
+
+    def _update_processing_tiers(self) -> None:
+        connected_players = [
+            e for e in self.entities.values() if e.kind == "player" and e.connected
+        ]
+        if not connected_players:
+            for e in self.entities.values():
+                e.processing_tier = "distant"
+            return
+
+        for e in self.entities.values():
+            min_dist = min(
+                self.world_map.chebyshev_distance(e.x, e.y, p.x, p.y)
+                for p in connected_players
+            )
+            if min_dist <= self.config.visible_radius:
+                e.processing_tier = "visible"
+            elif min_dist <= self.config.nearby_radius:
+                e.processing_tier = "nearby"
+            else:
+                e.processing_tier = "distant"
+
+    def _object_view(self, obj_id: str) -> WorldObjectView:
+        obj = self.world_map.objects[obj_id]
+        rstate = self.resource_states.get(obj_id)
+        rdef = self.resource_types.get(obj.kind)
+        available = not (rstate.depleted if rstate else False)
+        name = rdef.depleted_name if (not available and rdef) else obj.name
+        return WorldObjectView(
+            id=obj.id,
+            kind=obj.kind,
+            name=name,
+            x=obj.x,
+            y=obj.y,
+            blocks_movement=obj.blocks_movement,
+            interact_range=obj.interact_range,
+            tags=list(obj.tags),
+            description=obj.description,
+            available=available,
+            resource_skill=rdef.skill if rdef else None,
+        )
+
+    # ------------------------------------------------------------------
+    # Strictly Scoped Views: Player (§11.3) vs. Isolated Observer (§11.2)
+    # ------------------------------------------------------------------
+    def build_world_init(self, viewer_entity_id: str) -> WorldInitPayload:
+        viewer = self.entities[viewer_entity_id]
+        visible_entities = [
+            e.to_public_view()
+            for e in self.entities.values()
+            if e.is_alive
+            and self.world_map.chebyshev_distance(viewer.x, viewer.y, e.x, e.y)
+            <= self.config.visible_radius
+        ]
+        visible_loot = [
+            loot.to_view(viewer_entity_id, self.current_tick, self.items)
+            for loot in self.ground_loot.values()
+            if self.world_map.chebyshev_distance(viewer.x, viewer.y, loot.x, loot.y)
+            <= self.config.visible_radius
+        ]
+        return WorldInitPayload(
+            self_entity_id=viewer_entity_id,
+            tick=self.current_tick,
+            tick_duration_ms=self.config.tick_duration_ms,
+            world_time=self.world_time,
+            region_id=self.world_map.region_id,
+            region_name=self.world_map.region_name,
+            width=self.world_map.width,
+            height=self.world_map.height,
+            tile_legend=self.world_map.raw_tile_legend,
+            terrain_rows=self.world_map.terrain_rows,
+            item_catalog=self.items.raw_items,
+            objects=[self._object_view(oid) for oid in self.world_map.objects],
+            entities=visible_entities,
+            ground_loot=visible_loot,
+            self_state=viewer.to_self_state(self.items),
+        )
+
+    def build_tick_delta(
+        self, viewer_entity_id: str, tick_events: list[WorldEventView]
+    ) -> TickDeltaPayload:
+        viewer = self.entities[viewer_entity_id]
+        visible_entities = [
+            e.to_public_view()
+            for e in self.entities.values()
+            if e.is_alive
+            and self.world_map.chebyshev_distance(viewer.x, viewer.y, e.x, e.y)
+            <= self.config.visible_radius
+        ]
+        visible_loot = [
+            loot.to_view(viewer_entity_id, self.current_tick, self.items)
+            for loot in self.ground_loot.values()
+            if self.world_map.chebyshev_distance(viewer.x, viewer.y, loot.x, loot.y)
+            <= self.config.visible_radius
+        ]
+        obj_deltas = [
+            ObjectStateDelta(
+                id=oid,
+                name=self._object_view(oid).name,
+                available=self._object_view(oid).available,
+            )
+            for oid in self._dirty_object_ids
+        ]
+        scoped_events = [
+            ev
+            for ev in tick_events
+            if ev.x is not None
+            and ev.y is not None
+            and self.world_map.chebyshev_distance(viewer.x, viewer.y, ev.x, ev.y)
+            <= self.config.visible_radius
+        ]
+        return TickDeltaPayload(
+            tick=self.current_tick,
+            world_time=self.world_time,
+            entities=visible_entities,
+            object_states=obj_deltas,
+            ground_loot=visible_loot,
+            self_state=viewer.to_self_state(self.items),
+            events=scoped_events,
+        )
+
+    def build_observer_snapshot(self, connected_clients: int) -> ObserverSnapshotPayload:
+        return ObserverSnapshotPayload(
+            tick=self.current_tick,
+            tick_duration_ms=self.config.tick_duration_ms,
+            paused=self.meta.paused,
+            time_scale=self.meta.time_scale,
+            world_time=self.world_time,
+            region_id=self.world_map.region_id,
+            region_name=self.world_map.region_name,
+            width=self.world_map.width,
+            height=self.world_map.height,
+            terrain_rows=self.world_map.terrain_rows,
+            objects=[self._object_view(oid) for oid in self.world_map.objects],
+            entities=[e.to_observer_view() for e in self.entities.values() if e.is_alive],
+            ground_loot=[
+                loot.to_view(None, self.current_tick, self.items)
+                for loot in self.ground_loot.values()
+            ],
+            recent_events=list(self.recent_events)[-40:],
+            connected_clients=connected_clients,
+        )

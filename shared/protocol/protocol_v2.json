@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent's Escape Protocol v2 (Stage 2 — Basic Game Mechanics)",
+  "description": "Extends Stage 1 Shared Action Interface with gathering, inventory, equipment, bank, ground loot, skills, traditional NPCs, and deterministic tick combat.",
+  "actions": [
+    "move_to",
+    "inspect",
+    "interact",
+    "stop",
+    "gather",
+    "attack",
+    "flee",
+    "eat",
+    "equip",
+    "unequip",
+    "drop",
+    "pickup",
+    "bank_deposit",
+    "bank_withdraw"
+  ]
+}

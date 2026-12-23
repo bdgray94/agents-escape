@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agent's Escape — Observer Interface (Stage 2)</title>
+  <style>
+    :root {
+      --bg: #0f1318;
+      --panel: #161c24;
+      --panel-alt: #1c2430;
+      --border: #2a3444;
+      --text: #e6ecf2;
+      --muted: #8b9bb0;
+      --accent: #d9a441;
+      --green: #4ade80;
+      --red: #f87171;
+      --blue: #60a5fa;
+      --purple: #c084fc;
+      --cyan: #22d3ee;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    header {
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand h1 { font-size: 16px; font-weight: 700; letter-spacing: 0.4px; color: var(--accent); }
+    .badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel-alt);
+      color: var(--muted);
+    }
+    .badge.live { color: var(--green); border-color: rgba(74, 222, 128, 0.35); }
+    .badge.paused { color: var(--accent); border-color: rgba(217, 164, 65, 0.45); }
+    .badge.isolated { color: var(--purple); border-color: rgba(192, 132, 252, 0.35); }
+    .metrics { display: flex; align-items: center; gap: 18px; font-size: 13px; }
+    .metric span { color: var(--muted); font-size: 10.5px; display: block; text-transform: uppercase; letter-spacing: 0.5px; }
+    .metric strong { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+    .controls { display: flex; align-items: center; gap: 8px; }
+    button, select {
+      background: var(--panel-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover, select:hover { border-color: var(--accent); }
+    button.primary { background: rgba(217, 164, 65, 0.18); border-color: var(--accent); color: #f6d58e; }
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 390px;
+      min-height: 0;
+    }
+    .map-stage {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 14px;
+      background: radial-gradient(circle at center, #141a22 0%, #0b0e13 100%);
+      overflow: auto;
+    }
+    canvas {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+      image-rendering: pixelated;
+      cursor: crosshair;
+      max-width: 100%;
+      max-height: calc(100vh - 126px);
+    }
+    .hover-bar {
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      min-height: 18px;
+    }
+    aside {
+      background: var(--panel);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .section {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .section.grow { flex: 1; }
+    .section h2 {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: var(--muted);
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .list { overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; }
+    .card {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 12px;
+    }
+    .card-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px; }
+    .card-name { font-weight: 700; color: var(--text); }
+    .card-sub { color: var(--muted); font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .event-row {
+      font-size: 11.5px;
+      line-height: 1.4;
+      padding: 5px 8px;
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.025);
+      border-left: 2px solid var(--border);
+    }
+    .event-row.combat { border-left-color: var(--red); }
+    .event-row.level { border-left-color: var(--accent); }
+    .event-row .tick { color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; margin-right: 6px; }
+    .legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; font-size: 11px; color: var(--muted); }
+    .legend-item { display: flex; align-items: center; gap: 4px; }
+    .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>AGENT'S ESCAPE — OBSERVER</h1>
+      <span id="statusBadge" class="badge">CONNECTING</span>
+      <span class="badge isolated" title="Observer data never leaks into inhabitant knowledge (§11.3)">ISOLATED ADMIN CHANNEL</span>
+    </div>
+    <div class="metrics">
+      <div class="metric"><span>World Clock</span><strong id="worldTime">—</strong></div>
+      <div class="metric"><span>Tick (0.6s)</span><strong id="tickNum">0</strong></div>
+      <div class="metric"><span>Godot Clients</span><strong id="clientCount">0</strong></div>
+      <div class="metric"><span>Ground Loot</span><strong id="lootCount">0</strong></div>
+    </div>
+    <div class="controls">
+      <button id="togglePauseBtn" class="primary">Pause</button>
+      <select id="timeScaleSelect" title="Simulated calendar speed">
+        <option value="1">1× (Real-time)</option>
+        <option value="12">12× (2h/day)</option>
+        <option value="24" selected>24× (1h/day)</option>
+        <option value="60">60× (24m/day)</option>
+        <option value="240">240× (6m/day)</option>
+      </select>
+      <button id="checkpointBtn">Save Checkpoint</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="map-stage">
+      <canvas id="mapCanvas" width="640" height="640"></canvas>
+      <div id="hoverInfo" class="hover-bar">Hover any tile, resource, NPC, loot pile, or inhabitant to inspect authoritative state.</div>
+      <div class="legend">
+        <span class="legend-item"><i class="swatch" style="background:#60a5fa"></i>Inhabitant</span>
+        <span class="legend-item"><i class="swatch" style="background:#a16207"></i>Cow</span>
+        <span class="legend-item"><i class="swatch" style="background:#84cc16"></i>Goblin</span>
+        <span class="legend-item"><i class="swatch" style="background:#94a3b8"></i>Guard</span>
+        <span class="legend-item"><i class="swatch" style="background:#f59e0b"></i>Shopkeeper</span>
+        <span class="legend-item"><i class="swatch" style="background:#22d3ee"></i>Ground Loot</span>
+        <span class="legend-item"><i class="swatch" style="background:#4b5563"></i>Depleted Node</span>
+      </div>
+    </section>
+
+    <aside>
+      <div class="section" style="max-height: 30%;">
+        <h2>Inhabitants <span id="inhabitantCount">0</span></h2>
+        <div id="inhabitantList" class="list"></div>
+      </div>
+      <div class="section" style="max-height: 26%;">
+        <h2>Scripted NPCs & Loot <span id="npcCount">0</span></h2>
+        <div id="npcList" class="list"></div>
+      </div>
+      <div class="section grow">
+        <h2>Authoritative Event Log <span id="eventCount">0</span></h2>
+        <div id="eventList" class="list"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    const TILE_COLORS = {
+      '.': '#3d6b3b', 'p': '#8f7754', 'c': '#7a818c', 'f': '#755336',
+      'b': '#9e754c', 'r': '#5b5e63', '~': '#285e8a', '#': '#30343b',
+    };
+    const OBJ_COLORS = {
+      shrine: '#b794f4', signpost: '#e6c57f', bank_chest: '#eab308',
+      anvil: '#94a3b8', furnace: '#ef4444', shop_counter: '#d97706',
+      notice_board: '#fcd34d', lantern: '#fef08a', tree: '#1e5428',
+      oak_tree: '#143d1d', copper_rock: '#d97742', tin_rock: '#cbd5e1',
+      fishing_spot: '#38bdf8',
+    };
+    const ROLE_COLORS = {
+      inhabitant: '#60a5fa',
+      cow: '#a16207',
+      goblin: '#84cc16',
+      guard: '#94a3b8',
+      shopkeeper: '#f59e0b',
+    };
+
+    const canvas = document.getElementById('mapCanvas');
+    const ctx = canvas.getContext('2d');
+    const statusBadge = document.getElementById('statusBadge');
+    const worldTimeEl = document.getElementById('worldTime');
+    const tickNumEl = document.getElementById('tickNum');
+    const clientCountEl = document.getElementById('clientCount');
+    const lootCountEl = document.getElementById('lootCount');
+    const togglePauseBtn = document.getElementById('togglePauseBtn');
+    const timeScaleSelect = document.getElementById('timeScaleSelect');
+    const checkpointBtn = document.getElementById('checkpointBtn');
+    const inhabitantListEl = document.getElementById('inhabitantList');
+    const inhabitantCountEl = document.getElementById('inhabitantCount');
+    const npcListEl = document.getElementById('npcList');
+    const npcCountEl = document.getElementById('npcCount');
+    const eventListEl = document.getElementById('eventList');
+    const eventCountEl = document.getElementById('eventCount');
+    const hoverInfoEl = document.getElementById('hoverInfo');
+
+    let state = null;
+    let hoverTile = null;
+
+    function renderMap() {
+      if (!state) return;
+      const tilePx = canvas.width / state.width;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      for (let y = 0; y < state.height; y++) {
+        const row = state.terrain_rows[y];
+        for (let x = 0; x < state.width; x++) {
+          ctx.fillStyle = TILE_COLORS[row[x]] || '#222';
+          ctx.fillRect(x * tilePx, y * tilePx, tilePx, tilePx);
+          ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+          ctx.strokeRect(x * tilePx, y * tilePx, tilePx, tilePx);
+        }
+      }
+
+      // World objects (dimmed if depleted)
+      for (const obj of state.objects) {
+        const cx = obj.x * tilePx + tilePx / 2;
+        const cy = obj.y * tilePx + tilePx / 2;
+        if (!obj.available) {
+          ctx.fillStyle = '#4b5563';
+          ctx.beginPath();
+          ctx.arc(cx, cy, tilePx * 0.24, 0, Math.PI * 2);
+          ctx.fill();
+          continue;
+        }
+        ctx.fillStyle = OBJ_COLORS[obj.kind] || '#f59e0b';
+        if (obj.kind === 'tree' || obj.kind === 'oak_tree') {
+          ctx.beginPath();
+          ctx.arc(cx, cy, tilePx * 0.42, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (obj.kind === 'fishing_spot') {
+          ctx.strokeStyle = '#7dd3fc';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(cx, cy, tilePx * 0.32, 0, Math.PI * 2);
+          ctx.stroke();
+        } else {
+          ctx.fillRect(obj.x * tilePx + 3, obj.y * tilePx + 3, tilePx - 6, tilePx - 6);
+        }
+      }
+
+      // Ground loot markers
+      for (const loot of (state.ground_loot || [])) {
+        const cx = loot.x * tilePx + tilePx / 2;
+        const cy = loot.y * tilePx + tilePx / 2;
+        ctx.fillStyle = loot.is_public ? '#22d3ee' : '#f59e0b';
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - 5);
+        ctx.lineTo(cx + 5, cy);
+        ctx.lineTo(cx, cy + 5);
+        ctx.lineTo(cx - 5, cy);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Day/night ambient tint
+      const phase = state.world_time.phase;
+      if (phase === 'night') {
+        ctx.fillStyle = 'rgba(10, 18, 42, 0.36)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      } else if (phase === 'dusk' || phase === 'dawn') {
+        ctx.fillStyle = 'rgba(120, 62, 24, 0.16)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+
+      // Entities & NPCs
+      for (const ent of state.entities) {
+        if (ent.path_remaining && ent.path_remaining.length > 0 && ent.kind !== 'npc') {
+          ctx.strokeStyle = 'rgba(96, 165, 250, 0.7)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(ent.x * tilePx + tilePx / 2, ent.y * tilePx + tilePx / 2);
+          for (const [px, py] of ent.path_remaining) {
+            ctx.lineTo(px * tilePx + tilePx / 2, py * tilePx + tilePx / 2);
+          }
+          ctx.stroke();
+        }
+
+        const cx = ent.x * tilePx + tilePx / 2;
+        const cy = ent.y * tilePx + tilePx / 2;
+        const r = ent.kind === 'npc' ? tilePx * 0.32 : tilePx * 0.38;
+        ctx.fillStyle = ROLE_COLORS[ent.visual_role] || '#60a5fa';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = ent.in_combat ? '#ef4444' : '#ffffff';
+        ctx.lineWidth = ent.in_combat ? 2.2 : 1.3;
+        ctx.stroke();
+
+        // HP bar when damaged
+        if (ent.hp < ent.max_hp) {
+          const bw = tilePx * 0.9;
+          const bx = cx - bw / 2;
+          const by = cy - r - 6;
+          ctx.fillStyle = '#7f1d1d';
+          ctx.fillRect(bx, by, bw, 3.5);
+          ctx.fillStyle = '#22c55e';
+          ctx.fillRect(bx, by, bw * Math.max(0, ent.hp / ent.max_hp), 3.5);
+        }
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 9.5px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(ent.name, cx, cy - r - (ent.hp < ent.max_hp ? 8 : 3));
+      }
+
+      if (hoverTile) {
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(hoverTile.x * tilePx + 1, hoverTile.y * tilePx + 1, tilePx - 2, tilePx - 2);
+      }
+    }
+
+    function renderPanels() {
+      if (!state) return;
+      worldTimeEl.textContent = state.world_time.formatted;
+      tickNumEl.textContent = state.tick.toLocaleString();
+      clientCountEl.textContent = String(state.connected_clients);
+      const lootList = state.ground_loot || [];
+      lootCountEl.textContent = String(lootList.length);
+
+      if (state.paused) {
+        statusBadge.textContent = 'PAUSED';
+        statusBadge.className = 'badge paused';
+        togglePauseBtn.textContent = 'Resume';
+      } else {
+        statusBadge.textContent = 'RUNNING';
+        statusBadge.className = 'badge live';
+        togglePauseBtn.textContent = 'Pause';
+      }
+
+      const inhabitants = state.entities.filter(e => e.kind !== 'npc');
+      const npcs = state.entities.filter(e => e.kind === 'npc');
+
+      inhabitantCountEl.textContent = String(inhabitants.length);
+      if (inhabitants.length === 0) {
+        inhabitantListEl.innerHTML = '<div class="card"><div class="card-sub">No inhabitants active yet. Connect Godot 4 or wait for Stage 3 agents.</div></div>';
+      } else {
+        inhabitantListEl.innerHTML = inhabitants.map(ent => `
+          <div class="card">
+            <div class="card-top">
+              <span class="card-name">${ent.name}</span>
+              <span class="badge">${ent.processing_tier}</span>
+            </div>
+            <div class="card-sub">kind=${ent.kind} | mode=${ent.mortality_mode} | (${ent.x}, ${ent.y})</div>
+            <div class="card-sub">HP ${ent.hp}/${ent.max_hp} | Total Lvl ${ent.total_level} | Bag ${ent.inventory_count}/28 | Bank ${ent.bank_count}</div>
+            <div class="card-sub">activity=${ent.activity} | ${ent.connected ? 'online' : 'offline'}</div>
+          </div>
+        `).join('');
+      }
+
+      npcCountEl.textContent = `${npcs.length} NPCs • ${lootList.length} Loot`;
+      const npcCards = npcs.map(npc => `
+        <div class="card">
+          <div class="card-top">
+            <span class="card-name">${npc.name}</span>
+            <span class="badge">${npc.visual_role}</span>
+          </div>
+          <div class="card-sub">(${npc.x}, ${npc.y}) | HP ${npc.hp}/${npc.max_hp} | ${npc.activity}</div>
+        </div>
+      `);
+      const lootCards = lootList.map(l => `
+        <div class="card">
+          <div class="card-top">
+            <span class="card-name">${l.name} ×${l.quantity}</span>
+            <span class="badge">${l.is_public ? 'public' : `locked ${l.public_in_ticks}t`}</span>
+          </div>
+          <div class="card-sub">Ground loot at (${l.x}, ${l.y})</div>
+        </div>
+      `);
+      npcListEl.innerHTML = [...lootCards, ...npcCards].join('');
+
+      const events = [...state.recent_events].reverse();
+      eventCountEl.textContent = String(events.length);
+      eventListEl.innerHTML = events.map(ev => {
+        const cls = ev.event_type.includes('combat') || ev.event_type.includes('defeated')
+          ? 'combat'
+          : (ev.event_type === 'skill_level_up' ? 'level' : '');
+        return `<div class="event-row ${cls}"><span class="tick">[T${ev.tick}]</span>${ev.summary}</div>`;
+      }).join('');
+    }
+
+    function updateHoverText() {
+      if (!state || !hoverTile) return;
+      const { x, y } = hoverTile;
+      const ch = state.terrain_rows[y]?.[x];
+      const obj = state.objects.find(o => o.x === x && o.y === y);
+      const ent = state.entities.find(e => e.x === x && e.y === y);
+      const loot = (state.ground_loot || []).find(l => l.x === x && l.y === y);
+      const parts = [`Tile (${x}, ${y}) [${ch}]`];
+      if (obj) parts.push(`${obj.name} (${obj.available ? obj.kind : 'depleted'})`);
+      if (loot) parts.push(`Loot: ${loot.name} x${loot.quantity}`);
+      if (ent) parts.push(`${ent.name} (${ent.kind}, HP ${ent.hp}/${ent.max_hp}, ${ent.activity})`);
+      hoverInfoEl.textContent = parts.join(' — ');
+    }
+
+    canvas.addEventListener('mousemove', (ev) => {
+      if (!state) return;
+      const rect = canvas.getBoundingClientRect();
+      const x = Math.floor(((ev.clientX - rect.left) / rect.width) * state.width);
+      const y = Math.floor(((ev.clientY - rect.top) / rect.height) * state.height);
+      if (x >= 0 && x < state.width && y >= 0 && y < state.height) {
+        hoverTile = { x, y };
+        updateHoverText();
+        renderMap();
+      }
+    });
+
+    canvas.addEventListener('mouseleave', () => {
+      hoverTile = null;
+      hoverInfoEl.textContent = 'Hover any tile, resource, NPC, loot pile, or inhabitant to inspect authoritative state.';
+      renderMap();
+    });
+
+    togglePauseBtn.addEventListener('click', async () => {
+      if (!state) return;
+      await fetch(state.paused ? '/observer/api/resume' : '/observer/api/pause', { method: 'POST' });
+    });
+
+    timeScaleSelect.addEventListener('change', async () => {
+      await fetch('/observer/api/time_scale', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ time_scale: Number(timeScaleSelect.value) }),
+      });
+    });
+
+    checkpointBtn.addEventListener('click', async () => {
+      checkpointBtn.textContent = 'Saving...';
+      await fetch('/observer/api/checkpoint', { method: 'POST' });
+      checkpointBtn.textContent = 'Saved!';
+      setTimeout(() => { checkpointBtn.textContent = 'Save Checkpoint'; }, 1000);
+    });
+
+    function connectWS() {
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      const ws = new WebSocket(`${proto}://${location.host}/observer/ws`);
+      ws.onmessage = (msg) => {
+        state = JSON.parse(msg.data);
+        renderMap();
+        renderPanels();
+        updateHoverText();
+      };
+      ws.onclose = () => {
+        statusBadge.textContent = 'RECONNECTING';
+        statusBadge.className = 'badge';
+        setTimeout(connectWS, 1500);
+      };
+    }
+
+    connectWS();
+  </script>
+</body>
+</html>

@@ -1,0 +1,140 @@
+{
+  "npcs": [
+    {
+      "id": "npc_cow_01",
+      "template": "cow",
+      "name": "Pasture Cow",
+      "x": 5,
+      "y": 17,
+      "behavior": "wander",
+      "wander_radius": 3,
+      "aggressive": false,
+      "combat_capable": true,
+      "max_hp": 8,
+      "attack_lvl": 1,
+      "defense_lvl": 1,
+      "max_hit": 1,
+      "attack_speed_ticks": 5,
+      "respawn_ticks": 30,
+      "description": "A placid brown-and-white cow chewing clover west of Ashbrook.",
+      "drops": [
+        { "item_id": "raw_beef", "min_qty": 1, "max_qty": 1, "chance": 1.0 },
+        { "item_id": "cowhide", "min_qty": 1, "max_qty": 1, "chance": 1.0 }
+      ]
+    },
+    {
+      "id": "npc_cow_02",
+      "template": "cow",
+      "name": "Pasture Cow",
+      "x": 3,
+      "y": 19,
+      "behavior": "wander",
+      "wander_radius": 3,
+      "aggressive": false,
+      "combat_capable": true,
+      "max_hp": 8,
+      "attack_lvl": 1,
+      "defense_lvl": 1,
+      "max_hit": 1,
+      "attack_speed_ticks": 5,
+      "respawn_ticks": 30,
+      "description": "A sturdy milk cow flicking flies away with its tail.",
+      "drops": [
+        { "item_id": "raw_beef", "min_qty": 1, "max_qty": 1, "chance": 1.0 },
+        { "item_id": "cowhide", "min_qty": 1, "max_qty": 1, "chance": 1.0 }
+      ]
+    },
+    {
+      "id": "npc_goblin_01",
+      "template": "goblin",
+      "name": "Goblin Scavenger",
+      "x": 21,
+      "y": 1,
+      "behavior": "wander",
+      "wander_radius": 1,
+      "aggressive": true,
+      "aggro_radius": 2,
+      "combat_capable": true,
+      "max_hp": 7,
+      "attack_lvl": 3,
+      "defense_lvl": 2,
+      "max_hit": 2,
+      "attack_speed_ticks": 4,
+      "respawn_ticks": 35,
+      "description": "A wiry green goblin clutching a rusty blade and eyeing travelers.",
+      "drops": [
+        { "item_id": "coins", "min_qty": 3, "max_qty": 12, "chance": 0.9 },
+        { "item_id": "bronze_dagger", "min_qty": 1, "max_qty": 1, "chance": 0.25 },
+        { "item_id": "goblin_mail", "min_qty": 1, "max_qty": 1, "chance": 0.2 }
+      ]
+    },
+    {
+      "id": "npc_goblin_02",
+      "template": "goblin",
+      "name": "Goblin Raider",
+      "x": 26,
+      "y": 1,
+      "behavior": "wander",
+      "wander_radius": 1,
+      "aggressive": true,
+      "aggro_radius": 2,
+      "combat_capable": true,
+      "max_hp": 9,
+      "attack_lvl": 4,
+      "defense_lvl": 3,
+      "max_hit": 2,
+      "attack_speed_ticks": 4,
+      "respawn_ticks": 40,
+      "description": "A bold goblin skulking along the rocky northern edge of Coppervein Hills.",
+      "drops": [
+        { "item_id": "coins", "min_qty": 5, "max_qty": 18, "chance": 0.95 },
+        { "item_id": "goblin_mail", "min_qty": 1, "max_qty": 1, "chance": 0.3 },
+        { "item_id": "bread", "min_qty": 1, "max_qty": 1, "chance": 0.25 }
+      ]
+    },
+    {
+      "id": "npc_guard_01",
+      "template": "guard",
+      "name": "Ashbrook Guard",
+      "x": 14,
+      "y": 14,
+      "behavior": "patrol",
+      "patrol_points": [
+        [14, 14],
+        [17, 14],
+        [17, 17],
+        [14, 17]
+      ],
+      "aggressive": false,
+      "combat_capable": true,
+      "max_hp": 22,
+      "attack_lvl": 15,
+      "defense_lvl": 14,
+      "max_hit": 4,
+      "attack_speed_ticks": 4,
+      "respawn_ticks": 60,
+      "description": "A watchful village guard keeping peace around Ashbrook Plaza.",
+      "drops": [
+        { "item_id": "coins", "min_qty": 10, "max_qty": 25, "chance": 1.0 }
+      ]
+    },
+    {
+      "id": "npc_shopkeeper_01",
+      "template": "shopkeeper",
+      "name": "Barnaby",
+      "x": 10,
+      "y": 18,
+      "behavior": "stationary",
+      "aggressive": false,
+      "combat_capable": false,
+      "max_hp": 20,
+      "attack_lvl": 1,
+      "defense_lvl": 10,
+      "max_hit": 1,
+      "attack_speed_ticks": 5,
+      "respawn_ticks": 60,
+      "description": "Ashbrook's general storekeeper, tidying shelves and taking stock.",
+      "drops": []
+    }
+  ]
+}

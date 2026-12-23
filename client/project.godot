@@ -1,0 +1,24 @@
+; Engine configuration file.
+; Compatible with Godot 4.3, 4.4, and 4.5+ on Windows 11 and Linux.
+
+config_version=5
+
+[application]
+
+config/name="Agent's Escape"
+config/description="2D Top-Down Inhabitant Mode Client for Agent's Escape"
+run/main_scene="res://scenes/Main.tscn"
+config/features=PackedStringArray("4.3", "GL Compatibility")
+config/icon="res://icon.svg"
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="disabled"
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.06, 0.08, 0.11, 1)

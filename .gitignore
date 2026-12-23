@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Runtime SQLite databases & logs
+server/data/*.db
+server/data/*.db-wal
+server/data/*.db-shm
+*.log
+
+# Godot 4
+client/.godot/
+client/*.translation
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

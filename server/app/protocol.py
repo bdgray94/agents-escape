@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+from pydantic import BaseModel, Field
+
+
+ActionName = Literal[
+    "move_to",
+    "inspect",
+    "interact",
+    "stop",
+    "gather",
+    "attack",
+    "flee",
+    "eat",
+    "equip",
+    "unequip",
+    "drop",
+    "pickup",
+    "bank_deposit",
+    "bank_withdraw",
+]
+EntityKind = Literal["player", "ai_inhabitant", "npc"]
+VisualRole = Literal["inhabitant", "cow", "goblin", "guard", "shopkeeper"]
+MortalityMode = Literal["normal", "hardcore_oath"]
+ProcessingTier = Literal["visible", "nearby", "distant"]
+DayPhase = Literal["night", "dawn", "day", "dusk"]
+
+
+class WorldTimeView(BaseModel):
+    """Human-readable representation of the independent simulated world clock."""
+
+    day: int
+    hour: int
+    minute: int
+    total_minutes: float
+    phase: DayPhase
+    formatted: str
+
+
+class ActionRequest(BaseModel):
+    """Shared Action Interface request (§4.2) used identically by players and AI agents."""
+
+    type: Literal["action_request"] = "action_request"
+    request_id: str = Field(min_length=1, max_length=128)
+    action: ActionName
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class ActionResult(BaseModel):
+    """Authoritative simulation response to an ActionRequest."""
+
+    type: Literal["action_result"] = "action_result"
+    request_id: str
+    actor_id: str
+    tick_resolved: int
+    status: Literal["accepted", "completed", "rejected"]
+    reason_code: str | None = None
+    message: str = ""
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class SkillView(BaseModel):
+    skill: str
+    level: int
+    xp: int
+    next_level_xp: int | None = None
+
+
+class ItemStackView(BaseModel):
+    slot: int
+    item_id: str
+    name: str
+    quantity: int
+    category: str
+
+
+class GroundLootView(BaseModel):
+    id: str
+    x: int
+    y: int
+    item_id: str
+    name: str
+    quantity: int
+    is_public: bool
+    can_pickup: bool
+    public_in_ticks: int
+
+
+class SelfStateView(BaseModel):
+    """Private character sheet sent ONLY to the owning entity/player."""
+
+    entity_id: str
+    hp: int
+    max_hp: int
+    coins: int
+    in_combat: bool
+    combat_target_id: str | None = None
+    attack_bonus: int = 0
+    strength_bonus: int = 0
+    defense_bonus: int = 0
+    inventory_capacity: int = 28
+    inventory: list[ItemStackView] = Field(default_factory=list)
+    equipment: dict[str, str | None] = Field(default_factory=dict)
+    bank: list[ItemStackView] = Field(default_factory=list)
+    skills: dict[str, SkillView] = Field(default_factory=dict)
+
+
+class EntityPublicView(BaseModel):
+    """
+    Entity view sent to clients — players and AI inhabitants share visual_role='inhabitant'
+    so internal AI vs player kind is NEVER leaked (§11.3).
+    """
+
+    id: str
+    name: str
+    visual_role: VisualRole = "inhabitant"
+    combat_capable: bool = True
+    x: int
+    y: int
+    prev_x: int
+    prev_y: int
+    facing: Literal["n", "s", "e", "w"] = "s"
+    hp: int = 10
+    max_hp: int = 10
+    in_combat: bool = False
+    activity: str = "idle"
+    path_remaining: list[list[int]] = Field(default_factory=list)
+
+
+class EntityObserverView(EntityPublicView):
+    """Administrative Observer view — strictly isolated from gameplay clients (§11.2)."""
+
+    kind: EntityKind
+    mortality_mode: MortalityMode
+    processing_tier: ProcessingTier
+    coins: int
+    connected: bool = False
+    inventory_count: int = 0
+    bank_count: int = 0
+    total_level: int = 18
+
+
+class WorldObjectView(BaseModel):
+    id: str
+    kind: str
+    name: str
+    x: int
+    y: int
+    blocks_movement: bool
+    interact_range: int
+    tags: list[str] = Field(default_factory=list)
+    description: str
+    available: bool = True
+    resource_skill: str | None = None
+
+
+class ObjectStateDelta(BaseModel):
+    id: str
+    name: str
+    available: bool
+
+
+class WorldEventView(BaseModel):
+    id: int | None = None
+    tick: int
+    event_type: str
+    actor_id: str | None = None
+    x: int | None = None
+    y: int | None = None
+    summary: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorldInitPayload(BaseModel):
+    """Initial snapshot sent to a newly connected Inhabitant Mode client."""
+
+    type: Literal["world_init"] = "world_init"
+    self_entity_id: str
+    tick: int
+    tick_duration_ms: int
+    world_time: WorldTimeView
+    region_id: str
+    region_name: str
+    width: int
+    height: int
+    tile_legend: dict[str, dict[str, Any]]
+    terrain_rows: list[str]
+    item_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    objects: list[WorldObjectView]
+    entities: list[EntityPublicView]
+    ground_loot: list[GroundLootView] = Field(default_factory=list)
+    self_state: SelfStateView | None = None
+
+
+class TickDeltaPayload(BaseModel):
+    """Per-tick state diff sent to connected Inhabitant Mode clients."""
+
+    type: Literal["tick_delta"] = "tick_delta"
+    tick: int
+    world_time: WorldTimeView
+    entities: list[EntityPublicView]
+    object_states: list[ObjectStateDelta] = Field(default_factory=list)
+    ground_loot: list[GroundLootView] = Field(default_factory=list)
+    self_state: SelfStateView | None = None
+    events: list[WorldEventView] = Field(default_factory=list)
+
+
+class ObserverSnapshotPayload(BaseModel):
+    """Full administrative snapshot for Observer Mode (§11.2)."""
+
+    type: Literal["observer_snapshot"] = "observer_snapshot"
+    tick: int
+    tick_duration_ms: int
+    paused: bool
+    time_scale: float
+    world_time: WorldTimeView
+    region_id: str
+    region_name: str
+    width: int
+    height: int
+    terrain_rows: list[str]
+    objects: list[WorldObjectView]
+    entities: list[EntityObserverView]
+    ground_loot: list[GroundLootView] = Field(default_factory=list)
+    recent_events: list[WorldEventView]
+    connected_clients: int
