@@ -123,9 +123,24 @@
     }
     .tab-bar {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(4, 1fr);
       border-bottom: 1px solid var(--border);
       background: #12171e;
+    }
+    .trait-row { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; font-size: 10.5px; }
+    .trait-label { width: 120px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .trait-bar { flex: 1; height: 6px; background: #0f1318; border-radius: 3px; position: relative; overflow: hidden; border: 1px solid var(--border); }
+    .trait-fill { position: absolute; top: 0; bottom: 0; background: var(--accent); }
+    .trait-val { width: 38px; text-align: right; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); }
+    .thought-box {
+      background: rgba(192, 132, 252, 0.08);
+      border: 1px solid rgba(192, 132, 252, 0.28);
+      border-radius: 6px;
+      padding: 7px 9px;
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: #e9d5ff;
+      margin-bottom: 8px;
     }
     .tab-btn {
       border: none;
@@ -223,6 +238,7 @@
     <div class="metrics">
       <div class="metric"><span>World Clock</span><strong id="worldTime">—</strong></div>
       <div class="metric"><span>Tick (0.6s)</span><strong id="tickNum">0</strong></div>
+      <div class="metric"><span>AI Minds</span><strong id="aiCount">0</strong></div>
       <div class="metric"><span>Clients</span><strong id="clientCount">0</strong></div>
       <div class="metric"><span>Ground Loot</span><strong id="lootCount">0</strong></div>
     </div>
@@ -263,8 +279,9 @@
 
     <aside>
       <div class="tab-bar">
-        <button class="tab-btn active" data-tab="live">Live World</button>
-        <button class="tab-btn" data-tab="chronicle">Notice Board</button>
+        <button class="tab-btn active" data-tab="live">Live</button>
+        <button class="tab-btn" data-tab="minds">AI Minds</button>
+        <button class="tab-btn" data-tab="chronicle">Board</button>
         <button class="tab-btn" data-tab="admin">Admin QC</button>
       </div>
 
@@ -281,6 +298,30 @@
         <div class="section grow">
           <h2>Authoritative Event Log <span id="eventCount">0</span></h2>
           <div id="eventList" class="list"></div>
+        </div>
+      </div>
+
+      <!-- TAB 2: AI MINDS INSPECTOR & ARRIVAL BATCHES -->
+      <div id="tab-minds" class="tab-pane">
+        <div class="section">
+          <h2>Arrival Batches <span id="llmProviderBadge" class="badge isolated">—</span></h2>
+          <div class="form-row">
+            <button class="primary small" onclick="spawnArrivalBatch(1)">+1 Arrival</button>
+            <button class="primary small" onclick="spawnArrivalBatch(3)">+3 Group</button>
+            <button class="primary small" onclick="spawnArrivalBatch(5)">+5 Group</button>
+            <button class="small" onclick="loadAgentsPanel()" style="margin-left:auto;">Refresh</button>
+          </div>
+          <div id="llmMetricsLine" class="card-sub">Queue: 0 • Decisions: 0 • Avg: 0ms</div>
+        </div>
+        <div class="section" style="max-height: 30%;">
+          <h2>Autonomous Residents <span id="agentSummaryCount">0</span></h2>
+          <div id="agentSummaryList" class="list"></div>
+        </div>
+        <div class="section grow">
+          <h2>Inhabitant Mind Inspector <span id="inspectorNameBadge" class="badge">Select agent</span></h2>
+          <div id="agentInspectorBody" class="list">
+            <div class="card"><div class="card-sub">Click any autonomous inhabitant above to inspect live thought traces, 6 continuous traits, memories, 5-category knowledge, and relationships.</div></div>
+          </div>
         </div>
       </div>
 
@@ -459,6 +500,14 @@
     const npcRequireStealth = document.getElementById('npcRequireStealth');
     const npcSpawnStatus = document.getElementById('npcSpawnStatus');
 
+    const aiCountEl = document.getElementById('aiCount');
+    const llmProviderBadge = document.getElementById('llmProviderBadge');
+    const llmMetricsLine = document.getElementById('llmMetricsLine');
+    const agentSummaryCount = document.getElementById('agentSummaryCount');
+    const agentSummaryList = document.getElementById('agentSummaryList');
+    const inspectorNameBadge = document.getElementById('inspectorNameBadge');
+    const agentInspectorBody = document.getElementById('agentInspectorBody');
+
     const snapLabelInput = document.getElementById('snapLabelInput');
     const snapStatus = document.getElementById('snapStatus');
     const snapshotList = document.getElementById('snapshotList');
@@ -466,7 +515,9 @@
     let state = null;
     let hoverTile = null;
     let selectedTile = null;
+    let selectedAgentId = null;
     let catalogPopulated = false;
+    let lastAgentsPollAt = 0;
 
     // Sidebar tab switching
     document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -478,6 +529,8 @@
         if (btn.dataset.tab === 'admin') {
           loadSnapshots();
           refreshStealthCheck();
+        } else if (btn.dataset.tab === 'minds') {
+          loadAgentsPanel();
         }
       });
     });
@@ -632,6 +685,32 @@
         ctx.fillText(tag, cx, cy - r - (ent.hp < ent.max_hp ? 8 : 3));
       }
 
+      // Recent floating speech bubbles (within last 8 ticks)
+      const recentSpeech = (state.recent_events || []).filter(
+        ev => ev.event_type === 'speech_said' && (state.tick - ev.tick) <= 8
+      );
+      const latestBySpeaker = new Map();
+      for (const ev of recentSpeech) {
+        if (ev.payload && ev.payload.speaker_id) latestBySpeaker.set(ev.payload.speaker_id, ev);
+      }
+      for (const [sid, ev] of latestBySpeaker.entries()) {
+        const speaker = state.entities.find(e => e.id === sid);
+        if (!speaker) continue;
+        const text = String(ev.payload.message || '').slice(0, 42);
+        const bx = speaker.x * tilePx + tilePx / 2;
+        const by = speaker.y * tilePx - 14;
+        ctx.font = '10px sans-serif';
+        const tw = Math.min(200, ctx.measureText(text).width + 12);
+        ctx.fillStyle = 'rgba(15, 19, 24, 0.90)';
+        ctx.strokeStyle = '#d9a441';
+        ctx.lineWidth = 1;
+        ctx.fillRect(bx - tw / 2, by - 13, tw, 16);
+        ctx.strokeRect(bx - tw / 2, by - 13, tw, 16);
+        ctx.fillStyle = '#fef3c7';
+        ctx.textAlign = 'center';
+        ctx.fillText(text, bx, by - 2);
+      }
+
       if (selectedTile) {
         ctx.strokeStyle = '#c084fc';
         ctx.lineWidth = 2.2;
@@ -663,6 +742,20 @@
       clientCountEl.textContent = String(state.connected_clients);
       const lootList = state.ground_loot || [];
       lootCountEl.textContent = String(lootList.length);
+
+      const metrics = state.agent_metrics || {};
+      const aiActive = metrics.active_agents ?? state.entities.filter(e => e.kind === 'ai_inhabitant').length;
+      aiCountEl.textContent = String(aiActive);
+      if (metrics.provider) {
+        llmProviderBadge.textContent = metrics.provider;
+        llmMetricsLine.textContent = `Queue: ${metrics.queue_depth || 0} (in-flight ${metrics.in_flight || 0}) • Decisions: ${metrics.total_decisions || 0} • Reflections: ${metrics.total_reflections || 0} • Avg: ${metrics.avg_latency_ms || 0}ms`;
+      }
+
+      const mindsActive = document.getElementById('tab-minds').classList.contains('active');
+      if (mindsActive && (Date.now() - lastAgentsPollAt) > 1800) {
+        lastAgentsPollAt = Date.now();
+        loadAgentsPanel();
+      }
 
       if (state.paused) {
         statusBadge.textContent = 'PAUSED';
@@ -988,6 +1081,130 @@
       checkpointBtn.textContent = 'Saved!';
       setTimeout(() => { checkpointBtn.textContent = 'Save Checkpoint'; }, 1000);
     });
+
+    window.loadAgentsPanel = async () => {
+      try {
+        const res = await fetch('/observer/api/agents');
+        if (!res.ok) return;
+        const data = await res.json();
+        const agents = data.agents || [];
+        agentSummaryCount.textContent = String(agents.length);
+        if (agents.length === 0) {
+          agentSummaryList.innerHTML = '<div class="card"><div class="card-sub">No autonomous inhabitants yet. Click +3 Group above to bring in newcomers.</div></div>';
+          return;
+        }
+        agentSummaryList.innerHTML = agents.map(a => `
+          <div class="card" style="cursor:pointer; ${selectedAgentId === a.id ? 'border-color: var(--accent);' : ''}" onclick="inspectAgent('${a.id}')">
+            <div class="card-top">
+              <span class="card-name">${a.name}</span>
+              <span class="badge">Lvl ${a.total_level} • ${a.decision_count} dec</span>
+            </div>
+            <div class="card-sub">(${a.x}, ${a.y}) • HP ${a.hp}/${a.max_hp} • ${a.activity}</div>
+            ${a.last_thought ? `<div class="card-sub" style="color:#d8b4fe;margin-top:2px;">"${a.last_thought.slice(0, 88)}"</div>` : ''}
+          </div>
+        `).join('');
+        if (selectedAgentId && agents.some(a => a.id === selectedAgentId)) {
+          await inspectAgent(selectedAgentId);
+        }
+      } catch (_) {}
+    };
+
+    window.inspectAgent = async (agentId) => {
+      selectedAgentId = agentId;
+      try {
+        const res = await fetch(`/observer/api/agents/${encodeURIComponent(agentId)}`);
+        if (!res.ok) return;
+        const d = await res.json();
+        const ent = d.entity;
+        const prof = d.profile;
+        inspectorNameBadge.textContent = `${ent.name} (${ent.id})`;
+
+        const traitLabels = [
+          ['caution_boldness', 'Caution ↔ Bold'],
+          ['solitude_sociability', 'Solitude ↔ Social'],
+          ['routine_curiosity', 'Routine ↔ Curious'],
+          ['contentment_ambition', 'Content ↔ Ambitious'],
+          ['thrift_generosity', 'Thrift ↔ Generous'],
+          ['impulsivity_patience', 'Impulse ↔ Patient'],
+        ];
+        const traitsHtml = traitLabels.map(([k, lbl]) => {
+          const val = Number((prof.traits || {})[k] || 0);
+          const pct = Math.round(((val + 1) / 2) * 100);
+          return `
+            <div class="trait-row">
+              <span class="trait-label">${lbl}</span>
+              <div class="trait-bar"><div class="trait-fill" style="left:${Math.min(50, pct)}%;width:${Math.abs(pct - 50)}%;"></div></div>
+              <span class="trait-val">${val >= 0 ? '+' : ''}${val.toFixed(2)}</span>
+            </div>
+          `;
+        }).join('');
+
+        const goalsHtml = (d.goals || []).filter(g => g.status === 'active').slice(0, 5)
+          .map(g => `<div class="card-sub">• ${g.title}</div>`).join('') || '<div class="card-sub">No active goals yet.</div>';
+
+        const memsHtml = (d.memories || []).slice(0, 8)
+          .map(m => `<div class="card-sub">[T${m.sim_tick} ${m.category}] ${m.summary}</div>`).join('') || '<div class="card-sub">No memories recorded yet.</div>';
+
+        const relsHtml = (d.relationships || []).slice(0, 6)
+          .map(r => `<div class="card-sub">• ${r.target_name}: trust ${r.trust >= 0 ? '+' : ''}${r.trust.toFixed(2)}, aff ${r.affinity >= 0 ? '+' : ''}${r.affinity.toFixed(2)} (${r.interaction_count}×)</div>`).join('')
+          || '<div class="card-sub">No relationships formed yet.</div>';
+
+        const kObj = d.knowledge || {};
+        const knowCount = (kObj.general?.length || 0) + (kObj.mechanical?.length || 0) + (kObj.discovered?.length || 0) + (kObj.social?.length || 0);
+        const knowHtml = [...(kObj.mechanical || []), ...(kObj.discovered || []), ...(kObj.social || [])].slice(0, 6)
+          .map(k => `<div class="card-sub">[${k.category}] ${k.statement}</div>`).join('') || '<div class="card-sub">Only baseline general knowledge so far.</div>';
+
+        agentInspectorBody.innerHTML = `
+          <div class="form-row">
+            <button class="primary small" onclick="wakeAgent('${agentId}', 'decide')">Decide Now</button>
+            <button class="small" onclick="wakeAgent('${agentId}', 'reflect')">Reflect Now (P3)</button>
+            <span class="badge" style="margin-left:auto;">${prof.llm_provider_used || 'mock'}</span>
+          </div>
+          <div class="thought-box">
+            <strong>Latest Thought:</strong> ${prof.last_thought || '(waiting for first deliberation)'}
+            ${prof.last_dialogue ? `<div style="margin-top:4px;color:#fde68a;"><strong>Last Spoken:</strong> "${prof.last_dialogue}"</div>` : ''}
+          </div>
+          <div class="card">
+            <div class="card-top"><span class="card-name">6 Emergent Traits</span><span class="badge">${(prof.arrival_history || {}).arrival_group_id || 'solo'}</span></div>
+            ${traitsHtml}
+          </div>
+          <div class="card">
+            <div class="card-top"><span class="card-name">Active Goals</span></div>
+            ${goalsHtml}
+          </div>
+          <div class="card">
+            <div class="card-top"><span class="card-name">Relationships</span></div>
+            ${relsHtml}
+          </div>
+          <div class="card">
+            <div class="card-top"><span class="card-name">Recent Memories (${(d.memories || []).length})</span></div>
+            ${memsHtml}
+          </div>
+          <div class="card">
+            <div class="card-top"><span class="card-name">Epistemic Knowledge (${knowCount} facts)</span></div>
+            ${knowHtml}
+          </div>
+        `;
+      } catch (_) {}
+    };
+
+    window.spawnArrivalBatch = async (count) => {
+      await fetch('/observer/api/agents/arrive', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ count }),
+      });
+      await loadAgentsPanel();
+    };
+
+    window.wakeAgent = async (agentId, mode) => {
+      await fetch(`/observer/api/agents/${encodeURIComponent(agentId)}/wake`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      });
+      await loadAgentsPanel();
+    };
 
     function connectWS() {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';

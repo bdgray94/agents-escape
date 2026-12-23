@@ -12,6 +12,7 @@ signal tile_right_clicked(tile: Vector2i, world_object: Dictionary, entity: Dict
 signal hover_changed(text: String)
 signal stop_requested()
 signal flee_requested()
+signal rest_requested()
 
 const TILE_SIZE: float = 40.0
 
@@ -30,6 +31,7 @@ var tick_duration_sec: float = 0.6
 var _tick_elapsed: float = 0.0
 var _anim_time: float = 0.0
 var _day_phase: String = "day"
+var _speech_bubbles: Dictionary = {}  # entity_id -> {"text": String, "ttl": float}
 
 var _hover_tile: Vector2i = Vector2i(-1, -1)
 var _click_marker_tile: Vector2i = Vector2i(-1, -1)
@@ -119,11 +121,24 @@ func _snap_camera_to_self() -> void:
 		camera.position = (tile_pos + Vector2(0.5, 0.5)) * TILE_SIZE
 
 
+func show_speech_bubble(entity_id: String, text: String) -> void:
+	if entity_id == "" or text == "":
+		return
+	var clipped := text if text.length() <= 56 else (text.substr(0, 53) + "...")
+	_speech_bubbles[entity_id] = {"text": clipped, "ttl": 5.5}
+
+
 func _process(delta: float) -> void:
 	_anim_time += delta
 	_tick_elapsed = minf(_tick_elapsed + delta, tick_duration_sec)
 	if _click_marker_timer > 0.0:
 		_click_marker_timer = maxf(0.0, _click_marker_timer - delta)
+
+	for bid in _speech_bubbles.keys():
+		var b: Dictionary = _speech_bubbles[bid]
+		b["ttl"] = float(b["ttl"]) - delta
+		if float(b["ttl"]) <= 0.0:
+			_speech_bubbles.erase(bid)
 
 	if entities_by_id.has(self_entity_id):
 		var t := clampf(_tick_elapsed / tick_duration_sec, 0.0, 1.0)
@@ -144,6 +159,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if event.keycode == KEY_F:
 			flee_requested.emit()
+			return
+		if event.keycode == KEY_R:
+			rest_requested.emit()
 			return
 
 	if event is InputEventMouseMotion:
@@ -358,6 +376,17 @@ func _draw() -> void:
 		var label_col := Color(1.0, 0.62, 0.62) if is_outlaw else Color(0.98, 0.95, 0.85)
 		draw_string(font, label_pos + Vector2(1, 1), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0, 0, 0, 0.85))
 		draw_string(font, label_pos, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, label_col)
+
+		var eid_key := str(ent["id"])
+		if _speech_bubbles.has(eid_key):
+			var btxt := str(_speech_bubbles[eid_key]["text"])
+			var bsize := font.get_string_size(btxt, HORIZONTAL_ALIGNMENT_CENTER, -1, 11)
+			var bw := bsize.x + 12.0
+			var bh := 18.0
+			var brect := Rect2(pos.x - bw * 0.5, label_y - 30.0, bw, bh)
+			draw_rect(brect, Color(0.08, 0.10, 0.14, 0.90), true)
+			draw_rect(brect, Color(0.92, 0.74, 0.32, 0.90), false, 1.2)
+			draw_string(font, Vector2(brect.position.x + 6.0, brect.position.y + 13.0), btxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.99, 0.95, 0.78))
 
 	# 7. Subtle day/night ambient tint
 	var world_rect := Rect2(0, 0, map_width * TILE_SIZE, map_height * TILE_SIZE)

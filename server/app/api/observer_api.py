@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
@@ -10,6 +10,9 @@ from pydantic import BaseModel, Field
 from app.api.game_ws import GameConnectionManager
 from app.protocol import WorldEventView
 from app.sim.engine import WorldEngine
+
+if TYPE_CHECKING:
+    from app.agents.manager import AgentManager
 
 
 OBSERVER_HTML_PATH = Path(__file__).resolve().parents[1] / "observer_ui" / "index.html"
@@ -65,6 +68,18 @@ class RestoreSnapshotPayload(BaseModel):
     filename: str = Field(min_length=1, max_length=128)
 
 
+class ArrivalBatchPayload(BaseModel):
+    count: int = Field(default=3, ge=1, le=25)
+    names: list[str] | None = None
+    x: int | None = None
+    y: int | None = None
+
+
+class WakeAgentPayload(BaseModel):
+    mode: str = Field(default="decide", pattern="^(decide|reflect)$")
+    reason: str = Field(default="observer_manual_wake", max_length=64)
+
+
 class ObserverHub:
     """Broadcasts administrative snapshots to connected Observer dashboards (§11.2)."""
 
@@ -103,13 +118,15 @@ class ObserverHub:
 
 
 def create_observer_app(
-    engine: WorldEngine, game_manager: GameConnectionManager
+    engine: WorldEngine,
+    game_manager: GameConnectionManager,
+    agent_manager: AgentManager | None = None,
 ) -> FastAPI:
     """
     Create the strictly isolated Observer Mode ASGI app (§11.2–11.3).
     Runs on its own port (default 8766) with zero leakage to players or AI agents.
     """
-    app = FastAPI(title="Agent's Escape — Observer Interface", version="0.2.5")
+    app = FastAPI(title="Agent's Escape — Observer Interface", version="0.3.0")
     hub = ObserverHub(engine, game_manager)
 
     @app.get("/", response_class=HTMLResponse)
@@ -149,6 +166,54 @@ def create_observer_app(
         await engine.save_checkpoint()
         await hub.broadcast_now()
         return {"saved": True, "tick": engine.current_tick}
+
+    # ------------------------------------------------------------------
+    # Stage 3: Isolated AI Inhabitant Inspector & Arrival Controls (§9)
+    # ------------------------------------------------------------------
+    @app.get("/observer/api/agents")
+    async def list_agents() -> dict[str, Any]:
+        if agent_manager is None:
+            return {"agents": [], "metrics": {}}
+        return {
+            "agents": agent_manager.list_agent_summaries(),
+            "metrics": agent_manager.get_metrics(),
+        }
+
+    @app.get("/observer/api/agents/{agent_id}")
+    async def inspect_agent(agent_id: str) -> dict[str, Any]:
+        if agent_manager is None:
+            raise HTTPException(status_code=503, detail="AgentManager is not enabled.")
+        try:
+            return await agent_manager.get_agent_inspector(agent_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/observer/api/agents/arrive")
+    async def trigger_arrival_batch(body: ArrivalBatchPayload) -> dict[str, Any]:
+        if agent_manager is None:
+            raise HTTPException(status_code=503, detail="AgentManager is not enabled.")
+        spawn_xy = (body.x, body.y) if (body.x is not None and body.y is not None) else None
+        res = await agent_manager.spawn_arrival_batch(
+            count=body.count,
+            names=body.names,
+            spawn_xy=spawn_xy,
+        )
+        await hub.broadcast_now()
+        return res
+
+    @app.post("/observer/api/agents/{agent_id}/wake")
+    async def wake_agent(agent_id: str, body: WakeAgentPayload) -> dict[str, Any]:
+        if agent_manager is None:
+            raise HTTPException(status_code=503, detail="AgentManager is not enabled.")
+        try:
+            if body.mode == "reflect":
+                res = await agent_manager.step_agent_reflection(agent_id)
+            else:
+                res = await agent_manager.step_agent_decision(agent_id, reason=body.reason)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        await hub.broadcast_now()
+        return res
 
     # ------------------------------------------------------------------
     # Stage 2.5: Isolated Admin QC Tools & World Snapshots (§11.2–11.3)
@@ -234,6 +299,8 @@ def create_observer_app(
             res = await engine.restore_world_snapshot(body.filename)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if agent_manager is not None:
+            await agent_manager.reload_from_db()
         await game_manager.resync_all_clients()
         await hub.broadcast_now()
         return res

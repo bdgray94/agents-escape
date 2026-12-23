@@ -1,12 +1,12 @@
-# Agent's Escape — Stages 1, 2 & 2.5: World Foundation, Mechanics & Security/QC
+# Agent's Escape — Stages 1–3: World Foundation, Mechanics, Security/QC & Autonomous AI Inhabitants
 
 A persistent, independently operating 2D top-down fantasy world built around autonomous AI inhabitants. The world runs as a decoupled headless Python simulation with a Godot 4 desktop client (**Inhabitant Mode**) and a strictly isolated **Observer Mode** web dashboard.
 
-## Included Systems (Stages 1, 2 & 2.5)
+## Included Systems (Stages 1–3)
 
 - **Authoritative 0.6s Tick Engine & 24× World Clock** (`server/app/sim/engine.py`)
 - **Ashbrook Vale (`32×32` starter region)** with A* pathfinding, Shrine of the Oath, Ashbrook Bank Chest, Village Notice Board, Smithy, Whispering Woods, Coppervein Hills, and Millstream River
-- **Shared Action Interface** (`move_to`, `inspect`, `interact`, `stop`, `gather`, `attack`, `flee`, `eat`, `equip`, `unequip`, `drop`, `pickup`, `bank_deposit`, `bank_withdraw`)
+- **Shared Action Interface** (`move_to`, `inspect`, `interact`, `stop`, `gather`, `attack`, `flee`, `eat`, `equip`, `unequip`, `drop`, `pickup`, `bank_deposit`, `bank_withdraw`, `say`, `whisper`, `rest`, `give_item`)
 - **9 Interconnected Skills & OSRS Exponential XP Curve** (`Hitpoints`, `Attack`, `Defense`, `Woodcutting`, `Mining`, `Fishing`, `Smithing`, `Cooking`, `Crafting`)
 - **28-Slot Inventory, Equipment Slots, & Always-Safe Personal Bank**
 - **Resource Depletion & Respawning** (Pine/Oak Trees, Copper/Tin Veins, Fishing Spots)
@@ -15,6 +15,12 @@ A persistent, independently operating 2D top-down fantasy world built around aut
 - **Bank Sanctuary & Guard-Enforced Security Gradient (Stage 2.5)** (`bank_safe` with AvA combat-tag cooldown, `guarded` village with guard-enforced Outlaw flagging, `borderlands` outskirts with reduced guard witness range, and `lawless` DarkScape-style wilds)
 - **Ashbrook Village Notice Board (Stage 2.5)** — optional in-world goofy chronicle (*Shrine Regular*, *Heartiest Appetite*, *Scourge of the Pastures*, *Goblin Bane*, *Tireless Gatherer*, *Butterfingers*, *Ashbrook Polymath*)
 - **Isolated Observer Admin QC Tools & World Snapshots (Stage 2.5)** — stealth item drops with sightline checks & hidden QC tracking tags, on-demand template or custom-stat NPC spawning/despawning, and one-click SQLite online backup/restore snapshots with zero creator leakage (§11.3)
+- **Autonomous AI Inhabitants & Epistemic Mind Engine (Stage 3)** (`server/app/agents/`, `server/app/llm/`):
+  - **Two-Layer Architecture:** Routine movement/gathering/combat runs deterministically at zero token cost; deliberative decisions fire on a **4-Tier Priority Scheduler** (`P0` speech/danger interrupts → `P1` task completion/failures → `P2` opportunistic ground loot/encounters → `P3` periodic reflection)
+  - **6 Continuous Emergent Personality Dimensions** (`[-1.0, +1.0]`, neutral Gaussian arrival + bounded `±0.05` reflection drift; no fixed classes)
+  - **Strictly Isolated 5-Category Memory & Knowledge** (`general`, `mechanical`, `personal`, `discovered`, `social`) with hybrid retrieval (`0.25·Recency + 0.30·Importance + 0.45·CosineSim`) and 384-dim CPU embeddings
+  - **Swappable Local LLM Provider:** Speaks OpenAI-compatible HTTP (`/v1/chat/completions` with JSON Schema) to `llama-server` (Vulkan on RX 6700 XT) or Ollama, with an automatic personality-driven local fallback (`AE_LLM_PROVIDER=auto`) so the world works immediately even without a GPU server running
+  - **Observer AI Minds Inspector:** Live thought traces, 6 trait bars, goals, memories, knowledge, relationships, and one-click Arrival Batch spawning (`+1`, `+3`, `+5`)
 - **Full SQLite WAL Persistence** across clean restarts
 
 ---
@@ -39,6 +45,15 @@ pip install -r requirements.txt
 python run_server.py
 ```
 
+**Connect to a Local GPU LLM (`llama-server` Vulkan or Ollama):**
+```bash
+# Example using llama.cpp llama-server on http://127.0.0.1:8080/v1 (auto-detected by default!)
+AE_LLM_PROVIDER=auto AE_LLM_BASE_URL=http://127.0.0.1:8080/v1 AE_LLM_MODEL=qwen2.5-14b python run_server.py
+
+# Example using Ollama on http://127.0.0.1:11434/v1
+AE_LLM_PROVIDER=openai_compat AE_LLM_BASE_URL=http://127.0.0.1:11434/v1 AE_LLM_MODEL=qwen2.5:7b python run_server.py
+```
+
 **Access from another device on your LAN or Tailscale (e.g., Windows PC or Pixel phone):**
 ```bash
 # Bind on all interfaces instead of localhost only
@@ -57,12 +72,13 @@ Then open:
 **Controls:**
 - **Left-Click terrain:** Walk there via A* pathfinding
 - **Left-Click tree / ore vein / fishing spot:** Walk over and gather (awards items + XP; nodes deplete & respawn)
-- **Left-Click cow / goblin / guard:** Engage in tick-based melee combat
+- **Left-Click cow / goblin / guard / inhabitant:** Engage in tick-based melee combat
 - **Left-Click glowing diamond on ground:** Pick up ground loot
-- **Left-Click Bank Chest / Shrine / Signpost / Anvil:** Walk over and interact
+- **Left-Click Bank Chest / Shrine / Notice Board / Signpost / Anvil:** Walk over and interact
 - **Right-Click anything:** Inspect within sight range
+- **Bottom-Left Chat Bar (`Say`):** Speak aloud to nearby inhabitants (AI residents within 10 tiles hear you, remember you, and respond!)
 - **Right-Side Panel (`Bag` / `Skills` / `Gear` / `Bank`):** Eat bread, equip/unequip gear, drop items, deposit/withdraw at the Bank Chest, and watch live XP & level-ups
-- **F:** Flee combat | **S / Esc:** Stop | **Scroll:** Zoom
+- **F:** Flee combat | **R:** Rest (+2 HP regen) | **S / Esc:** Stop | **Scroll:** Zoom
 
 ### 3. Run the Test Suite
 

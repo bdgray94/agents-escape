@@ -23,6 +23,7 @@ func _ready() -> void:
 	world_view.hover_changed.connect(hud.set_hover_text)
 	world_view.stop_requested.connect(_on_stop_requested)
 	world_view.flee_requested.connect(_on_flee_requested)
+	world_view.rest_requested.connect(_on_rest_requested)
 
 	hud.reconnect_requested.connect(func(new_name: String, new_url: String) -> void:
 		hud.append_log("Connecting as %s..." % new_name, "#93c5fd")
@@ -30,6 +31,10 @@ func _ready() -> void:
 	)
 	hud.stop_clicked.connect(_on_stop_requested)
 	hud.flee_clicked.connect(_on_flee_requested)
+	hud.rest_clicked.connect(_on_rest_requested)
+	hud.say_submitted.connect(func(msg: String) -> void:
+		net.send_action("say", {"message": msg})
+	)
 	hud.eat_requested.connect(func(item_id: String) -> void:
 		net.send_action("eat", {"item_id": item_id})
 	)
@@ -49,7 +54,7 @@ func _ready() -> void:
 		net.send_action("bank_withdraw", {"item_id": item_id, "quantity": qty})
 	)
 
-	hud.append_log("Welcome to Agent's Escape (Stages 1 & 2 — Ashbrook Vale).", "#f6d58e")
+	hud.append_log("Welcome to Agent's Escape (Stage 3 — Ashbrook Vale).", "#f6d58e")
 
 
 func _on_connection_changed(state_text: String, ok: bool) -> void:
@@ -82,7 +87,17 @@ func _on_tick_delta(payload: Dictionary) -> void:
 	for ev in payload.get("events", []):
 		var etype := str(ev.get("event_type", ""))
 		var summary := str(ev.get("summary", ""))
-		if etype == "combat_hit":
+		var epayload: Dictionary = ev.get("payload", {})
+		if etype == "speech_said":
+			hud.append_log(summary, "#fef08a")
+			var sid := str(epayload.get("speaker_id", ""))
+			if sid != "":
+				world_view.show_speech_bubble(sid, str(epayload.get("message", "")))
+		elif etype == "speech_whispered":
+			hud.append_log(summary, "#d8b4fe")
+		elif etype == "item_given":
+			hud.append_log(summary, "#6ee7b7")
+		elif etype == "combat_hit":
 			hud.append_log(summary, "#fca5a5")
 		elif etype == "skill_level_up":
 			hud.append_log(summary, "#facc15")
@@ -159,3 +174,7 @@ func _on_stop_requested() -> void:
 
 func _on_flee_requested() -> void:
 	net.send_action("flee", {})
+
+
+func _on_rest_requested() -> void:
+	net.send_action("rest", {})

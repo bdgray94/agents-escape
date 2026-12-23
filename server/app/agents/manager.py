@@ -1,0 +1,887 @@
+from __future__ import annotations
+
+import asyncio
+import heapq
+import logging
+import random
+import time
+import uuid
+from collections import deque
+from typing import Any
+
+from app.agents.context_builder import EpistemicContextBuilder
+from app.agents.memory import AgentMemoryStore
+from app.agents.personality import apply_trait_deltas, sample_initial_traits
+from app.llm.embeddings import LocalEmbeddingEngine
+from app.llm.provider import BaseLLMProvider, build_llm_provider
+from app.protocol import ActionRequest, ActionResult, WorldEventView
+from app.sim.engine import INSPECT_MAX_RANGE, SPEECH_HEAR_RANGE, SimEntity, WorldEngine
+
+logger = logging.getLogger("agents_escape.agents")
+
+P0_INTERRUPT = 0
+P1_TASK_BOUNDARY = 1
+P2_OPPORTUNISTIC = 2
+P3_REFLECTION = 3
+
+INHABITANT_NAME_POOL: tuple[str, ...] = (
+    "Alden",
+    "Maren",
+    "Rowan",
+    "Sera",
+    "Bram",
+    "Lyra",
+    "Toren",
+    "Nyx",
+    "Cael",
+    "Vex",
+    "Orin",
+    "Elin",
+    "Kael",
+    "Faye",
+    "Dorian",
+    "Tessa",
+    "Garrick",
+    "Sylvie",
+    "Corvus",
+    "Wren",
+    "Halden",
+    "Isolde",
+    "Joren",
+    "Maia",
+    "Oswin",
+    "Petra",
+    "Quin",
+    "Rhea",
+    "Stellan",
+    "Yara",
+)
+
+
+class AgentManager:
+    """
+    Two-Layer Autonomous AI Inhabitant Manager & 4-Tier Priority Scheduler (§6–10).
+
+    - Routine multi-tick execution runs deterministically inside WorldEngine (zero LLM calls).
+    - Deliberative LLM calls fire only on P0/P1/P2/P3 wakes via an isolated epistemic context.
+    - Every agent action is submitted through the exact same Shared Action Interface as players.
+    """
+
+    def __init__(
+        self,
+        engine: WorldEngine,
+        llm_provider: BaseLLMProvider | None = None,
+        embedder: LocalEmbeddingEngine | None = None,
+        rng_seed: int | None = None,
+    ) -> None:
+        self.engine = engine
+        self.config = engine.config
+        self.rng = random.Random(rng_seed)
+        self.embedder = embedder or LocalEmbeddingEngine(
+            enable_fastembed=self.config.enable_fastembed
+        )
+        self.llm = llm_provider or build_llm_provider(self.config, rng_seed=rng_seed)
+        self.memory = AgentMemoryStore(engine.db, self.embedder)
+        self.context_builder = EpistemicContextBuilder(engine, self.memory)
+
+        self.profiles: dict[str, dict[str, Any]] = {}
+        self._recent_speech_by_agent: dict[str, deque[dict[str, Any]]] = {}
+        self._last_greet_pair_tick: dict[tuple[str, str], int] = {}
+
+        # 4-tier priority queue with per-agent deduplication
+        self._heap: list[tuple[int, int, str, str]] = []
+        self._pending_priority: dict[str, int] = {}
+        self._in_flight: set[str] = set()
+        self._seq: int = 0
+        self._wake_event = asyncio.Event()
+        self._workers: list[asyncio.Task[None]] = []
+        self._running = False
+
+        # Observer-only telemetry
+        self._total_decisions = 0
+        self._total_reflections = 0
+        self._total_latency_ms = 0.0
+        self._priority_counts: dict[str, int] = {"P0": 0, "P1": 0, "P2": 0, "P3": 0}
+
+        # Subscribe to authoritative WorldEngine streams
+        self.engine.add_tick_listener(self._on_tick)
+        self.engine.add_action_result_listener(self._on_action_result)
+        self.engine.set_agent_metrics_provider(self.get_metrics)
+
+    async def initialize(self, spawn_initial_if_empty: bool = True) -> None:
+        """Load persisted AI profiles from SQLite, and optionally spawn the starter arrival batch."""
+        await self.reload_from_db()
+
+        existing_ai = [
+            e for e in self.engine.entities.values() if e.kind == "ai_inhabitant"
+        ]
+        # Backfill profiles for any pre-existing ai_inhabitant entities without a profile row
+        for ent in existing_ai:
+            if ent.id not in self.profiles:
+                await self._init_profile_for_existing_entity(ent)
+
+        if spawn_initial_if_empty and not existing_ai and self.config.initial_agent_count > 0:
+            await self.spawn_arrival_batch(count=self.config.initial_agent_count)
+
+    async def reload_from_db(self) -> None:
+        """Reload all AI inhabitant profiles cleanly from SQLite (used on boot & snapshot restore)."""
+        self.profiles = await self.engine.db.load_agent_profiles()
+        self._recent_speech_by_agent.clear()
+        self._last_greet_pair_tick.clear()
+        self._heap.clear()
+        self._pending_priority.clear()
+        for eid in list(self.profiles.keys()):
+            if eid not in self.engine.entities:
+                self.profiles.pop(eid, None)
+
+    async def _init_profile_for_existing_entity(self, ent: SimEntity) -> dict[str, Any]:
+        traits = sample_initial_traits(self.rng)
+        arrival_history = {
+            "arrival_group_id": ent.arrival_group_id or f"grp_{uuid.uuid4().hex[:8]}",
+            "arrival_day": self.engine.world_time.day,
+            "arrival_location": self.engine.world_map.region_name,
+            "initial_companions": [],
+        }
+        await self.memory.seed_new_agent(ent.id, self.engine.current_tick)
+        await self.engine.db.upsert_agent_profile(
+            entity_id=ent.id,
+            traits=traits,
+            arrival_history=arrival_history,
+            last_decision_tick=self.engine.current_tick,
+            last_reflection_tick=self.engine.current_tick,
+            llm_provider_used=self.llm.provider_name,
+        )
+        profile = {
+            "entity_id": ent.id,
+            "traits": traits,
+            "arrival_history": arrival_history,
+            "last_decision_tick": self.engine.current_tick,
+            "last_reflection_tick": self.engine.current_tick,
+            "last_thought": "",
+            "last_dialogue": "",
+            "decision_count": 0,
+            "llm_provider_used": self.llm.provider_name,
+        }
+        self.profiles[ent.id] = profile
+        return profile
+
+    async def start(self) -> None:
+        if self._running:
+            return
+        self._running = True
+        for idx in range(self.config.llm_max_concurrent):
+            task = asyncio.create_task(self._worker_loop(), name=f"agent_llm_worker_{idx}")
+            self._workers.append(task)
+
+    async def stop(self) -> None:
+        self._running = False
+        self._wake_event.set()
+        for task in self._workers:
+            task.cancel()
+        for task in self._workers:
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        self._workers.clear()
+        await self.llm.close()
+
+    # ------------------------------------------------------------------
+    # Arrival Group Spawner (§10 — Strictly Biographical Metadata)
+    # ------------------------------------------------------------------
+    def _pick_unique_name(self, used_names: set[str]) -> str:
+        available = [n for n in INHABITANT_NAME_POOL if n not in used_names]
+        if available:
+            name = self.rng.choice(available)
+            used_names.add(name)
+            return name
+        for suffix in range(2, 500):
+            base = self.rng.choice(INHABITANT_NAME_POOL)
+            candidate = f"{base} {suffix}"
+            if candidate not in used_names:
+                used_names.add(candidate)
+                return candidate
+        return f"Traveler {uuid.uuid4().hex[:4]}"
+
+    async def spawn_arrival_batch(
+        self,
+        count: int = 3,
+        names: list[str] | None = None,
+        spawn_xy: tuple[int, int] | None = None,
+    ) -> dict[str, Any]:
+        """Spawn a batch of new autonomous AI inhabitants sharing neutral biographical arrival metadata."""
+        clamped = max(1, min(25, int(count)))
+        group_id = f"grp_{uuid.uuid4().hex[:8]}"
+        arrival_day = self.engine.world_time.day
+        arrival_loc = self.engine.world_map.region_name
+
+        used_names = {e.name for e in self.engine.entities.values() if e.is_inhabitant}
+        chosen_names: list[str] = []
+        for idx in range(clamped):
+            if names and idx < len(names) and names[idx].strip():
+                nm = names[idx].strip()[:32]
+                used_names.add(nm)
+            else:
+                nm = self._pick_unique_name(used_names)
+            chosen_names.append(nm)
+
+        center = spawn_xy or self.engine.world_map.spawn_tile
+        spawn_candidates = self.engine.world_map.walkable_tiles_in_range(center[0], center[1], 2)
+        spawn_candidates.sort(key=lambda pt: (abs(pt[0] - center[0]) + abs(pt[1] - center[1]), pt[1], pt[0]))
+        if not spawn_candidates:
+            spawn_candidates = [self.engine.world_map.spawn_tile]
+
+        created_ids: list[str] = []
+        created_views: list[dict[str, Any]] = []
+
+        for idx, nm in enumerate(chosen_names):
+            agent_id = f"agent_{uuid.uuid4().hex[:8]}"
+            xy = spawn_candidates[idx % len(spawn_candidates)]
+            ent = self.engine.ensure_entity(
+                entity_id=agent_id,
+                name=nm,
+                kind="ai_inhabitant",
+                spawn_xy=xy,
+                arrival_group_id=group_id,
+            )
+            created_ids.append(ent.id)
+
+        # Persist entities first so SQLite foreign keys for agent_profiles/memories are satisfied
+        await self.engine.save_checkpoint()
+
+        await self.engine.db.save_arrival_group(
+            group_id=group_id,
+            created_tick=self.engine.current_tick,
+            arrival_day=arrival_day,
+            arrival_location=arrival_loc,
+            member_ids=created_ids,
+        )
+
+        for eid, nm in zip(created_ids, chosen_names):
+            companions = [other_name for other_name in chosen_names if other_name != nm]
+            traits = sample_initial_traits(self.rng)
+            arrival_history = {
+                "arrival_group_id": group_id,
+                "arrival_day": arrival_day,
+                "arrival_location": arrival_loc,
+                "initial_companions": companions,
+            }
+            await self.memory.seed_new_agent(eid, self.engine.current_tick)
+            await self.memory.add_memory(
+                agent_id=eid,
+                sim_tick=self.engine.current_tick,
+                summary=(
+                    f"Arrived in {arrival_loc} on Day {arrival_day}"
+                    + (f" alongside {', '.join(companions)}." if companions else ".")
+                ),
+                importance=0.75,
+                valence=0.1,
+                category="personal",
+            )
+            await self.engine.db.add_agent_goal(
+                agent_id=eid,
+                title=f"Get my bearings in {arrival_loc} and practice useful skills",
+                priority=5,
+                tick=self.engine.current_tick,
+            )
+            await self.engine.db.upsert_agent_profile(
+                entity_id=eid,
+                traits=traits,
+                arrival_history=arrival_history,
+                last_decision_tick=0,
+                last_reflection_tick=self.engine.current_tick,
+                llm_provider_used=self.llm.provider_name,
+            )
+            self.profiles[eid] = {
+                "entity_id": eid,
+                "traits": traits,
+                "arrival_history": arrival_history,
+                "last_decision_tick": 0,
+                "last_reflection_tick": self.engine.current_tick,
+                "last_thought": "",
+                "last_dialogue": "",
+                "decision_count": 0,
+                "llm_provider_used": self.llm.provider_name,
+            }
+            self.schedule_wake(eid, P1_TASK_BOUNDARY, "arrived_in_world")
+            created_views.append(
+                {
+                    "id": eid,
+                    "name": nm,
+                    "traits": traits,
+                    "arrival_group_id": group_id,
+                }
+            )
+
+        return {
+            "arrival_group_id": group_id,
+            "count": len(created_ids),
+            "agents": created_views,
+        }
+
+    # ------------------------------------------------------------------
+    # 4-Tier Priority Scheduler (§7.3)
+    # ------------------------------------------------------------------
+    def schedule_wake(self, agent_id: str, priority: int, reason: str) -> None:
+        if agent_id not in self.profiles:
+            return
+        prev = self._pending_priority.get(agent_id)
+        if prev is not None and prev <= priority:
+            return
+        self._pending_priority[agent_id] = priority
+        self._seq += 1
+        heapq.heappush(self._heap, (priority, self._seq, agent_id, reason))
+        key = f"P{priority}"
+        if key in self._priority_counts:
+            self._priority_counts[key] += 1
+        self._wake_event.set()
+
+    async def _worker_loop(self) -> None:
+        while self._running:
+            if self.engine.paused or not self._heap:
+                self._wake_event.clear()
+                try:
+                    await asyncio.wait_for(self._wake_event.wait(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    pass
+                continue
+
+            item = self._pop_next_ready()
+            if item is None:
+                await asyncio.sleep(0.1)
+                continue
+
+            priority, agent_id, reason = item
+            self._in_flight.add(agent_id)
+            try:
+                if priority == P3_REFLECTION:
+                    await self.step_agent_reflection(agent_id)
+                else:
+                    await self.step_agent_decision(agent_id, reason=reason)
+            except Exception as exc:
+                logger.exception("Agent worker error for %s: %s", agent_id, exc)
+            finally:
+                self._in_flight.discard(agent_id)
+
+    def _pop_next_ready(self) -> tuple[int, str, str] | None:
+        skipped: list[tuple[int, int, str, str]] = []
+        chosen: tuple[int, str, str] | None = None
+        while self._heap:
+            prio, seq, aid, reason = heapq.heappop(self._heap)
+            # Drop stale deduplicated entries
+            if self._pending_priority.get(aid) != prio:
+                continue
+            if aid in self._in_flight:
+                skipped.append((prio, seq, aid, reason))
+                continue
+            self._pending_priority.pop(aid, None)
+            chosen = (prio, aid, reason)
+            break
+        for entry in skipped:
+            heapq.heappush(self._heap, entry)
+        return chosen
+
+    # ------------------------------------------------------------------
+    # Authoritative Tick & Event Perception Routing (§4.1, §8)
+    # ------------------------------------------------------------------
+    async def _on_action_result(self, res: ActionResult) -> None:
+        if res.actor_id not in self.profiles:
+            return
+        agent = self.engine.entities.get(res.actor_id)
+        if agent is None:
+            return
+
+        if res.status == "rejected":
+            code = res.reason_code or "UNKNOWN"
+            # Learn mechanical rules organically through failure (§7.4)
+            if code in (
+                "INSUFFICIENT_SKILL_LEVEL",
+                "MISSING_REQUIRED_TOOL",
+                "BANK_SANCTUARY_NO_COMBAT",
+                "TARGET_IN_BANK_SANCTUARY",
+                "BANK_COMBAT_COOLDOWN",
+                "LOOT_PROTECTED",
+            ):
+                await self.memory.record_mechanical_knowledge(
+                    agent_id=agent.id,
+                    subject_key=f"rule_{code.lower()}",
+                    statement=res.message,
+                    tick=self.engine.current_tick,
+                )
+            elif code == "RESOURCE_DEPLETED":
+                await self.memory.add_memory(
+                    agent_id=agent.id,
+                    sim_tick=self.engine.current_tick,
+                    summary=res.message,
+                    importance=0.35,
+                    valence=-0.1,
+                )
+            self.schedule_wake(agent.id, P1_TASK_BOUNDARY, f"action_rejected:{code}")
+        elif res.status == "completed":
+            if res.details.get("kind") == "notice_board":
+                await self.memory.add_memory(
+                    agent_id=agent.id,
+                    sim_tick=self.engine.current_tick,
+                    summary=f"Read the Village Notice Board: {res.message[:160]}",
+                    importance=0.4,
+                    valence=0.1,
+                )
+
+    async def _on_tick(self, current_tick: int, tick_events: list[WorldEventView]) -> None:
+        # 1. Route ONLY local sensory events into each AI inhabitant's perception
+        for ev in tick_events:
+            # Strictly never expose admin/observer events (§11.3)
+            if ev.event_type.startswith("admin_") or bool(ev.payload.get("observer_only", False)):
+                continue
+
+            if ev.event_type == "speech_said" and ev.x is not None and ev.y is not None:
+                speaker_id = str(ev.payload.get("speaker_id", ""))
+                speaker_name = str(ev.payload.get("speaker_name", "Someone"))
+                message = str(ev.payload.get("message", ""))
+                for aid in list(self.profiles.keys()):
+                    if aid == speaker_id:
+                        continue
+                    agent = self.engine.entities.get(aid)
+                    if agent is None or not agent.is_alive:
+                        continue
+                    dist = self.engine.world_map.chebyshev_distance(agent.x, agent.y, ev.x, ev.y)
+                    if dist <= SPEECH_HEAR_RANGE:
+                        buf = self._recent_speech_by_agent.setdefault(aid, deque(maxlen=6))
+                        buf.append(
+                            {
+                                "tick": current_tick,
+                                "channel": "say",
+                                "speaker_id": speaker_id,
+                                "speaker_name": speaker_name,
+                                "message": message,
+                            }
+                        )
+                        await self.memory.add_memory(
+                            agent_id=aid,
+                            sim_tick=current_tick,
+                            summary=f'Heard {speaker_name} say: "{message}"',
+                            importance=0.55,
+                            valence=0.05,
+                        )
+                        await self.memory.update_relationship(
+                            agent_id=aid,
+                            target_entity_id=speaker_id,
+                            target_name=speaker_name,
+                            current_tick=current_tick,
+                            familiarity_delta=0.05,
+                            note=f'Said: "{message[:80]}"',
+                        )
+                        # Cooldown per speaker-listener pair to prevent infinite echo loops
+                        pair = (aid, speaker_id)
+                        if current_tick - self._last_greet_pair_tick.get(pair, -999) >= 12:
+                            self._last_greet_pair_tick[pair] = current_tick
+                            self.schedule_wake(aid, P0_INTERRUPT, f"heard_speech:{speaker_name}")
+
+            elif ev.event_type == "speech_whispered":
+                speaker_id = str(ev.payload.get("speaker_id", ""))
+                speaker_name = str(ev.payload.get("speaker_name", "Someone"))
+                target_id = str(ev.payload.get("target_id", ""))
+                message = str(ev.payload.get("message", ""))
+                if target_id in self.profiles:
+                    buf = self._recent_speech_by_agent.setdefault(target_id, deque(maxlen=6))
+                    buf.append(
+                        {
+                            "tick": current_tick,
+                            "channel": "whisper",
+                            "speaker_id": speaker_id,
+                            "speaker_name": speaker_name,
+                            "message": message,
+                        }
+                    )
+                    await self.memory.add_memory(
+                        agent_id=target_id,
+                        sim_tick=current_tick,
+                        summary=f'{speaker_name} whispered privately: "{message}"',
+                        importance=0.68,
+                        valence=0.1,
+                    )
+                    await self.memory.update_relationship(
+                        agent_id=target_id,
+                        target_entity_id=speaker_id,
+                        target_name=speaker_name,
+                        current_tick=current_tick,
+                        familiarity_delta=0.08,
+                        trust_delta=0.03,
+                        note=f'Whispered: "{message[:80]}"',
+                    )
+                    self.schedule_wake(target_id, P0_INTERRUPT, f"heard_whisper:{speaker_name}")
+
+            elif ev.event_type == "item_given":
+                giver_id = str(ev.payload.get("giver_id", ""))
+                giver_name = str(ev.payload.get("giver_name", "Someone"))
+                receiver_id = str(ev.payload.get("receiver_id", ""))
+                item_name = str(ev.payload.get("item_name", "an item"))
+                qty = int(ev.payload.get("quantity", 1))
+                if receiver_id in self.profiles:
+                    await self.memory.add_memory(
+                        agent_id=receiver_id,
+                        sim_tick=current_tick,
+                        summary=f"{giver_name} gifted me {item_name} x{qty}.",
+                        importance=0.75,
+                        valence=0.6,
+                    )
+                    await self.memory.update_relationship(
+                        agent_id=receiver_id,
+                        target_entity_id=giver_id,
+                        target_name=giver_name,
+                        current_tick=current_tick,
+                        trust_delta=0.12,
+                        affinity_delta=0.15,
+                        familiarity_delta=0.1,
+                        note=f"Gave me {item_name} x{qty}.",
+                    )
+                    self.schedule_wake(receiver_id, P0_INTERRUPT, f"received_gift:{giver_name}")
+
+            elif ev.event_type == "combat_hit":
+                target_id = str(ev.payload.get("target_id", ""))
+                attacker_id = str(ev.payload.get("attacker_id", ""))
+                if target_id in self.profiles:
+                    target = self.engine.entities.get(target_id)
+                    attacker = self.engine.entities.get(attacker_id)
+                    if target is not None and target.hp <= max(2, int(target.max_hp * 0.45)):
+                        self.schedule_wake(target_id, P0_INTERRUPT, "low_hp_in_combat")
+                    if attacker is not None and attacker.is_inhabitant:
+                        await self.memory.update_relationship(
+                            agent_id=target_id,
+                            target_entity_id=attacker.id,
+                            target_name=attacker.name,
+                            current_tick=current_tick,
+                            trust_delta=-0.18,
+                            affinity_delta=-0.2,
+                            note="Attacked me in combat.",
+                        )
+
+            elif ev.event_type == "inhabitant_defeated":
+                victim_id = str(ev.payload.get("victim_id", ""))
+                killer_id = str(ev.payload.get("killer_id", ""))
+                if victim_id in self.profiles:
+                    killer = self.engine.entities.get(killer_id)
+                    kname = killer.name if killer else "a foe"
+                    await self.memory.add_memory(
+                        agent_id=victim_id,
+                        sim_tick=current_tick,
+                        summary=f"Was defeated by {kname} and awakened at the Shrine of the Oath.",
+                        importance=0.95,
+                        valence=-0.9,
+                    )
+                    # Gentle caution nudge on defeat (§5.3)
+                    prof = self.profiles[victim_id]
+                    prof["traits"] = apply_trait_deltas(
+                        prof["traits"], {"caution_boldness": -0.03}
+                    )
+                    await self._save_profile(victim_id)
+                    self.schedule_wake(victim_id, P1_TASK_BOUNDARY, "respawned_after_defeat")
+
+            elif ev.event_type == "skill_level_up":
+                aid = str(ev.actor_id or "")
+                if aid in self.profiles:
+                    await self.memory.add_memory(
+                        agent_id=aid,
+                        sim_tick=current_tick,
+                        summary=ev.summary,
+                        importance=0.65,
+                        valence=0.6,
+                    )
+
+        # 2. Periodic task-boundary (P1), opportunistic loot (P2), and reflection (P3) wakes
+        for aid, prof in list(self.profiles.items()):
+            agent = self.engine.entities.get(aid)
+            if agent is None or not agent.is_alive:
+                continue
+
+            since_decision = current_tick - int(prof.get("last_decision_tick", 0))
+            since_reflection = current_tick - int(prof.get("last_reflection_tick", 0))
+
+            if agent.activity == "idle" and since_decision >= self.config.agent_decision_cooldown_ticks:
+                self.schedule_wake(aid, P1_TASK_BOUNDARY, "idle_task_complete")
+            elif (
+                since_decision >= self.config.agent_decision_cooldown_ticks * 2
+                and agent.combat_target_id is None
+                and self._has_nearby_public_loot(agent)
+            ):
+                self.schedule_wake(aid, P2_OPPORTUNISTIC, "spotted_ground_item")
+            elif since_reflection >= self.config.agent_reflection_interval_ticks and len(self._heap) < 6:
+                self.schedule_wake(aid, P3_REFLECTION, "periodic_reflection")
+
+    def _has_nearby_public_loot(self, agent: SimEntity) -> bool:
+        for loot in self.engine.ground_loot.values():
+            if loot.can_be_picked_up_by(agent.id, self.engine.current_tick):
+                if (
+                    self.engine.world_map.chebyshev_distance(agent.x, agent.y, loot.x, loot.y)
+                    <= INSPECT_MAX_RANGE
+                ):
+                    return True
+        return False
+
+    # ------------------------------------------------------------------
+    # Deliberative Decision & Periodic Reflection Execution
+    # ------------------------------------------------------------------
+    async def step_agent_decision(
+        self, agent_id: str, reason: str = "manual_wake"
+    ) -> dict[str, Any]:
+        """Run one complete isolated epistemic decision cycle for a single AI inhabitant."""
+        agent = self.engine.entities.get(agent_id)
+        prof = self.profiles.get(agent_id)
+        if agent is None or prof is None or not agent.is_alive:
+            raise KeyError(f"AI inhabitant '{agent_id}' is not active.")
+
+        recent_speech = list(self._recent_speech_by_agent.get(agent_id, ()))
+        self._recent_speech_by_agent.pop(agent_id, None)
+
+        # Record discovered spatial facts for nearby landmarks/resources (stale-trackable §6.3)
+        await self._record_local_discoveries(agent)
+
+        context, sys_prompt, user_prompt = await self.context_builder.build_decision_context(
+            agent=agent,
+            profile=prof,
+            recent_heard_speech=recent_speech,
+            wake_reason=reason,
+        )
+
+        t0 = time.perf_counter()
+        decision = await self.llm.decide(context, sys_prompt, user_prompt)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+        self._total_decisions += 1
+        self._total_latency_ms += elapsed_ms
+
+        prof["last_decision_tick"] = self.engine.current_tick
+        prof["last_thought"] = decision.thought
+        prof["decision_count"] = int(prof.get("decision_count", 0)) + 1
+        prof["llm_provider_used"] = self.llm.provider_name
+        if decision.speech:
+            prof["last_dialogue"] = decision.speech
+        elif decision.whisper_message:
+            prof["last_dialogue"] = f"(whisper) {decision.whisper_message}"
+
+        if decision.goal_update:
+            existing_goals = await self.engine.db.load_agent_goals(agent_id, active_only=True)
+            if not any(g["title"].lower() == decision.goal_update.lower() for g in existing_goals):
+                await self.engine.db.add_agent_goal(
+                    agent_id=agent_id,
+                    title=decision.goal_update,
+                    priority=6,
+                    tick=self.engine.current_tick,
+                )
+
+        if decision.memory_note:
+            await self.memory.add_memory(
+                agent_id=agent_id,
+                sim_tick=self.engine.current_tick,
+                summary=decision.memory_note,
+                importance=0.55,
+                valence=0.0,
+            )
+
+        if decision.social_impression is not None:
+            si = decision.social_impression
+            target_ent = self.engine.entities.get(si.target_id)
+            if target_ent is not None and target_ent.is_inhabitant:
+                await self.memory.update_relationship(
+                    agent_id=agent_id,
+                    target_entity_id=target_ent.id,
+                    target_name=target_ent.name,
+                    current_tick=self.engine.current_tick,
+                    trust_delta=si.trust_delta,
+                    affinity_delta=si.affinity_delta,
+                    note=si.note or None,
+                )
+
+        await self._save_profile(agent_id)
+
+        # Execute validated speech & action strictly through the Shared Action Interface (§4.2)
+        results: list[dict[str, Any]] = []
+        if decision.speech and decision.action != "say":
+            say_res = self.engine.submit_action(
+                agent_id,
+                ActionRequest(
+                    request_id=f"ag_say_{uuid.uuid4().hex[:8]}",
+                    action="say",
+                    params={"message": decision.speech},
+                ),
+            )
+            results.append(say_res.model_dump())
+
+        if decision.whisper_target_id and decision.whisper_message and decision.action != "whisper":
+            wh_res = self.engine.submit_action(
+                agent_id,
+                ActionRequest(
+                    request_id=f"ag_wh_{uuid.uuid4().hex[:8]}",
+                    action="whisper",
+                    params={
+                        "target_id": decision.whisper_target_id,
+                        "message": decision.whisper_message,
+                    },
+                ),
+            )
+            results.append(wh_res.model_dump())
+
+        if decision.action != "idle":
+            act_res = self.engine.submit_action(
+                agent_id,
+                ActionRequest(
+                    request_id=f"ag_act_{uuid.uuid4().hex[:8]}",
+                    action=decision.action,  # type: ignore[arg-type]
+                    params=dict(decision.action_params),
+                ),
+            )
+            results.append(act_res.model_dump())
+            await self._on_action_result(act_res)
+
+        return {
+            "agent_id": agent_id,
+            "name": agent.name,
+            "tick": self.engine.current_tick,
+            "reason": reason,
+            "latency_ms": round(elapsed_ms, 2),
+            "provider": self.llm.provider_name,
+            "decision": decision.model_dump(),
+            "action_results": results,
+        }
+
+    async def step_agent_reflection(self, agent_id: str) -> dict[str, Any]:
+        """Run one periodic P3 reflection: consolidate memories & gently drift personality."""
+        agent = self.engine.entities.get(agent_id)
+        prof = self.profiles.get(agent_id)
+        if agent is None or prof is None or not agent.is_alive:
+            raise KeyError(f"AI inhabitant '{agent_id}' is not active.")
+
+        context, sys_prompt, user_prompt = await self.context_builder.build_reflection_context(
+            agent=agent, profile=prof
+        )
+        t0 = time.perf_counter()
+        reflection = await self.llm.reflect(context, sys_prompt, user_prompt)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+        self._total_reflections += 1
+        self._total_latency_ms += elapsed_ms
+
+        prof["traits"] = apply_trait_deltas(prof["traits"], reflection.trait_deltas)
+        prof["last_reflection_tick"] = self.engine.current_tick
+        prof["last_thought"] = reflection.consolidated_summary
+        prof["llm_provider_used"] = self.llm.provider_name
+
+        await self.memory.add_memory(
+            agent_id=agent_id,
+            sim_tick=self.engine.current_tick,
+            summary=reflection.consolidated_summary,
+            importance=0.8,
+            valence=0.1,
+            category="consolidated",
+        )
+        if reflection.new_goal:
+            await self.engine.db.add_agent_goal(
+                agent_id=agent_id,
+                title=reflection.new_goal,
+                priority=7,
+                tick=self.engine.current_tick,
+            )
+        await self._save_profile(agent_id)
+
+        return {
+            "agent_id": agent_id,
+            "name": agent.name,
+            "tick": self.engine.current_tick,
+            "latency_ms": round(elapsed_ms, 2),
+            "reflection": reflection.model_dump(),
+            "updated_traits": prof["traits"],
+        }
+
+    async def _record_local_discoveries(self, agent: SimEntity) -> None:
+        wm = self.engine.world_map
+        notable_kinds = {"shrine", "bank_chest", "notice_board", "oak_tree", "copper_rock", "tin_rock", "fishing_spot"}
+        for obj in wm.objects.values():
+            if obj.kind not in notable_kinds:
+                continue
+            if wm.chebyshev_distance(agent.x, agent.y, obj.x, obj.y) <= INSPECT_MAX_RANGE:
+                await self.memory.record_discovered_knowledge(
+                    agent_id=agent.id,
+                    subject_key=f"loc_{obj.kind}",
+                    statement=f"Spotted {obj.name} near ({obj.x}, {obj.y}).",
+                    tick=self.engine.current_tick,
+                )
+
+    async def _save_profile(self, agent_id: str) -> None:
+        prof = self.profiles[agent_id]
+        await self.engine.db.upsert_agent_profile(
+            entity_id=agent_id,
+            traits=prof["traits"],
+            arrival_history=prof["arrival_history"],
+            last_decision_tick=int(prof.get("last_decision_tick", 0)),
+            last_reflection_tick=int(prof.get("last_reflection_tick", 0)),
+            last_thought=str(prof.get("last_thought", "")),
+            last_dialogue=str(prof.get("last_dialogue", "")),
+            decision_count=int(prof.get("decision_count", 0)),
+            llm_provider_used=str(prof.get("llm_provider_used", self.llm.provider_name)),
+        )
+
+    # ------------------------------------------------------------------
+    # Strictly Isolated Observer Inspector Views (§9, §11.2)
+    # ------------------------------------------------------------------
+    def get_metrics(self) -> dict[str, Any]:
+        total_calls = self._total_decisions + self._total_reflections
+        avg_ms = round(self._total_latency_ms / total_calls, 1) if total_calls > 0 else 0.0
+        return {
+            "active_agents": len(self.profiles),
+            "provider": self.llm.provider_name,
+            "embedder": self.embedder.backend_name,
+            "queue_depth": len(self._pending_priority),
+            "in_flight": len(self._in_flight),
+            "total_decisions": self._total_decisions,
+            "total_reflections": self._total_reflections,
+            "avg_latency_ms": avg_ms,
+            "priority_counts": dict(self._priority_counts),
+        }
+
+    def list_agent_summaries(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for aid, prof in self.profiles.items():
+            ent = self.engine.entities.get(aid)
+            if ent is None:
+                continue
+            out.append(
+                {
+                    "id": ent.id,
+                    "name": ent.name,
+                    "x": ent.x,
+                    "y": ent.y,
+                    "hp": ent.hp,
+                    "max_hp": ent.max_hp,
+                    "activity": ent.activity,
+                    "total_level": ent.skills.total_level(),
+                    "is_outlaw": ent.is_outlaw_at(self.engine.current_tick),
+                    "traits": prof["traits"],
+                    "last_thought": prof.get("last_thought", ""),
+                    "last_dialogue": prof.get("last_dialogue", ""),
+                    "decision_count": int(prof.get("decision_count", 0)),
+                    "last_decision_tick": int(prof.get("last_decision_tick", 0)),
+                    "arrival_group_id": prof.get("arrival_history", {}).get("arrival_group_id"),
+                }
+            )
+        out.sort(key=lambda a: a["name"])
+        return out
+
+    async def get_agent_inspector(self, agent_id: str) -> dict[str, Any]:
+        ent = self.engine.entities.get(agent_id)
+        prof = self.profiles.get(agent_id)
+        if ent is None or prof is None:
+            raise KeyError(f"AI inhabitant '{agent_id}' not found.")
+        epistemic = await self.memory.get_full_epistemic_snapshot(agent_id)
+        return {
+            "entity": ent.to_observer_view(
+                self.engine.current_tick, self.config.bank_combat_cooldown_ticks
+            ).model_dump(),
+            "self_state": ent.to_self_state(
+                self.engine.items,
+                self.engine.world_map,
+                self.engine.current_tick,
+                self.config.bank_combat_cooldown_ticks,
+            ).model_dump(),
+            "profile": prof,
+            **epistemic,
+        }

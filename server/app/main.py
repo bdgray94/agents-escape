@@ -5,6 +5,7 @@ import logging
 
 import uvicorn
 
+from app.agents.manager import AgentManager
 from app.api.game_ws import GameConnectionManager, create_game_app
 from app.api.observer_api import create_observer_app
 from app.config import ServerConfig
@@ -22,7 +23,7 @@ logger = logging.getLogger("agents_escape")
 
 async def run_servers(config: ServerConfig | None = None) -> None:
     """
-    Boot the authoritative WorldEngine alongside two strictly separated ASGI servers:
+    Boot the authoritative WorldEngine and AgentManager alongside two strictly separated ASGI servers:
       - Inhabitant Mode Game Server (default ws://127.0.0.1:8765/game/ws)
       - Isolated Observer Mode Server (default http://127.0.0.1:8766/observer)
     """
@@ -32,11 +33,15 @@ async def run_servers(config: ServerConfig | None = None) -> None:
     engine = WorldEngine(cfg, world_map, db)
 
     await engine.initialize()
+    agent_manager = AgentManager(engine)
+    await agent_manager.initialize(spawn_initial_if_empty=True)
+
     game_manager = GameConnectionManager(engine)
     game_app = create_game_app(engine, game_manager)
-    observer_app = create_observer_app(engine, game_manager)
+    observer_app = create_observer_app(engine, game_manager, agent_manager=agent_manager)
 
     await engine.start_loop()
+    await agent_manager.start()
 
     game_server = uvicorn.Server(
         uvicorn.Config(
@@ -57,9 +62,10 @@ async def run_servers(config: ServerConfig | None = None) -> None:
     # Prevent duplicate signal handler registration when running two uvicorn servers
     observer_server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
 
-    logger.info("Agent's Escape — Authoritative World Simulation Online")
+    logger.info("Agent's Escape — Authoritative World Simulation Online (Stage 3)")
     logger.info("  Region         : %s (%dx%d)", world_map.region_name, world_map.width, world_map.height)
     logger.info("  World Clock    : %s (tick %d, %dms/tick, %.1fx)", engine.world_time.formatted, engine.current_tick, cfg.tick_duration_ms, engine.meta.time_scale)
+    logger.info("  AI Inhabitants : %d active (LLM=%s, Embed=%s)", len(agent_manager.profiles), agent_manager.llm.provider_name, agent_manager.embedder.backend_name)
     logger.info("  Game WebSocket : ws://%s:%d/game/ws", cfg.host, cfg.game_port)
     logger.info("  Observer UI    : http://%s:%d/observer", cfg.host, cfg.observer_port)
     logger.info("  SQLite DB      : %s", cfg.db_path)
@@ -67,6 +73,7 @@ async def run_servers(config: ServerConfig | None = None) -> None:
     try:
         await asyncio.gather(game_server.serve(), observer_server.serve())
     finally:
-        logger.info("Shutting down WorldEngine and saving final SQLite checkpoint...")
+        logger.info("Shutting down AgentManager, WorldEngine, and saving final SQLite checkpoint...")
+        await agent_manager.stop()
         await engine.shutdown()
         logger.info("Shutdown complete.")

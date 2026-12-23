@@ -101,6 +101,86 @@ CREATE TABLE IF NOT EXISTS world_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_world_events_tick ON world_events (tick DESC);
+
+CREATE TABLE IF NOT EXISTS arrival_groups (
+    id TEXT PRIMARY KEY,
+    created_tick INTEGER NOT NULL DEFAULT 0,
+    arrival_day INTEGER NOT NULL DEFAULT 1,
+    arrival_location TEXT NOT NULL,
+    member_ids_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS agent_profiles (
+    entity_id TEXT PRIMARY KEY,
+    traits_json TEXT NOT NULL DEFAULT '{}',
+    arrival_history_json TEXT NOT NULL DEFAULT '{}',
+    last_decision_tick INTEGER NOT NULL DEFAULT 0,
+    last_reflection_tick INTEGER NOT NULL DEFAULT 0,
+    last_thought TEXT NOT NULL DEFAULT '',
+    last_dialogue TEXT NOT NULL DEFAULT '',
+    decision_count INTEGER NOT NULL DEFAULT 0,
+    llm_provider_used TEXT NOT NULL DEFAULT 'mock',
+    FOREIGN KEY (entity_id) REFERENCES entities(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS agent_goals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed', 'abandoned')),
+    priority INTEGER NOT NULL DEFAULT 5,
+    created_tick INTEGER NOT NULL DEFAULT 0,
+    updated_tick INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (agent_id) REFERENCES entities(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_goals_agent ON agent_goals (agent_id, status);
+
+CREATE TABLE IF NOT EXISTS agent_memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL,
+    sim_tick INTEGER NOT NULL,
+    category TEXT NOT NULL CHECK (category IN ('personal', 'consolidated')),
+    summary TEXT NOT NULL,
+    importance REAL NOT NULL DEFAULT 0.5,
+    valence REAL NOT NULL DEFAULT 0.0,
+    embedding_f32 BLOB,
+    FOREIGN KEY (agent_id) REFERENCES entities(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_memories_agent ON agent_memories (agent_id, sim_tick DESC);
+
+CREATE TABLE IF NOT EXISTS agent_knowledge (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL,
+    category TEXT NOT NULL CHECK (category IN ('general', 'mechanical', 'discovered', 'social')),
+    subject_key TEXT NOT NULL,
+    statement TEXT NOT NULL,
+    source_agent_id TEXT,
+    confidence REAL NOT NULL DEFAULT 1.0,
+    hops INTEGER NOT NULL DEFAULT 0,
+    last_verified_tick INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (agent_id, category, subject_key),
+    FOREIGN KEY (agent_id) REFERENCES entities(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_knowledge_agent ON agent_knowledge (agent_id, category);
+
+CREATE TABLE IF NOT EXISTS agent_relationships (
+    agent_id TEXT NOT NULL,
+    target_entity_id TEXT NOT NULL,
+    target_name TEXT NOT NULL,
+    first_met_tick INTEGER NOT NULL DEFAULT 0,
+    last_interaction_tick INTEGER NOT NULL DEFAULT 0,
+    interaction_count INTEGER NOT NULL DEFAULT 0,
+    familiarity REAL NOT NULL DEFAULT 0.0,
+    trust REAL NOT NULL DEFAULT 0.0,
+    affinity REAL NOT NULL DEFAULT 0.0,
+    known_facts_json TEXT NOT NULL DEFAULT '[]',
+    recent_notes_json TEXT NOT NULL DEFAULT '[]',
+    PRIMARY KEY (agent_id, target_entity_id),
+    FOREIGN KEY (agent_id) REFERENCES entities(id) ON DELETE CASCADE
+);
 """
 
 
@@ -629,3 +709,351 @@ class WorldDatabase:
                 sidecar.unlink()
         await asyncio.to_thread(_sqlite_backup_sync, snapshot_path, self.db_path)
         await self.connect()
+
+    # ------------------------------------------------------------------
+    # Stage 3: Strictly Per-Agent Epistemic Persistence (§8, §10)
+    # ------------------------------------------------------------------
+    async def save_arrival_group(
+        self,
+        group_id: str,
+        created_tick: int,
+        arrival_day: int,
+        arrival_location: str,
+        member_ids: list[str],
+    ) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO arrival_groups (id, created_tick, arrival_day, arrival_location, member_ids_json)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET member_ids_json = excluded.member_ids_json
+            """,
+            (group_id, created_tick, arrival_day, arrival_location, json.dumps(member_ids)),
+        )
+        await self.conn.commit()
+
+    async def upsert_agent_profile(
+        self,
+        entity_id: str,
+        traits: dict[str, float],
+        arrival_history: dict[str, Any],
+        last_decision_tick: int = 0,
+        last_reflection_tick: int = 0,
+        last_thought: str = "",
+        last_dialogue: str = "",
+        decision_count: int = 0,
+        llm_provider_used: str = "mock",
+    ) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO agent_profiles (
+                entity_id, traits_json, arrival_history_json,
+                last_decision_tick, last_reflection_tick,
+                last_thought, last_dialogue, decision_count, llm_provider_used
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(entity_id) DO UPDATE SET
+                traits_json = excluded.traits_json,
+                arrival_history_json = excluded.arrival_history_json,
+                last_decision_tick = excluded.last_decision_tick,
+                last_reflection_tick = excluded.last_reflection_tick,
+                last_thought = excluded.last_thought,
+                last_dialogue = excluded.last_dialogue,
+                decision_count = excluded.decision_count,
+                llm_provider_used = excluded.llm_provider_used
+            """,
+            (
+                entity_id,
+                json.dumps(traits),
+                json.dumps(arrival_history),
+                last_decision_tick,
+                last_reflection_tick,
+                last_thought,
+                last_dialogue,
+                decision_count,
+                llm_provider_used,
+            ),
+        )
+        await self.conn.commit()
+
+    async def load_agent_profiles(self) -> dict[str, dict[str, Any]]:
+        cursor = await self.conn.execute("SELECT * FROM agent_profiles")
+        rows = await cursor.fetchall()
+        out: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            out[str(row["entity_id"])] = {
+                "entity_id": str(row["entity_id"]),
+                "traits": json.loads(row["traits_json"] or "{}"),
+                "arrival_history": json.loads(row["arrival_history_json"] or "{}"),
+                "last_decision_tick": int(row["last_decision_tick"]),
+                "last_reflection_tick": int(row["last_reflection_tick"]),
+                "last_thought": str(row["last_thought"]),
+                "last_dialogue": str(row["last_dialogue"]),
+                "decision_count": int(row["decision_count"]),
+                "llm_provider_used": str(row["llm_provider_used"]),
+            }
+        return out
+
+    async def add_agent_goal(
+        self,
+        agent_id: str,
+        title: str,
+        priority: int,
+        tick: int,
+        status: str = "active",
+    ) -> int:
+        cur = await self.conn.execute(
+            """
+            INSERT INTO agent_goals (agent_id, title, status, priority, created_tick, updated_tick)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (agent_id, title, status, priority, tick, tick),
+        )
+        await self.conn.commit()
+        return int(cur.lastrowid or 0)
+
+    async def update_agent_goal_status(
+        self, agent_id: str, goal_id: int, status: str, tick: int
+    ) -> None:
+        await self.conn.execute(
+            """
+            UPDATE agent_goals SET status = ?, updated_tick = ?
+            WHERE id = ? AND agent_id = ?
+            """,
+            (status, tick, goal_id, agent_id),
+        )
+        await self.conn.commit()
+
+    async def load_agent_goals(
+        self, agent_id: str, active_only: bool = False
+    ) -> list[dict[str, Any]]:
+        if active_only:
+            cursor = await self.conn.execute(
+                """
+                SELECT * FROM agent_goals
+                WHERE agent_id = ? AND status = 'active'
+                ORDER BY priority DESC, updated_tick DESC
+                """,
+                (agent_id,),
+            )
+        else:
+            cursor = await self.conn.execute(
+                """
+                SELECT * FROM agent_goals
+                WHERE agent_id = ?
+                ORDER BY status ASC, priority DESC, updated_tick DESC
+                LIMIT 25
+                """,
+                (agent_id,),
+            )
+        rows = await cursor.fetchall()
+        return [
+            {
+                "id": int(r["id"]),
+                "agent_id": str(r["agent_id"]),
+                "title": str(r["title"]),
+                "status": str(r["status"]),
+                "priority": int(r["priority"]),
+                "created_tick": int(r["created_tick"]),
+                "updated_tick": int(r["updated_tick"]),
+            }
+            for r in rows
+        ]
+
+    async def add_agent_memory(
+        self,
+        agent_id: str,
+        sim_tick: int,
+        category: str,
+        summary: str,
+        importance: float,
+        valence: float,
+        embedding_bytes: bytes | None,
+    ) -> int:
+        cur = await self.conn.execute(
+            """
+            INSERT INTO agent_memories (
+                agent_id, sim_tick, category, summary, importance, valence, embedding_f32
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (agent_id, sim_tick, category, summary, importance, valence, embedding_bytes),
+        )
+        await self.conn.commit()
+        return int(cur.lastrowid or 0)
+
+    async def load_agent_memories(
+        self, agent_id: str, limit: int = 80
+    ) -> list[dict[str, Any]]:
+        cursor = await self.conn.execute(
+            """
+            SELECT * FROM agent_memories
+            WHERE agent_id = ?
+            ORDER BY sim_tick DESC, id DESC
+            LIMIT ?
+            """,
+            (agent_id, limit),
+        )
+        rows = await cursor.fetchall()
+        return [
+            {
+                "id": int(r["id"]),
+                "agent_id": str(r["agent_id"]),
+                "sim_tick": int(r["sim_tick"]),
+                "category": str(r["category"]),
+                "summary": str(r["summary"]),
+                "importance": float(r["importance"]),
+                "valence": float(r["valence"]),
+                "embedding_f32": r["embedding_f32"],
+            }
+            for r in rows
+        ]
+
+    async def upsert_agent_knowledge(
+        self,
+        agent_id: str,
+        category: str,
+        subject_key: str,
+        statement: str,
+        last_verified_tick: int,
+        source_agent_id: str | None = None,
+        confidence: float = 1.0,
+        hops: int = 0,
+    ) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO agent_knowledge (
+                agent_id, category, subject_key, statement,
+                source_agent_id, confidence, hops, last_verified_tick
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(agent_id, category, subject_key) DO UPDATE SET
+                statement = excluded.statement,
+                source_agent_id = excluded.source_agent_id,
+                confidence = excluded.confidence,
+                hops = excluded.hops,
+                last_verified_tick = excluded.last_verified_tick
+            """,
+            (
+                agent_id,
+                category,
+                subject_key,
+                statement,
+                source_agent_id,
+                confidence,
+                hops,
+                last_verified_tick,
+            ),
+        )
+        await self.conn.commit()
+
+    async def load_agent_knowledge(
+        self, agent_id: str, category: str | None = None
+    ) -> list[dict[str, Any]]:
+        if category is not None:
+            cursor = await self.conn.execute(
+                """
+                SELECT * FROM agent_knowledge
+                WHERE agent_id = ? AND category = ?
+                ORDER BY last_verified_tick DESC, id DESC
+                """,
+                (agent_id, category),
+            )
+        else:
+            cursor = await self.conn.execute(
+                """
+                SELECT * FROM agent_knowledge
+                WHERE agent_id = ?
+                ORDER BY category ASC, last_verified_tick DESC, id DESC
+                """,
+                (agent_id,),
+            )
+        rows = await cursor.fetchall()
+        return [
+            {
+                "id": int(r["id"]),
+                "agent_id": str(r["agent_id"]),
+                "category": str(r["category"]),
+                "subject_key": str(r["subject_key"]),
+                "statement": str(r["statement"]),
+                "source_agent_id": r["source_agent_id"],
+                "confidence": float(r["confidence"]),
+                "hops": int(r["hops"]),
+                "last_verified_tick": int(r["last_verified_tick"]),
+            }
+            for r in rows
+        ]
+
+    async def upsert_agent_relationship(
+        self,
+        agent_id: str,
+        target_entity_id: str,
+        target_name: str,
+        first_met_tick: int,
+        last_interaction_tick: int,
+        interaction_count: int,
+        familiarity: float,
+        trust: float,
+        affinity: float,
+        known_facts: list[str],
+        recent_notes: list[str],
+    ) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO agent_relationships (
+                agent_id, target_entity_id, target_name,
+                first_met_tick, last_interaction_tick, interaction_count,
+                familiarity, trust, affinity, known_facts_json, recent_notes_json
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(agent_id, target_entity_id) DO UPDATE SET
+                target_name = excluded.target_name,
+                last_interaction_tick = excluded.last_interaction_tick,
+                interaction_count = excluded.interaction_count,
+                familiarity = excluded.familiarity,
+                trust = excluded.trust,
+                affinity = excluded.affinity,
+                known_facts_json = excluded.known_facts_json,
+                recent_notes_json = excluded.recent_notes_json
+            """,
+            (
+                agent_id,
+                target_entity_id,
+                target_name,
+                first_met_tick,
+                last_interaction_tick,
+                interaction_count,
+                familiarity,
+                trust,
+                affinity,
+                json.dumps(known_facts[-10:]),
+                json.dumps(recent_notes[-10:]),
+            ),
+        )
+        await self.conn.commit()
+
+    async def load_agent_relationships(self, agent_id: str) -> list[dict[str, Any]]:
+        cursor = await self.conn.execute(
+            """
+            SELECT * FROM agent_relationships
+            WHERE agent_id = ?
+            ORDER BY last_interaction_tick DESC
+            """,
+            (agent_id,),
+        )
+        rows = await cursor.fetchall()
+        return [
+            {
+                "agent_id": str(r["agent_id"]),
+                "target_entity_id": str(r["target_entity_id"]),
+                "target_name": str(r["target_name"]),
+                "first_met_tick": int(r["first_met_tick"]),
+                "last_interaction_tick": int(r["last_interaction_tick"]),
+                "interaction_count": int(r["interaction_count"]),
+                "familiarity": float(r["familiarity"]),
+                "trust": float(r["trust"]),
+                "affinity": float(r["affinity"]),
+                "known_facts": json.loads(r["known_facts_json"] or "[]"),
+                "recent_notes": json.loads(r["recent_notes_json"] or "[]"),
+            }
+            for r in rows
+        ]

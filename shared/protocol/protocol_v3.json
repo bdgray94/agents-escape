@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent's Escape Protocol v3 (Stage 3 — Autonomous AI Inhabitants & Local Social Actions)",
+  "description": "Extends Stage 2 Shared Action Interface with local speech (say/whisper), rest, and item gifting used identically by human players and autonomous AI inhabitants.",
+  "actions": [
+    "move_to",
+    "inspect",
+    "interact",
+    "stop",
+    "gather",
+    "attack",
+    "flee",
+    "eat",
+    "equip",
+    "unequip",
+    "drop",
+    "pickup",
+    "bank_deposit",
+    "bank_withdraw",
+    "say",
+    "whisper",
+    "rest",
+    "give_item"
+  ]
+}

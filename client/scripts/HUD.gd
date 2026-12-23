@@ -6,6 +6,8 @@ class_name HUD
 signal reconnect_requested(character_name: String, server_url: String)
 signal stop_clicked()
 signal flee_clicked()
+signal rest_clicked()
+signal say_submitted(message: String)
 signal eat_requested(item_id: String)
 signal equip_requested(item_id: String)
 signal unequip_requested(slot_name: String)
@@ -22,6 +24,7 @@ var _coords_label: Label
 var _hover_label: Label
 var _url_input: LineEdit
 var _name_input: LineEdit
+var _chat_input: LineEdit
 var _log_box: RichTextLabel
 
 var _tabs: TabContainer
@@ -119,6 +122,11 @@ func _build_ui() -> void:
 	flee_btn.pressed.connect(func() -> void: flee_clicked.emit())
 	top_row.add_child(flee_btn)
 
+	var rest_btn := Button.new()
+	rest_btn.text = "Rest (R)"
+	rest_btn.pressed.connect(func() -> void: rest_clicked.emit())
+	top_row.add_child(rest_btn)
+
 	var stop_btn := Button.new()
 	stop_btn.text = "Stop (S)"
 	stop_btn.pressed.connect(func() -> void: stop_clicked.emit())
@@ -190,20 +198,49 @@ func _build_ui() -> void:
 	bank_scroll.add_child(_bank_list)
 	_tabs.add_child(bank_scroll)
 
-	# Bottom-left interaction & combat log
+	# Bottom-left interaction, chat & combat log
 	var log_panel := PanelContainer.new()
 	log_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	log_panel.offset_left = 14.0
-	log_panel.offset_right = 540.0
-	log_panel.offset_top = -195.0
+	log_panel.offset_right = 560.0
+	log_panel.offset_top = -230.0
 	log_panel.offset_bottom = -14.0
 	log_panel.add_theme_stylebox_override("panel", _make_panel_style())
 	add_child(log_panel)
 
+	var log_vbox := VBoxContainer.new()
+	log_vbox.add_theme_constant_override("separation", 6)
+	log_panel.add_child(log_vbox)
+
 	_log_box = RichTextLabel.new()
 	_log_box.bbcode_enabled = true
 	_log_box.scroll_following = true
-	log_panel.add_child(_log_box)
+	_log_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	log_vbox.add_child(_log_box)
+
+	var chat_row := HBoxContainer.new()
+	chat_row.add_theme_constant_override("separation", 6)
+	log_vbox.add_child(chat_row)
+
+	_chat_input = LineEdit.new()
+	_chat_input.placeholder_text = "Say something to nearby inhabitants..."
+	_chat_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_chat_input.text_submitted.connect(_submit_chat)
+	chat_row.add_child(_chat_input)
+
+	var say_btn := Button.new()
+	say_btn.text = "Say"
+	say_btn.pressed.connect(func() -> void: _submit_chat(_chat_input.text))
+	chat_row.add_child(say_btn)
+
+
+func _submit_chat(raw_text: String) -> void:
+	var msg := raw_text.strip_edges()
+	if msg == "":
+		return
+	_chat_input.text = ""
+	_chat_input.release_focus()
+	say_submitted.emit(msg)
 
 
 func set_item_catalog(catalog: Dictionary) -> void:

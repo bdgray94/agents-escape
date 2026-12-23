@@ -19,6 +19,10 @@ ActionName = Literal[
     "pickup",
     "bank_deposit",
     "bank_withdraw",
+    "say",
+    "whisper",
+    "rest",
+    "give_item",
 ]
 EntityKind = Literal["player", "ai_inhabitant", "npc"]
 VisualRole = Literal["inhabitant", "cow", "goblin", "guard", "shopkeeper"]
@@ -275,5 +279,6 @@ class ObserverSnapshotPayload(BaseModel):
     ground_loot: list[GroundLootObserverView] = Field(default_factory=list)
     chronicle: list[ChronicleEntryView] = Field(default_factory=list)
     qc_tracked_items: list[dict[str, Any]] = Field(default_factory=list)
+    agent_metrics: dict[str, Any] = Field(default_factory=dict)
     recent_events: list[WorldEventView]
     connected_clients: int

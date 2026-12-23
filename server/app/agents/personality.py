@@ -1,0 +1,58 @@
+from __future__ import annotations
+
+import random
+
+# Six continuous behavioral dimensions in [-1.0, +1.0] (§6.2, §7.3).
+# No static class labels or personality archetypes are ever assigned.
+TRAIT_DIMENSIONS: tuple[tuple[str, str, str], ...] = (
+    ("caution_boldness", "cautious", "bold"),
+    ("solitude_sociability", "solitary", "sociable"),
+    ("routine_curiosity", "routine-minded", "curious"),
+    ("contentment_ambition", "content with modest living", "ambitious"),
+    ("thrift_generosity", "thrifty", "generous"),
+    ("impulsivity_patience", "impulsive", "patient"),
+)
+
+TRAIT_KEYS: tuple[str, ...] = tuple(k for k, _, _ in TRAIT_DIMENSIONS)
+MAX_REFLECTION_DELTA = 0.05
+
+
+def sample_initial_traits(rng: random.Random) -> dict[str, float]:
+    """Sample gentle neutral-centered Gaussian traits N(0, 0.25) on arrival (§6.2)."""
+    traits: dict[str, float] = {}
+    for key in TRAIT_KEYS:
+        val = max(-0.65, min(0.65, rng.gauss(0.0, 0.25)))
+        traits[key] = round(val, 3)
+    return traits
+
+
+def apply_trait_deltas(
+    current: dict[str, float],
+    deltas: dict[str, float],
+) -> dict[str, float]:
+    """Apply bounded organic personality drift (±0.05 max per reflection), clamped to [-1, +1]."""
+    updated = {k: float(current.get(k, 0.0)) for k in TRAIT_KEYS}
+    for key, raw_delta in deltas.items():
+        if key not in updated:
+            continue
+        clamped_delta = max(-MAX_REFLECTION_DELTA, min(MAX_REFLECTION_DELTA, float(raw_delta)))
+        updated[key] = round(max(-1.0, min(1.0, updated[key] + clamped_delta)), 3)
+    return updated
+
+
+def describe_traits(traits: dict[str, float]) -> list[str]:
+    """Translate numeric trait tendencies into grounded first-person natural language."""
+    lines: list[str] = []
+    for key, low_word, high_word in TRAIT_DIMENSIONS:
+        val = float(traits.get(key, 0.0))
+        if val <= -0.45:
+            lines.append(f"strongly {low_word}")
+        elif val <= -0.15:
+            lines.append(f"somewhat {low_word}")
+        elif val >= 0.45:
+            lines.append(f"strongly {high_word}")
+        elif val >= 0.15:
+            lines.append(f"somewhat {high_word}")
+        else:
+            lines.append(f"balanced between {low_word} and {high_word}")
+    return lines

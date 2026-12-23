@@ -72,6 +72,48 @@ class ServerConfig(BaseModel):
     visible_radius: int = 24
     nearby_radius: int = 64
 
+    # Stage 3: Autonomous AI Inhabitants, Local LLM & Scheduler (§7, §17 #9-10)
+    # llm_provider: 'auto' (probe local OpenAI-compatible server, fallback to mock),
+    #               'openai_compat' (llama-server / Ollama / LM Studio), or 'mock'
+    llm_provider: str = Field(
+        default_factory=lambda: os.getenv("AE_LLM_PROVIDER", "auto")
+    )
+    llm_base_url: str = Field(
+        default_factory=lambda: os.getenv("AE_LLM_BASE_URL", "http://127.0.0.1:8080/v1")
+    )
+    llm_model: str = Field(
+        default_factory=lambda: os.getenv("AE_LLM_MODEL", "local-model")
+    )
+    llm_api_key: str = Field(
+        default_factory=lambda: os.getenv("AE_LLM_API_KEY", "not-needed")
+    )
+    llm_timeout_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("AE_LLM_TIMEOUT", "25.0")),
+        gt=1.0,
+    )
+    llm_max_concurrent: int = Field(
+        default_factory=lambda: int(os.getenv("AE_LLM_MAX_CONCURRENT", "2")),
+        ge=1,
+        le=16,
+    )
+    # Initial AI arrival batch spawned automatically on a brand-new world (0 to disable)
+    initial_agent_count: int = Field(
+        default_factory=lambda: int(os.getenv("AE_INITIAL_AGENTS", "3")),
+        ge=0,
+        le=50,
+    )
+    agent_decision_cooldown_ticks: int = Field(
+        default_factory=lambda: int(os.getenv("AE_AGENT_DECISION_COOLDOWN_TICKS", "8")),
+        ge=1,
+    )
+    agent_reflection_interval_ticks: int = Field(
+        default_factory=lambda: int(os.getenv("AE_AGENT_REFLECTION_TICKS", "150")),
+        ge=5,
+    )
+    enable_fastembed: bool = Field(
+        default_factory=lambda: os.getenv("AE_ENABLE_FASTEMBED", "0") == "1"
+    )
+
     # Paths
     map_path: Path = Field(
         default_factory=lambda: Path(os.getenv("AE_MAP_PATH", str(DEFAULT_MAP_PATH)))

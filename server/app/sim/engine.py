@@ -58,6 +58,9 @@ from app.sim.world_map import WorldMap
 
 
 INSPECT_MAX_RANGE = 12
+SPEECH_HEAR_RANGE = 10
+WHISPER_RANGE = 6
+GIVE_ITEM_RANGE = 2
 SHRINE_RESPAWN_TILE = (15, 12)
 NPC_LEASH_RADIUS = 10
 
@@ -532,6 +535,7 @@ class WorldEngine:
 
         self._tick_listeners: list[TickListener] = []
         self._action_result_listeners: list[ActionResultListener] = []
+        self._agent_metrics_provider: Callable[[], dict[str, Any]] | None = None
         self._loop_task: asyncio.Task[None] | None = None
         self._running = False
         self._ticks_since_checkpoint = 0
@@ -541,6 +545,9 @@ class WorldEngine:
 
     def add_action_result_listener(self, listener: ActionResultListener) -> None:
         self._action_result_listeners.append(listener)
+
+    def set_agent_metrics_provider(self, provider: Callable[[], dict[str, Any]]) -> None:
+        self._agent_metrics_provider = provider
 
     async def initialize(self) -> None:
         """Connect SQLite, load persisted state (or initialize a fresh world), and spawn NPCs."""
@@ -746,6 +753,7 @@ class WorldEngine:
         kind: EntityKind = "player",
         spawn_xy: tuple[int, int] | None = None,
         mortality_mode: MortalityMode = "normal",
+        arrival_group_id: str | None = None,
     ) -> SimEntity:
         """Get an existing inhabitant or register a new one with starter skills & gear."""
         existing = self.entities.get(entity_id)
@@ -771,6 +779,7 @@ class WorldEngine:
             prev_y=sy,
             visual_role="inhabitant",
             mortality_mode=mortality_mode,
+            arrival_group_id=arrival_group_id,
             hp=max_hp,
             max_hp=max_hp,
             skills=skills,
@@ -835,6 +844,10 @@ class WorldEngine:
             "pickup": self._handle_pickup,
             "bank_deposit": self._handle_bank_deposit,
             "bank_withdraw": self._handle_bank_withdraw,
+            "say": self._handle_say,
+            "whisper": self._handle_whisper,
+            "rest": self._handle_rest,
+            "give_item": self._handle_give_item,
         }
         handler = handlers.get(req.action)
         if handler is None:
@@ -1938,13 +1951,212 @@ class WorldEngine:
         )
 
     # ------------------------------------------------------------------
+    # Stage 3: Local Social & Survival Actions (say, whisper, rest, give_item)
+    # ------------------------------------------------------------------
+    def _handle_say(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        raw_msg = str(req.params.get("message", "")).strip()
+        if not raw_msg:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="EMPTY_MESSAGE",
+                message="You must say something non-empty.",
+            )
+        text = raw_msg[:240]
+        self._record_event(
+            event_type="speech_said",
+            actor_id=actor.id,
+            x=actor.x,
+            y=actor.y,
+            summary=f'{actor.name}: "{text}"',
+            payload={
+                "speaker_id": actor.id,
+                "speaker_name": actor.name,
+                "message": text,
+                "hear_range": SPEECH_HEAR_RANGE,
+            },
+        )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f'You say: "{text}"',
+            details={"message": text},
+        )
+
+    def _handle_whisper(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        target_id = str(req.params.get("target_id", "")).strip()
+        raw_msg = str(req.params.get("message", "")).strip()
+        if not target_id or not raw_msg:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVALID_PARAMS",
+                message="whisper requires 'target_id' and non-empty 'message'.",
+            )
+        target = self.entities.get(target_id)
+        if target is None or not target.is_alive or not target.is_inhabitant:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NOT_FOUND",
+                message="No inhabitant available to whisper to.",
+            )
+        if target.id == actor.id:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVALID_TARGET",
+                message="You mutter quietly to yourself.",
+            )
+        dist = self.world_map.chebyshev_distance(actor.x, actor.y, target.x, target.y)
+        if dist > WHISPER_RANGE:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message=f"{target.name} is too far away to hear a whisper.",
+                details={"distance": dist, "required_range": WHISPER_RANGE},
+            )
+        text = raw_msg[:240]
+        actor.facing = _compute_facing(target.x - actor.x, target.y - actor.y, actor.facing)
+        self._record_event(
+            event_type="speech_whispered",
+            actor_id=actor.id,
+            x=actor.x,
+            y=actor.y,
+            summary=f'{actor.name} whispered to {target.name}: "{text}"',
+            payload={
+                "speaker_id": actor.id,
+                "speaker_name": actor.name,
+                "target_id": target.id,
+                "target_name": target.name,
+                "message": text,
+                "private_participants": [actor.id, target.id],
+            },
+        )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f'You whisper to {target.name}: "{text}"',
+            details={"target_id": target.id, "target_name": target.name, "message": text},
+        )
+
+    def _handle_rest(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        if actor.combat_target_id is not None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="IN_COMBAT",
+                message="You cannot rest while engaged in combat.",
+            )
+        self._clear_active_tasks(actor)
+        actor.activity = "resting"
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message="You sit down to rest and recover your strength.",
+        )
+
+    def _handle_give_item(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        target_id = str(req.params.get("target_id", "")).strip()
+        item_id = str(req.params.get("item_id", "")).strip()
+        qty = max(1, int(req.params.get("quantity", 1)))
+        target = self.entities.get(target_id)
+        if target is None or not target.is_alive or not target.is_inhabitant or target.id == actor.id:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NOT_FOUND",
+                message="No nearby inhabitant to hand that item to.",
+            )
+        dist = self.world_map.chebyshev_distance(actor.x, actor.y, target.x, target.y)
+        if dist > GIVE_ITEM_RANGE:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message=f"You are too far from {target.name} to hand them an item.",
+                details={"distance": dist, "required_range": GIVE_ITEM_RANGE},
+            )
+        idef = self.items.get(item_id)
+        if idef is None or actor.inv.count_item(item_id) < qty:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="ITEM_NOT_IN_INVENTORY",
+                message="You do not have enough of that item to give.",
+            )
+        if not target.inv.can_add_item(self.items, item_id, qty):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_INVENTORY_FULL",
+                message=f"{target.name} does not have enough space to carry that.",
+            )
+        actor.inv.remove_item(item_id, qty)
+        target.inv.add_item(self.items, item_id, qty)
+        actor.sync_coins()
+        target.sync_coins()
+        actor.facing = _compute_facing(target.x - actor.x, target.y - actor.y, actor.facing)
+        self._record_event(
+            event_type="item_given",
+            actor_id=actor.id,
+            x=actor.x,
+            y=actor.y,
+            summary=f"{actor.name} gave {idef.name} x{qty} to {target.name}.",
+            payload={
+                "giver_id": actor.id,
+                "giver_name": actor.name,
+                "receiver_id": target.id,
+                "receiver_name": target.name,
+                "item_id": item_id,
+                "item_name": idef.name,
+                "quantity": qty,
+            },
+        )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"You hand {idef.name} x{qty} to {target.name}.",
+            details={"target_id": target.id, "item_id": item_id, "quantity": qty},
+        )
+
+    # ------------------------------------------------------------------
     # Authoritative 0.6s Tick Loop
     # ------------------------------------------------------------------
     async def step_tick(self) -> list[WorldEventView]:
         if self.meta.paused:
             return []
 
-        self._tick_events = []
+        # Preserve events emitted by submit_action() between ticks (e.g. say, whisper, give_item)
         self._pending_action_results = []
         self._dirty_object_ids.clear()
 
@@ -1983,6 +2195,7 @@ class WorldEngine:
                 await listener(res)
 
         tick_events = list(self._tick_events)
+        self._tick_events = []
         for listener in self._tick_listeners:
             await listener(self.current_tick, tick_events)
 
@@ -2275,11 +2488,14 @@ class WorldEngine:
             ent.gathering_next_tick = self.current_tick + res_def.cycle_ticks
 
     def _tick_combat(self) -> None:
-        # Passive out-of-combat HP regeneration
+        # Passive out-of-combat HP regeneration (+2 while resting, +1 otherwise)
         if self.current_tick % self.config.hp_regen_interval_ticks == 0:
             for ent in self.entities.values():
                 if ent.is_alive and ent.combat_target_id is None and ent.hp < ent.max_hp:
-                    ent.hp = min(ent.max_hp, ent.hp + 1)
+                    heal = 2 if ent.activity == "resting" else 1
+                    ent.hp = min(ent.max_hp, ent.hp + heal)
+                    if ent.activity == "resting" and ent.hp >= ent.max_hp:
+                        ent.activity = "idle"
 
         for attacker in list(self.entities.values()):
             if not attacker.is_alive or attacker.combat_target_id is None:
@@ -3103,17 +3319,23 @@ class WorldEngine:
             )
             for oid in self._dirty_object_ids
         ]
-        # Strictly exclude Observer/Admin-only events from gameplay streams (§11.3)
-        scoped_events = [
-            ev
-            for ev in tick_events
-            if not ev.event_type.startswith("admin_")
-            and not bool(ev.payload.get("observer_only", False))
-            and ev.x is not None
-            and ev.y is not None
-            and self.world_map.chebyshev_distance(viewer.x, viewer.y, ev.x, ev.y)
-            <= self.config.visible_radius
-        ]
+        # Strictly exclude Observer/Admin-only events and enforce local/private speech ranges (§11.3)
+        scoped_events: list[WorldEventView] = []
+        for ev in tick_events:
+            if ev.event_type.startswith("admin_") or bool(ev.payload.get("observer_only", False)):
+                continue
+            participants = ev.payload.get("private_participants")
+            if isinstance(participants, list):
+                if viewer_entity_id not in participants:
+                    continue
+                scoped_events.append(ev)
+                continue
+            if ev.x is None or ev.y is None:
+                continue
+            max_range = int(ev.payload.get("hear_range", self.config.visible_radius))
+            if self.world_map.chebyshev_distance(viewer.x, viewer.y, ev.x, ev.y) <= max_range:
+                scoped_events.append(ev)
+
         return TickDeltaPayload(
             tick=self.current_tick,
             world_time=self.world_time,
@@ -3156,6 +3378,9 @@ class WorldEngine:
             ],
             chronicle=self.build_chronicle(),
             qc_tracked_items=list(self.qc_tracked_items.values()),
+            agent_metrics=(
+                self._agent_metrics_provider() if self._agent_metrics_provider is not None else {}
+            ),
             recent_events=list(self.recent_events)[-40:],
             connected_clients=connected_clients,
         )
