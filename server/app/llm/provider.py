@@ -148,10 +148,285 @@ class HeuristicMockLLMProvider(BaseLLMProvider):
 
     def __init__(self, rng_seed: int | None = None) -> None:
         self._rng = random.Random(rng_seed)
+        self._recent_lines_by_agent: dict[str, list[str]] = {}
 
     @property
     def provider_name(self) -> str:
         return "mock_deliberative"
+
+    def _pick_fresh_line(self, agent_id: str, candidates: list[str]) -> str:
+        recent = self._recent_lines_by_agent.setdefault(agent_id, [])
+        fresh = [line for line in candidates if line not in recent]
+        chosen = self._rng.choice(fresh or candidates)
+        recent.append(chosen)
+        if len(recent) > 6:
+            del recent[:-6]
+        return chosen
+
+    @staticmethod
+    def _top_skill(skills: dict[str, Any]) -> tuple[str, int]:
+        if not skills:
+            return "woodcutting", 1
+        best_name, best_lvl = max(
+            ((str(k), int(v)) for k, v in skills.items()),
+            key=lambda kv: (kv[1], kv[0]),
+        )
+        return best_name, best_lvl
+
+    @staticmethod
+    def _day_period(world_time: str) -> str:
+        lower = world_time.lower()
+        for period in ("dawn", "morning", "afternoon", "dusk", "night"):
+            if period in lower:
+                return period
+        return "day"
+
+    def _compose_opener(
+        self,
+        context: dict[str, Any],
+        peer: dict[str, Any],
+    ) -> str:
+        self_info = context["self"]
+        agent_id = str(self_info["id"])
+        traits = context["traits"]
+        inv = self_info["inventory"]
+        equipped = self_info["equipment"]
+        skills = self_info["skills"]
+        visible_entities = context["visible_entities"]
+        recent_memories = context.get("recent_memories", [])
+        arrival_companions = context.get("arrival_history", {}).get("initial_companions", [])
+
+        peer_name = str(peer["name"])
+        peer_activity = str(peer.get("activity", "idle"))
+        zone_name = str(self_info.get("zone_name", "Ashbrook Vale"))
+        period = self._day_period(str(context.get("world_time", "")))
+        top_skill, top_lvl = self._top_skill(skills)
+
+        caution_bold = float(traits.get("caution_boldness", 0.0))
+        routine_cur = float(traits.get("routine_curiosity", 0.0))
+        content_amb = float(traits.get("contentment_ambition", 0.0))
+        thrift_gen = float(traits.get("thrift_generosity", 0.0))
+        hp_ratio = int(self_info["hp"]) / max(1, int(self_info["max_hp"]))
+
+        candidates: list[str] = []
+
+        # Situational hooks from live perception
+        outlaw = next((e for e in visible_entities if e.get("is_outlaw") and e["id"] != peer["id"]), None)
+        if outlaw is not None:
+            candidates.append(f"Keep an eye on {outlaw['name']}, {peer_name}—they've got the guards' attention.")
+
+        goblin = next((e for e in visible_entities if e.get("visual_role") == "goblin"), None)
+        if goblin is not None:
+            if caution_bold > 0.1:
+                candidates.append(f"Spot that {goblin['name']} skulking nearby, {peer_name}? Tempted to test my blade on it.")
+            else:
+                candidates.append(f"Watch your flank, {peer_name}—there's a {goblin['name']} lurking close to the path.")
+
+        cow = next((e for e in visible_entities if e.get("visual_role") == "cow"), None)
+        if cow is not None and caution_bold > 0.0:
+            candidates.append(f"Thinking about sparring with the pasture cows for practice, {peer_name}?")
+
+        if peer_activity.startswith("gathering") or peer_activity.startswith("approaching"):
+            candidates.append(f"Having a decent haul over there, {peer_name}? My pack's still got plenty of room.")
+            candidates.append(f"Making steady progress, {peer_name}? What are you training right now?")
+        elif peer_activity == "resting":
+            candidates.append(f"Rough scrap out there, {peer_name}? Good idea catching your breath near town.")
+
+        resource_stacks = [s for s in inv if s.get("category") == "resource"]
+        if resource_stacks:
+            top_res = max(resource_stacks, key=lambda s: int(s.get("quantity", 1)))
+            candidates.append(
+                f"Already hauled {top_res['quantity']} {top_res['name']}, {peer_name}—might stash them at the bank chest soon."
+            )
+            candidates.append(
+                f"Know any richer spots for {top_res['name']}, {peer_name}? This side of {zone_name} is starting to thin out."
+            )
+
+        if any("notice board" in str(m.get("summary", "")).lower() for m in recent_memories[:4]):
+            candidates.append(f"Did you see the latest tallies on the Village Notice Board, {peer_name}? Half of them are ridiculous.")
+
+        if equipped.get("shield") == "wooden_shield":
+            candidates.append(f"Strapped on a wooden shield recently, {peer_name}—feels much safer past the plaza.")
+        elif equipped.get("weapon") == "iron_axe":
+            candidates.append(f"This iron axe bites through timber way faster than bronze, {peer_name}.")
+
+        if hp_ratio < 0.78:
+            candidates.append(f"Took a few knocks earlier, {peer_name}. Got any bread to spare or a quiet spot to mend?")
+
+        if peer_name in arrival_companions:
+            candidates.append(f"Still getting your bearings since we arrived in Ashbrook, {peer_name}?")
+
+        # Time-of-day & personality-flavored hooks
+        if period in ("dusk", "night"):
+            candidates.append(f"Shadows are getting long around {zone_name}, {peer_name}—stay sharp if you head past the road.")
+        elif period in ("dawn", "morning"):
+            candidates.append(f"Early start, {peer_name}? I'm aiming to push my {top_skill} past level {top_lvl} today.")
+
+        if routine_cur > 0.15:
+            candidates.append(f"Have you crossed Millstream Bridge yet, {peer_name}? Curious what's tucked away south of the river.")
+        if content_amb > 0.15:
+            candidates.append(f"Trying to get my {top_skill} sharper before midday, {peer_name}—what's your focus today?")
+        if caution_bold > 0.2:
+            candidates.append(f"Ever venture out toward Coppervein Hills, {peer_name}? The safe plaza gets quiet fast.")
+        if thrift_gen > 0.2:
+            candidates.append(f"If you run low on bread or supplies around {zone_name}, {peer_name}, give me a shout.")
+
+        if not candidates:
+            candidates = [
+                f"Good {period}, {peer_name}—heading for the Whispering Woods or the hills today?",
+                f"How's {zone_name} treating you today, {peer_name}?",
+                f"Crossed paths near {zone_name} again, {peer_name}. Any luck with your gathering?",
+            ]
+
+        return self._pick_fresh_line(agent_id, candidates)
+
+    def _compose_reply(
+        self,
+        context: dict[str, Any],
+        last_speech: dict[str, Any],
+    ) -> str:
+        self_info = context["self"]
+        agent_id = str(self_info["id"])
+        traits = context["traits"]
+        inv = self_info["inventory"]
+        skills = self_info["skills"]
+        knowledge = context.get("knowledge", [])
+
+        speaker_name = str(last_speech.get("speaker_name", "friend"))
+        msg_text = str(last_speech.get("message", "")).lower()
+        turns = int(last_speech.get("conversation_turns", 1))
+
+        zone_name = str(self_info.get("zone_name", "Ashbrook Vale"))
+        period = self._day_period(str(context.get("world_time", "")))
+        top_skill, top_lvl = self._top_skill(skills)
+        resource_stacks = [s for s in inv if s.get("category") == "resource"]
+        inv_ids = {s["item_id"]: s for s in inv}
+
+        caution_bold = float(traits.get("caution_boldness", 0.0))
+        solitude_soc = float(traits.get("solitude_sociability", 0.0))
+        routine_cur = float(traits.get("routine_curiosity", 0.0))
+
+        # Check if agent has discovered a landmark/resource location to share
+        discovered_locs = [
+            k["statement"] for k in knowledge if k.get("category") == "discovered"
+        ]
+
+        candidates: list[str] = []
+
+        if any(w in msg_text for w in ("board", "tallies", "chalk", "rumor", "gossip", "news")):
+            candidates = [
+                f"I glanced at the notice board earlier, {speaker_name}—folks around here brag about the strangest things.",
+                f"Village tallies always make me grin, {speaker_name}, though I'd rather add my own mark to them.",
+                f"Haven't checked the board in a bit, {speaker_name}; might wander past the plaza and take a peek.",
+            ]
+        elif any(w in msg_text for w in ("cow", "sparring", "pasture")):
+            if caution_bold < 0.05:
+                candidates = [
+                    f"Even pasture cows can leave a bruise if you're careless, {speaker_name}—I'm sticking to gathering for now.",
+                    f"Good way to test your footing safely near town, {speaker_name}, long as you keep bread handy.",
+                ]
+            else:
+                candidates = [
+                    f"Pasture cows are decent warm-up for sword work, {speaker_name}, before heading out toward the hills.",
+                    f"Easy enough practice, {speaker_name}—and the guards are right nearby if anything goes sideways.",
+                ]
+        elif any(w in msg_text for w in ("goblin", "danger", "guard", "wilds", "outlaw", "flank", "lurking", "blade", "dark", "shadows", "borderlands", "scrap", "knocks")):
+            if caution_bold < 0.05:
+                candidates = [
+                    f"I'd rather keep within earshot of the Ashbrook Guards, {speaker_name}—the outskirts turn rough fast.",
+                    f"Appreciate the heads-up, {speaker_name}. No rush to wake up at the Shrine of the Oath today.",
+                    f"Best stick to the safer roads until my gear's sturdier, {speaker_name}.",
+                ]
+            else:
+                candidates = [
+                    f"Goblins don't worry me much, {speaker_name}, long as my blade holds and I keep bread packed.",
+                    f"Sounds like good combat practice to me, {speaker_name}—the plaza gets too quiet.",
+                    f"I've got my eyes open, {speaker_name}. A little risk keeps you sharp out in the hills.",
+                ]
+        elif any(w in msg_text for w in ("bread", "food", "hungry", "rest", "breather", "mend", "supplies", "low on")):
+            if "bread" in inv_ids:
+                candidates = [
+                    f"Always keep a couple loaves of bread tucked away, {speaker_name}—saved me more than once.",
+                    f"Good thinking, {speaker_name}. A quick bite and a breather near the plaza fixes most scrapes.",
+                ]
+            else:
+                candidates = [
+                    f"My own pack's running light on food too, {speaker_name}—need to be careful out past the bridge.",
+                    f"A quiet rest near the bank chest does wonders when you're short on bread, {speaker_name}.",
+                ]
+        elif any(w in msg_text for w in ("axe", "shield", "vest", "gear", "steel", "bronze", "upgrade")):
+            candidates = [
+                f"Solid upgrade, {speaker_name}—anything beats starter gear once you stray toward the hills.",
+                f"Nice find, {speaker_name}! Should make your runs around {zone_name} a lot smoother.",
+            ]
+        elif any(w in msg_text for w in ("wood", "logs", "timber", "tree", "ore", "copper", "tin", "mine", "fish", "trout", "river", "bridge", "hills", "woods", "bank", "haul", "trade", "spot")):
+            if resource_stacks:
+                top_res = max(resource_stacks, key=lambda s: int(s.get("quantity", 1)))
+                candidates.append(
+                    f"I've already got {top_res['quantity']} {top_res['name']} in my pack, {speaker_name}—planning a bank trip soon."
+                )
+            if discovered_locs:
+                candidates.append(
+                    f"The woods west and Coppervein Hills east both hold steady yields, {speaker_name}—just watch the depleted spots."
+                )
+            candidates.extend(
+                [
+                    f"I've been working {top_skill} around {zone_name} myself, {speaker_name}—slow and steady.",
+                    f"Stashing extra haul in the Ashbrook Bank Chest is worth the walk, {speaker_name}; keeps it safe.",
+                    f"Millstream River and the western trees are usually my go-to when the hills get crowded, {speaker_name}.",
+                ]
+            )
+        elif any(w in msg_text for w in ("training", "progress", "focus", "bearings", "luck", "treating", "busy", "footing")):
+            if resource_stacks:
+                top_res = max(resource_stacks, key=lambda s: int(s.get("quantity", 1)))
+                candidates.append(
+                    f"Can't complain, {speaker_name}—already gathered {top_res['quantity']} {top_res['name']} and pushing {top_skill} past level {top_lvl}."
+                )
+            candidates.extend(
+                [
+                    f"Keeping busy with {top_skill} (level {top_lvl} now), {speaker_name}. Mostly sticking near {zone_name}.",
+                    f"Getting my rhythm down, {speaker_name}—gathering a bit, banking what I can, and scouting the paths.",
+                    f"Not a bad {period} so far, {speaker_name}. Trying to build up my skills before heading further out.",
+                ]
+            )
+        elif any(w in msg_text for w in ("hello", "hi", "hey", "greetings", "morning", "evening", "good day", "quiet day")):
+            if solitude_soc < -0.15:
+                candidates = [
+                    f"Hello, {speaker_name}. Just keeping my head down and working on {top_skill}.",
+                    f"Good {period}, {speaker_name}. Got a few errands around {zone_name} to finish up.",
+                ]
+            else:
+                candidates = [
+                    f"Good to run into you, {speaker_name}. I'm working on {top_skill} around {zone_name} this {period}.",
+                    f"Hey {speaker_name}! Steady {period} in the vale so far—heading out to gather a bit more.",
+                    f"Good {period}, {speaker_name}. Just making the rounds between the woods and the plaza.",
+                ]
+        else:
+            candidates = [
+                f"Hear you on that, {speaker_name}—I'm heading back to my {top_skill} around {zone_name}.",
+                f"Interesting thought, {speaker_name}. I'll keep an eye out while I'm making rounds in the vale.",
+                f"Makes sense to me, {speaker_name}. Plenty to do around Ashbrook before {period} turns.",
+                f"Good knowing where your head's at, {speaker_name}—see you around {zone_name}.",
+            ]
+
+        reply = self._pick_fresh_line(agent_id, candidates)
+
+        # On turn 1 only, sociable/curious inhabitants occasionally ask ONE short follow-up question
+        # to create a natural 3-line mini-conversation (manager hard-caps at turn 3, so it never loops!).
+        if (
+            turns == 1
+            and "?" not in reply
+            and (solitude_soc > 0.05 or routine_cur > 0.15)
+            and self._rng.random() < 0.35
+        ):
+            follow_ups = [
+                " How's your pack looking?",
+                " Headed east or west next?",
+                " Seen anything unusual out past the plaza?",
+            ]
+            reply = (reply + self._rng.choice(follow_ups))[:240]
+
+        return reply
 
     async def decide(
         self, context: dict[str, Any], system_prompt: str, user_prompt: str
@@ -221,24 +496,7 @@ class HeuristicMockLLMProvider(BaseLLMProvider):
             last_speech = actionable_speech[-1]
             speaker_name = str(last_speech.get("speaker_name", "friend"))
             speaker_id = str(last_speech.get("speaker_id", ""))
-            msg_text = str(last_speech.get("message", "")).lower()
-
-            if any(w in msg_text for w in ("hello", "hi", "hey", "greetings", "morning", "evening")):
-                reply = (
-                    f"Good to see you, {speaker_name}. Hope the day treats you well."
-                    if solitude_soc >= -0.1
-                    else f"Hello, {speaker_name}."
-                )
-            elif any(w in msg_text for w in ("trade", "ore", "wood", "logs", "fish", "copper")):
-                reply = f"I've been keeping an eye on the woods and hills myself, {speaker_name}."
-            elif any(w in msg_text for w in ("goblin", "danger", "guard", "wilds", "outlaw")):
-                reply = (
-                    f"Best keep sharp past the outskirts, {speaker_name}—the wilds don't forgive mistakes."
-                    if caution_bold < 0.2
-                    else f"Goblins don't worry me much, {speaker_name}, as long as my blade holds."
-                )
-            else:
-                reply = f"Fair point, {speaker_name}. Take care out there."
+            reply = self._compose_reply(context, last_speech)
 
             # Generous agents occasionally share spare bread with someone nearby
             other_match = next((e for e in visible_entities if e["id"] == speaker_id), None)
@@ -251,7 +509,7 @@ class HeuristicMockLLMProvider(BaseLLMProvider):
             ):
                 return AgentDecisionOutput(
                     thought=f"{speaker_name} seems friendly—I have extra bread to spare.",
-                    speech=f"{reply} Here, take a loaf for the road.",
+                    speech=f"{reply} Here, take a loaf for the road."[:240],
                     speech_target_id=speaker_id,
                     action="give_item",
                     action_params={"target_id": speaker_id, "item_id": "bread", "quantity": 1},
@@ -360,8 +618,8 @@ class HeuristicMockLLMProvider(BaseLLMProvider):
                 )
             )
 
-        # 6. Optional in-passing greeting if sociable & haven't chatted with this peer recently
-        if pending_speech is None and solitude_soc > 0.1:
+        # 6. Optional in-passing situational remark if not a loner & haven't chatted with this peer recently
+        if pending_speech is None and solitude_soc > -0.1:
             greetable_peers = [
                 e
                 for e in visible_entities
@@ -372,22 +630,17 @@ class HeuristicMockLLMProvider(BaseLLMProvider):
                     or current_tick - int(rel_by_id[e["id"]].get("last_interaction_tick", -999)) >= 90
                 )
             ]
-            if greetable_peers and self._rng.random() < (0.16 + solitude_soc * 0.14):
+            if greetable_peers and self._rng.random() < max(0.08, 0.18 + solitude_soc * 0.18):
                 peer = self._rng.choice(greetable_peers)
-                greetings = [
-                    f"Quiet day in Ashbrook, isn't it, {peer['name']}?",
-                    f"Hello {peer['name']}—having any luck out there?",
-                    f"Good day, {peer['name']}. Watch the woods if you head west.",
-                ]
-                pending_speech = self._rng.choice(greetings)
+                pending_speech = self._compose_opener(context, peer)
                 pending_speech_target_id = peer["id"]
                 pending_social = {
                     "target_id": peer["id"],
                     "trust_delta": 0.03,
                     "affinity_delta": 0.04,
-                    "note": f"Greeted {peer['name']} in passing.",
+                    "note": f"Struck up a conversation with {peer['name']}.",
                 }
-                pending_thought_prefix = f"Saying hello to {peer['name']} in passing. "
+                pending_thought_prefix = f"Checking in with {peer['name']} in passing. "
 
         # 7. Curious/sociable inhabitants occasionally glance at the Village Notice Board (never forced)
         notice_obj = next((o for o in visible_objects if o["kind"] == "notice_board"), None)
