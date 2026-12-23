@@ -27,7 +27,14 @@ A persistent, independently operating 2D top-down fantasy world built around aut
 
 ## Quickstart (Windows 11, macOS Apple Silicon, or Linux)
 
-### 1. Start the Authoritative World Server
+### One-Click Launch (Recommended)
+
+No terminal commands needed—just double-click the launcher in the repository root (or create a Desktop shortcut to it). On first run, it automatically creates `.venv` and installs all Python dependencies:
+
+- **Windows 11:** Double-click `Start_Server.bat` (or `Start_Server_LAN.bat` to allow your Pixel / other LAN devices to connect).
+- **macOS (MacBook Air M4):** Double-click `Start_Server.command` (or `Start_Server_LAN.command` for LAN/Pixel access; automatically uses `caffeinate -s` to prevent idle sleep).
+
+### 1. Manual Terminal Launch (Optional)
 
 ```powershell
 # Windows 11 (PowerShell) — from agents-escape/server
