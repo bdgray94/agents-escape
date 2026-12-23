@@ -38,6 +38,7 @@ from app.protocol import (
     SecurityLevel,
     SelfStateView,
     TickDeltaPayload,
+    TradeOfferView,
     VisualRole,
     WorldEventView,
     WorldInitPayload,
@@ -45,7 +46,7 @@ from app.protocol import (
     WorldTimeView,
 )
 from app.sim.combat import calculate_max_hit, resolve_melee_swing
-from app.sim.inventory import EQUIP_SLOTS, INVENTORY_CAPACITY, InventoryState, ItemRegistry
+from app.sim.inventory import EQUIP_SLOTS, INVENTORY_CAPACITY, InventorySlot, InventoryState, ItemRegistry
 from app.sim.pathfinding import find_path, find_path_to_any
 from app.sim.skills import SkillBook
 from app.sim.world_data import (
@@ -55,14 +56,80 @@ from app.sim.world_data import (
     load_npc_spawns,
     load_resource_types,
 )
-from app.sim.world_map import WorldMap
+from app.sim.world_map import WorldMap, WorldObject
 
 
 INSPECT_MAX_RANGE = 12
 SPEECH_HEAR_RANGE = 10
 WHISPER_RANGE = 6
 GIVE_ITEM_RANGE = 2
+TRADE_RANGE = 3
+TRADE_EXPIRY_TICKS = 60
+STARTER_COINS = 25
 SHRINE_RESPAWN_TILE = (15, 12)
+
+
+@dataclass
+class PendingTradeOffer:
+    """Authoritative pending two-way trade offer between two nearby inhabitants."""
+
+    id: str
+    from_entity_id: str
+    from_name: str
+    to_entity_id: str
+    to_name: str
+    offer_item_id: str | None = None
+    offer_quantity: int = 0
+    offer_coins: int = 0
+    request_item_id: str | None = None
+    request_quantity: int = 0
+    request_coins: int = 0
+    created_tick: int = 0
+    expires_at_tick: int = 0
+
+    def describe_side(
+        self, item_id: str | None, qty: int, coins: int, items: ItemRegistry
+    ) -> tuple[str, int, str | None]:
+        parts: list[str] = []
+        total_val = max(0, coins)
+        iname: str | None = None
+        if item_id and qty > 0:
+            idef = items.get(item_id)
+            iname = idef.name if idef else item_id
+            parts.append(f"{iname} x{qty}")
+            total_val += (idef.value if idef else 1) * qty
+        if coins > 0:
+            parts.append(f"{coins} coins")
+        return (" + ".join(parts) if parts else "nothing"), total_val, iname
+
+    def to_view(self, current_tick: int, items: ItemRegistry) -> TradeOfferView:
+        off_str, off_val, off_name = self.describe_side(
+            self.offer_item_id, self.offer_quantity, self.offer_coins, items
+        )
+        req_str, req_val, req_name = self.describe_side(
+            self.request_item_id, self.request_quantity, self.request_coins, items
+        )
+        return TradeOfferView(
+            trade_id=self.id,
+            from_entity_id=self.from_entity_id,
+            from_name=self.from_name,
+            to_entity_id=self.to_entity_id,
+            to_name=self.to_name,
+            offer_item_id=self.offer_item_id,
+            offer_item_name=off_name,
+            offer_quantity=self.offer_quantity,
+            offer_coins=self.offer_coins,
+            request_item_id=self.request_item_id,
+            request_item_name=req_name,
+            request_quantity=self.request_quantity,
+            request_coins=self.request_coins,
+            offer_summary=off_str,
+            request_summary=req_str,
+            offer_value_coins=off_val,
+            request_value_coins=req_val,
+            created_tick=self.created_tick,
+            expires_in_ticks=max(0, self.expires_at_tick - current_tick),
+        )
 NPC_LEASH_RADIUS = 10
 
 
@@ -340,6 +407,7 @@ class SimEntity:
         world_map: WorldMap,
         current_tick: int,
         bank_cooldown_ticks: int,
+        pending_trades: list[TradeOfferView] | None = None,
     ) -> SelfStateView:
         atk_b, str_b, def_b, _ = self.inv.combat_bonuses(items)
         zone = world_map.get_security_zone(self.x, self.y)
@@ -365,6 +433,7 @@ class SimEntity:
             equipment=dict(self.inv.equipment),
             bank=self.inv.to_bank_views(items),
             skills=self.skills.to_views(),
+            pending_trades=list(pending_trades or []),
         )
 
     def to_persisted(self) -> PersistedEntity:
@@ -527,6 +596,7 @@ class WorldEngine:
         self.ground_loot: dict[str, GroundLootItem] = {}
         self.inhabitant_stats: dict[str, dict[str, int]] = {}
         self.qc_tracked_items: dict[str, dict[str, Any]] = {}
+        self.pending_trades: dict[str, PendingTradeOffer] = {}
 
         self.recent_events: deque[WorldEventView] = deque(maxlen=100)
         self._pending_db_events: list[PersistedEvent] = []
@@ -576,11 +646,40 @@ class WorldEngine:
         self.ground_loot.clear()
         self.inhabitant_stats.clear()
         self.qc_tracked_items.clear()
+        self.pending_trades.clear()
         self.recent_events.clear()
         self._pending_db_events.clear()
         self._tick_events.clear()
         self._pending_action_results.clear()
         self._dirty_object_ids.clear()
+
+        # Reset and replay persisted dynamic world objects & custom items
+        self.world_map.reset_to_base_objects()
+        self.items.reset_to_base_items()
+        for row in await self.db.load_custom_world_objects():
+            if row["removed"]:
+                self.world_map.remove_object(row["id"])
+            else:
+                self.world_map.add_object(
+                    WorldObject(
+                        id=row["id"],
+                        kind=row["kind"],
+                        name=row["name"],
+                        x=row["x"],
+                        y=row["y"],
+                        blocks_movement=row["blocks_movement"],
+                        interact_range=row["interact_range"],
+                        tags=list(row["tags"]),
+                        description=row["description"],
+                        interact_message=row["interact_message"],
+                    )
+                )
+        for item_row in await self.db.load_custom_items():
+            if item_row["removed"]:
+                self.items.remove_item(item_row["id"])
+            else:
+                self.items.upsert_item(item_row["id"], item_row["item"])
+
         self.resource_states = {
             obj.id: ResourceNodeState(object_id=obj.id)
             for obj in self.world_map.objects.values()
@@ -769,6 +868,8 @@ class WorldEngine:
 
         skills = SkillBook.default_new()
         inv = InventoryState.create_starter(self.items) if kind != "npc" else InventoryState()
+        if kind != "npc" and inv.count_item("coins") == 0 and STARTER_COINS > 0:
+            inv.add_item(self.items, "coins", STARTER_COINS)
         max_hp = skills.level("hitpoints")
         entity = SimEntity(
             id=entity_id,
@@ -849,6 +950,9 @@ class WorldEngine:
             "whisper": self._handle_whisper,
             "rest": self._handle_rest,
             "give_item": self._handle_give_item,
+            "trade_offer": self._handle_trade_offer,
+            "trade_accept": self._handle_trade_accept,
+            "trade_decline": self._handle_trade_decline,
         }
         handler = handlers.get(req.action)
         if handler is None:
@@ -2208,13 +2312,381 @@ class WorldEngine:
         )
 
     # ------------------------------------------------------------------
+    # Two-Way Inhabitant Trade / Barter System (Shared Action Interface)
+    # ------------------------------------------------------------------
+    def pending_trades_for(self, entity_id: str) -> list[TradeOfferView]:
+        return [
+            t.to_view(self.current_tick, self.items)
+            for t in self.pending_trades.values()
+            if (t.from_entity_id == entity_id or t.to_entity_id == entity_id)
+            and t.expires_at_tick > self.current_tick
+        ]
+
+    def _expire_pending_trades(self) -> None:
+        expired_ids = [
+            tid
+            for tid, offer in self.pending_trades.items()
+            if offer.expires_at_tick <= self.current_tick
+            or offer.from_entity_id not in self.entities
+            or offer.to_entity_id not in self.entities
+        ]
+        for tid in expired_ids:
+            self.pending_trades.pop(tid, None)
+
+    def _handle_trade_offer(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        target_id = str(req.params.get("target_id", "")).strip()
+        target = self.entities.get(target_id)
+        if target is None or not target.is_alive or not target.is_inhabitant or target.id == actor.id:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NOT_FOUND",
+                message="No valid nearby inhabitant to trade with.",
+            )
+        dist = self.world_map.chebyshev_distance(actor.x, actor.y, target.x, target.y)
+        if dist > TRADE_RANGE:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message=f"Move closer to {target.name} to trade (within {TRADE_RANGE} tiles).",
+                details={"distance": dist, "required_range": TRADE_RANGE},
+            )
+
+        offer_item_id = str(req.params.get("offer_item_id") or "").strip() or None
+        offer_qty = max(0, int(req.params.get("offer_quantity", 0) or 0))
+        offer_coins = max(0, int(req.params.get("offer_coins", 0) or 0))
+        request_item_id = str(req.params.get("request_item_id") or "").strip() or None
+        request_qty = max(0, int(req.params.get("request_quantity", 0) or 0))
+        request_coins = max(0, int(req.params.get("request_coins", 0) or 0))
+
+        # Allow coins passed as item_id="coins" to fold cleanly into coin amount
+        if offer_item_id == "coins":
+            offer_coins += offer_qty
+            offer_item_id = None
+            offer_qty = 0
+        if request_item_id == "coins":
+            request_coins += request_qty
+            request_item_id = None
+            request_qty = 0
+
+        if offer_item_id and offer_qty <= 0:
+            offer_qty = 1
+        if request_item_id and request_qty <= 0:
+            request_qty = 1
+
+        has_offer = (offer_item_id is not None and offer_qty > 0) or offer_coins > 0
+        has_request = (request_item_id is not None and request_qty > 0) or request_coins > 0
+        if not has_offer or not has_request:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVALID_TRADE_TERMS",
+                message="A trade offer must include something offered and something requested.",
+            )
+
+        if offer_item_id is not None:
+            if self.items.get(offer_item_id) is None:
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="UNKNOWN_ITEM",
+                    message=f"Unknown offered item '{offer_item_id}'.",
+                )
+            if actor.inv.count_item(offer_item_id) < offer_qty:
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="ITEM_NOT_IN_INVENTORY",
+                    message="You do not have enough of that item in your bag to offer.",
+                )
+        if offer_coins > 0 and actor.inv.count_item("coins") < offer_coins:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INSUFFICIENT_COINS",
+                message="You do not have enough copper coins for that trade offer.",
+            )
+        if request_item_id is not None and self.items.get(request_item_id) is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="UNKNOWN_ITEM",
+                message=f"Unknown requested item '{request_item_id}'.",
+            )
+
+        # Replace any prior pending offer from this actor to the same target
+        for old_tid in [
+            tid
+            for tid, t in self.pending_trades.items()
+            if t.from_entity_id == actor.id and t.to_entity_id == target.id
+        ]:
+            self.pending_trades.pop(old_tid, None)
+
+        offer = PendingTradeOffer(
+            id=f"trd_{uuid.uuid4().hex[:8]}",
+            from_entity_id=actor.id,
+            from_name=actor.name,
+            to_entity_id=target.id,
+            to_name=target.name,
+            offer_item_id=offer_item_id,
+            offer_quantity=offer_qty if offer_item_id else 0,
+            offer_coins=offer_coins,
+            request_item_id=request_item_id,
+            request_quantity=request_qty if request_item_id else 0,
+            request_coins=request_coins,
+            created_tick=self.current_tick,
+            expires_at_tick=self.current_tick + TRADE_EXPIRY_TICKS,
+        )
+        self.pending_trades[offer.id] = offer
+        view = offer.to_view(self.current_tick, self.items)
+        actor.facing = _compute_facing(target.x - actor.x, target.y - actor.y, actor.facing)
+
+        self._record_event(
+            event_type="trade_offered",
+            actor_id=actor.id,
+            x=actor.x,
+            y=actor.y,
+            summary=f"{actor.name} offered {target.name} a trade: {view.offer_summary} for {view.request_summary}.",
+            payload={
+                **view.model_dump(),
+                "hear_range": SPEECH_HEAR_RANGE,
+            },
+        )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Trade offer sent to {target.name}: {view.offer_summary} for {view.request_summary}.",
+            details=view.model_dump(),
+        )
+
+    def _find_trade_for_actor(
+        self, actor_id: str, trade_id: str | None, incoming_only: bool
+    ) -> PendingTradeOffer | None:
+        if trade_id:
+            offer = self.pending_trades.get(trade_id)
+            if offer is None or offer.expires_at_tick <= self.current_tick:
+                return None
+            if incoming_only and offer.to_entity_id != actor_id:
+                return None
+            if not incoming_only and actor_id not in (offer.from_entity_id, offer.to_entity_id):
+                return None
+            return offer
+        matches = [
+            t
+            for t in self.pending_trades.values()
+            if t.expires_at_tick > self.current_tick
+            and (
+                (incoming_only and t.to_entity_id == actor_id)
+                or (not incoming_only and actor_id in (t.from_entity_id, t.to_entity_id))
+            )
+        ]
+        if not matches:
+            return None
+        matches.sort(key=lambda t: t.created_tick, reverse=True)
+        return matches[0]
+
+    def _handle_trade_accept(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        raw_tid = str(req.params.get("trade_id") or "").strip() or None
+        offer = self._find_trade_for_actor(actor.id, raw_tid, incoming_only=True)
+        if offer is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TRADE_NOT_FOUND",
+                message="No active incoming trade offer to accept.",
+            )
+
+        from_ent = self.entities.get(offer.from_entity_id)
+        if from_ent is None or not from_ent.is_alive:
+            self.pending_trades.pop(offer.id, None)
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NOT_FOUND",
+                message="The trading partner is no longer available.",
+            )
+
+        dist = self.world_map.chebyshev_distance(actor.x, actor.y, from_ent.x, from_ent.y)
+        if dist > TRADE_RANGE:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message=f"Move within {TRADE_RANGE} tiles of {from_ent.name} to complete the trade.",
+            )
+
+        # Verify both parties still have the exact items and coins
+        if offer.offer_item_id and from_ent.inv.count_item(offer.offer_item_id) < offer.offer_quantity:
+            self.pending_trades.pop(offer.id, None)
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="PARTNER_MISSING_ITEMS",
+                message=f"{from_ent.name} no longer has the offered items.",
+            )
+        if offer.offer_coins > 0 and from_ent.inv.count_item("coins") < offer.offer_coins:
+            self.pending_trades.pop(offer.id, None)
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="PARTNER_MISSING_COINS",
+                message=f"{from_ent.name} no longer has enough coins.",
+            )
+        if offer.request_item_id and actor.inv.count_item(offer.request_item_id) < offer.request_quantity:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="ITEM_NOT_IN_INVENTORY",
+                message="You do not have the requested items in your bag.",
+            )
+        if offer.request_coins > 0 and actor.inv.count_item("coins") < offer.request_coins:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INSUFFICIENT_COINS",
+                message="You do not have enough copper coins to accept this trade.",
+            )
+
+        # Atomic swap with snapshot rollback if either bag lacks free slots
+        from_snap = [InventorySlot(s.item_id, s.quantity) for s in from_ent.inv.inventory]
+        to_snap = [InventorySlot(s.item_id, s.quantity) for s in actor.inv.inventory]
+        ok = True
+        if offer.offer_item_id:
+            ok = ok and from_ent.inv.remove_item(offer.offer_item_id, offer.offer_quantity)
+        if offer.offer_coins > 0:
+            ok = ok and from_ent.inv.remove_item("coins", offer.offer_coins)
+        if offer.request_item_id:
+            ok = ok and actor.inv.remove_item(offer.request_item_id, offer.request_quantity)
+        if offer.request_coins > 0:
+            ok = ok and actor.inv.remove_item("coins", offer.request_coins)
+
+        if ok and offer.offer_item_id:
+            ok = ok and actor.inv.add_item(self.items, offer.offer_item_id, offer.offer_quantity)
+        if ok and offer.offer_coins > 0:
+            ok = ok and actor.inv.add_item(self.items, "coins", offer.offer_coins)
+        if ok and offer.request_item_id:
+            ok = ok and from_ent.inv.add_item(self.items, offer.request_item_id, offer.request_quantity)
+        if ok and offer.request_coins > 0:
+            ok = ok and from_ent.inv.add_item(self.items, "coins", offer.request_coins)
+
+        if not ok:
+            from_ent.inv.inventory = from_snap
+            actor.inv.inventory = to_snap
+            from_ent.sync_coins()
+            actor.sync_coins()
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVENTORY_FULL",
+                message="Not enough bag space to complete the trade.",
+            )
+
+        from_ent.sync_coins()
+        actor.sync_coins()
+        view = offer.to_view(self.current_tick, self.items)
+        self.pending_trades.pop(offer.id, None)
+        self._inc_stat(from_ent.id, "trades_completed", 1)
+        self._inc_stat(actor.id, "trades_completed", 1)
+
+        self._record_event(
+            event_type="trade_completed",
+            actor_id=actor.id,
+            x=actor.x,
+            y=actor.y,
+            summary=f"{from_ent.name} and {actor.name} traded: {view.offer_summary} ⇄ {view.request_summary}.",
+            payload={
+                **view.model_dump(),
+                "hear_range": SPEECH_HEAR_RANGE,
+            },
+        )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Trade completed with {from_ent.name}: received {view.offer_summary} for {view.request_summary}.",
+            details=view.model_dump(),
+        )
+
+    def _handle_trade_decline(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        raw_tid = str(req.params.get("trade_id") or "").strip() or None
+        offer = self._find_trade_for_actor(actor.id, raw_tid, incoming_only=False)
+        if offer is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TRADE_NOT_FOUND",
+                message="No active trade offer to decline or cancel.",
+            )
+        view = offer.to_view(self.current_tick, self.items)
+        self.pending_trades.pop(offer.id, None)
+        is_cancel = offer.from_entity_id == actor.id
+        other_name = offer.to_name if is_cancel else offer.from_name
+        verb = "cancelled" if is_cancel else "declined"
+        self._record_event(
+            event_type="trade_declined",
+            actor_id=actor.id,
+            x=actor.x,
+            y=actor.y,
+            summary=f"{actor.name} {verb} the trade offer with {other_name}.",
+            payload={
+                **view.model_dump(),
+                "cancelled_by_offerer": is_cancel,
+                "hear_range": SPEECH_HEAR_RANGE,
+            },
+        )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"You {verb} the trade offer with {other_name}.",
+            details=view.model_dump(),
+        )
+
+    # ------------------------------------------------------------------
     # Authoritative 0.6s Tick Loop
     # ------------------------------------------------------------------
     async def step_tick(self) -> list[WorldEventView]:
         if self.meta.paused:
             return []
 
-        # Preserve events emitted by submit_action() between ticks (e.g. say, whisper, give_item)
+        # Preserve events emitted by submit_action() between ticks (e.g. say, whisper, give_item, trade)
         self._pending_action_results = []
         self._dirty_object_ids.clear()
 
@@ -2223,8 +2695,9 @@ class WorldEngine:
         sim_minutes_delta = (self.config.tick_duration_ms / 60000.0) * self.meta.time_scale
         self.meta.world_time_minutes += sim_minutes_delta
 
-        # 2. Respawn depleted resources & expire old ground loot
+        # 2. Respawn depleted resources, expire old ground loot & stale trade offers
         self._tick_resources_and_loot()
+        self._expire_pending_trades()
 
         # 3. Traditional scripted NPC schedules, aggro, & respawns
         self._tick_traditional_npcs()
@@ -3127,6 +3600,194 @@ class WorldEngine:
         )
         return {"despawned": True, "npc_id": npc_id, "name": ent.name}
 
+    async def admin_remove_entity(self, entity_id: str) -> dict[str, Any]:
+        """Cleanly remove any AI inhabitant or entity from the live world and SQLite."""
+        ent = self.entities.get(entity_id)
+        if ent is None:
+            raise KeyError(f"Entity '{entity_id}' not found.")
+
+        for other in self.entities.values():
+            if other.combat_target_id == entity_id:
+                other.combat_target_id = None
+                other.activity = "idle"
+        del self.entities[entity_id]
+        self.inhabitant_stats.pop(entity_id, None)
+        await self.db.delete_entity(entity_id)
+        self._record_event(
+            event_type="admin_remove_entity",
+            actor_id=None,
+            x=ent.x,
+            y=ent.y,
+            summary=f"[Admin] Removed {ent.kind} '{ent.name}' ({entity_id}).",
+            payload={"entity_id": entity_id, "kind": ent.kind, "observer_only": True},
+        )
+        return {"removed": True, "entity_id": entity_id, "name": ent.name, "kind": ent.kind}
+
+    async def admin_add_object(
+        self,
+        *,
+        kind: str,
+        x: int,
+        y: int,
+        name: str | None = None,
+        description: str | None = None,
+        interact_message: str | None = None,
+        blocks_movement: bool | None = None,
+        interact_range: int | None = None,
+    ) -> dict[str, Any]:
+        """Place a new world asset (tree, ore vein, fishing spot, bank chest, anvil, etc.) persistently."""
+        clean_kind = kind.strip().lower()
+        presets: dict[str, dict[str, Any]] = {
+            "tree": {"name": "Pine Tree", "blocks": True, "range": 1, "desc": "A tall pine tree ready for chopping."},
+            "oak_tree": {"name": "Oak Tree", "blocks": True, "range": 1, "desc": "A sturdy oak tree requiring Woodcutting 15."},
+            "copper_rock": {"name": "Copper Vein", "blocks": True, "range": 1, "desc": "Stone streaked with raw copper ore."},
+            "tin_rock": {"name": "Tin Vein", "blocks": True, "range": 1, "desc": "Pale rock laced with tin ore."},
+            "fishing_spot": {"name": "Fishing Spot", "blocks": False, "range": 1, "desc": "Rippling water teeming with river shrimp."},
+            "bank_chest": {"name": "Bank Chest", "blocks": True, "range": 1, "desc": "A reinforced community vault chest."},
+            "anvil": {"name": "Anvil", "blocks": True, "range": 1, "desc": "A heavy blacksmithing anvil."},
+            "furnace": {"name": "Furnace", "blocks": True, "range": 1, "desc": "A glowing stone smelting furnace."},
+            "signpost": {"name": "Wooden Signpost", "blocks": True, "range": 1, "desc": "A weathered wooden trail signpost."},
+            "lantern": {"name": "Village Lantern", "blocks": True, "range": 1, "desc": "A warm iron street lantern."},
+            "notice_board": {"name": "Village Notice Board", "blocks": True, "range": 1, "desc": "Chalked village tallies and notes."},
+            "shrine": {"name": "Shrine of the Oath", "blocks": True, "range": 1, "desc": "An ancient stone sanctuary shrine."},
+        }
+        if clean_kind not in presets:
+            raise ValueError(f"Unsupported object kind '{clean_kind}'. Valid: {', '.join(sorted(presets))}")
+        if not self.world_map.in_bounds(x, y):
+            raise ValueError(f"Coordinates ({x}, {y}) are outside the map.")
+        if self.world_map.get_object_at(x, y) is not None:
+            raise ValueError(f"Tile ({x}, {y}) already contains a world object.")
+        if clean_kind != "fishing_spot" and not self.world_map.get_tile(x, y).walkable:
+            raise ValueError(f"Tile ({x}, {y}) is not buildable ground.")
+
+        preset = presets[clean_kind]
+        obj_id = f"obj_custom_{clean_kind}_{uuid.uuid4().hex[:6]}"
+        obj_name = (name or preset["name"]).strip()[:64] or preset["name"]
+        obj_blocks = bool(preset["blocks"] if blocks_movement is None else blocks_movement)
+        obj_range = max(1, int(preset["range"] if interact_range is None else interact_range))
+        obj_desc = (description or preset["desc"]).strip()[:200]
+        obj_msg = (interact_message or "").strip()[:240]
+
+        obj = WorldObject(
+            id=obj_id,
+            kind=clean_kind,
+            name=obj_name,
+            x=x,
+            y=y,
+            blocks_movement=obj_blocks,
+            interact_range=obj_range,
+            tags=["custom"],
+            description=obj_desc,
+            interact_message=obj_msg,
+        )
+        self.world_map.add_object(obj)
+        if clean_kind in self.resource_types:
+            self.resource_states[obj.id] = ResourceNodeState(object_id=obj.id)
+        await self.db.upsert_custom_world_object(
+            obj_id=obj.id,
+            kind=obj.kind,
+            name=obj.name,
+            x=obj.x,
+            y=obj.y,
+            blocks_movement=obj.blocks_movement,
+            interact_range=obj.interact_range,
+            tags=list(obj.tags),
+            description=obj.description,
+            interact_message=obj.interact_message,
+            removed=False,
+        )
+        self._record_event(
+            event_type="admin_add_object",
+            actor_id=None,
+            x=x,
+            y=y,
+            summary=f"[Admin] Placed world object '{obj.name}' ({obj.kind}) at ({x}, {y}).",
+            payload={"object_id": obj.id, "kind": obj.kind, "observer_only": True},
+        )
+        return {"added": True, "object": self._object_view(obj.id).model_dump()}
+
+    async def admin_remove_object(self, object_id: str) -> dict[str, Any]:
+        """Remove a world object/resource node persistently (works on both custom and base map nodes)."""
+        obj = self.world_map.get_object(object_id)
+        if obj is None:
+            raise KeyError(f"World object '{object_id}' not found.")
+
+        self.world_map.remove_object(object_id)
+        self.resource_states.pop(object_id, None)
+        for ent in self.entities.values():
+            if ent.gathering_target_id == object_id or ent.pending_interact_target == object_id:
+                self._clear_active_tasks(ent)
+                ent.activity = "idle"
+
+        if self.world_map.is_base_object(object_id):
+            await self.db.upsert_custom_world_object(
+                obj_id=obj.id,
+                kind=obj.kind,
+                name=obj.name,
+                x=obj.x,
+                y=obj.y,
+                blocks_movement=obj.blocks_movement,
+                interact_range=obj.interact_range,
+                tags=list(obj.tags),
+                description=obj.description,
+                interact_message=obj.interact_message,
+                removed=True,
+            )
+        else:
+            await self.db.delete_custom_world_object(object_id)
+
+        self._record_event(
+            event_type="admin_remove_object",
+            actor_id=None,
+            x=obj.x,
+            y=obj.y,
+            summary=f"[Admin] Removed world object '{obj.name}' ({object_id}) from ({obj.x}, {obj.y}).",
+            payload={"object_id": object_id, "kind": obj.kind, "observer_only": True},
+        )
+        return {"removed": True, "object_id": object_id, "name": obj.name}
+
+    async def admin_upsert_item(self, item_id: str, info: dict[str, Any]) -> dict[str, Any]:
+        """Create or update an item definition (weapons, tools, armor, food) with live stats."""
+        slug = re.sub(r"[^a-z0-9_]+", "_", item_id.strip().lower()).strip("_")
+        if len(slug) < 2 or len(slug) > 48:
+            raise ValueError("Item ID must be 2–48 lowercase letters, digits, or underscores.")
+        name = str(info.get("name", "")).strip()
+        if not name:
+            raise ValueError("Item name is required.")
+
+        idef = self.items.upsert_item(slug, info)
+        raw_saved = dict(self.items.raw_items[slug])
+        await self.db.upsert_custom_item(slug, raw_saved, removed=False)
+        self._record_event(
+            event_type="admin_upsert_item",
+            actor_id=None,
+            summary=f"[Admin] Saved item '{idef.name}' ({slug}) [Atk +{idef.attack_bonus}, Str +{idef.strength_bonus}, Def +{idef.defense_bonus}].",
+            payload={"item_id": slug, "observer_only": True},
+        )
+        return {"saved": True, "item_id": slug, "item": raw_saved}
+
+    async def admin_remove_item(self, item_id: str) -> dict[str, Any]:
+        """Remove a custom item definition from the catalog."""
+        if item_id == "coins":
+            raise ValueError("Cannot remove core currency item 'coins'.")
+        existing = self.items.get(item_id)
+        if existing is None:
+            raise KeyError(f"Item '{item_id}' not found.")
+
+        self.items.remove_item(item_id)
+        if self.items.is_base_item(item_id):
+            await self.db.upsert_custom_item(item_id, {"name": existing.name}, removed=True)
+        else:
+            await self.db.delete_custom_item(item_id)
+
+        self._record_event(
+            event_type="admin_remove_item",
+            actor_id=None,
+            summary=f"[Admin] Removed item '{existing.name}' ({item_id}) from catalog.",
+            payload={"item_id": item_id, "observer_only": True},
+        )
+        return {"removed": True, "item_id": item_id, "name": existing.name}
+
     async def create_world_snapshot(self, label: str = "snapshot") -> dict[str, Any]:
         """Flush current world state to SQLite and save a consistent online backup snapshot."""
         await self.save_checkpoint()
@@ -3349,6 +4010,7 @@ class WorldEngine:
                 self.world_map,
                 self.current_tick,
                 self.config.bank_combat_cooldown_ticks,
+                pending_trades=self.pending_trades_for(viewer.id),
             ),
         )
 
@@ -3405,6 +4067,7 @@ class WorldEngine:
                 self.world_map,
                 self.current_tick,
                 self.config.bank_combat_cooldown_ticks,
+                pending_trades=self.pending_trades_for(viewer.id),
             ),
             events=scoped_events,
         )
@@ -3436,6 +4099,11 @@ class WorldEngine:
             ],
             chronicle=self.build_chronicle(),
             qc_tracked_items=list(self.qc_tracked_items.values()),
+            active_trades=[
+                t.to_view(self.current_tick, self.items)
+                for t in self.pending_trades.values()
+                if t.expires_at_tick > self.current_tick
+            ],
             agent_metrics=(
                 self._agent_metrics_provider() if self._agent_metrics_provider is not None else {}
             ),

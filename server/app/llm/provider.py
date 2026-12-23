@@ -37,6 +37,9 @@ _VALID_ACTIONS: frozenset[str] = frozenset(
         "rest",
         "bank_deposit",
         "give_item",
+        "trade_offer",
+        "trade_accept",
+        "trade_decline",
         "say",
         "whisper",
         "stop",
@@ -70,6 +73,13 @@ _ACTION_ALIASES: dict[str, str] = {
     "chat": "say",
     "reply": "say",
     "give": "give_item",
+    "trade": "trade_offer",
+    "barter": "trade_offer",
+    "offer_trade": "trade_offer",
+    "accept_trade": "trade_accept",
+    "decline_trade": "trade_decline",
+    "reject_trade": "trade_decline",
+    "cancel_trade": "trade_decline",
     "deposit": "bank_deposit",
     "bank": "bank_deposit",
     "read": "interact",
@@ -919,11 +929,62 @@ class HeuristicMockLLMProvider(BaseLLMProvider):
                 action_params={},
             )
 
-        # 2. Respond ONLY to speech actually addressed to this inhabitant / expecting a reply
         current_tick = int(context.get("tick", 0))
         rel_by_id = {
             r["target_entity_id"]: r for r in context.get("relationships_nearby", [])
         }
+
+        # 1.5. Evaluate any incoming two-way trade offer based on value, needs, trust & generosity
+        pending_trades = context.get("pending_trades", [])
+        incoming_trades = [t for t in pending_trades if t.get("direction") == "incoming"]
+        if incoming_trades:
+            offer = incoming_trades[0]
+            tid = str(offer["trade_id"])
+            from_id = str(offer["from_entity_id"])
+            from_name = str(offer["from_name"])
+            can_afford = bool(offer.get("you_can_afford", False))
+
+            if not can_afford:
+                return AgentDecisionOutput(
+                    thought=f"{from_name} asked for {offer['request_summary']}, which I don't have on hand.",
+                    speech=f"Sorry {from_name}, I don't have {offer['request_summary']} in my pack right now.",
+                    speech_target_id=from_id,
+                    action="trade_decline",
+                    action_params={"trade_id": tid},
+                )
+
+            off_val = max(0, int(offer.get("offer_value_coins", 0)))
+            req_val = max(1, int(offer.get("request_value_coins", 1)))
+            ratio = off_val / float(req_val)
+
+            # Need bonuses: food when hurt or low on bread, or unowned gear upgrades
+            off_item = offer.get("offer_item_id")
+            if off_item == "bread" and (hp_ratio < 0.85 or "bread" not in inv_ids):
+                ratio += 0.45
+            elif off_item in ("wooden_shield", "leather_vest", "iron_axe", "steel_sword") and off_item not in inv_ids:
+                ratio += 0.50
+
+            rel = rel_by_id.get(from_id)
+            trust_bonus = float(rel.get("trust", 0.0)) * 0.2 if rel else 0.0
+            fair_threshold = max(0.70, min(1.25, 0.95 - thrift_gen * 0.25))
+
+            if (ratio + trust_bonus) >= fair_threshold:
+                return AgentDecisionOutput(
+                    thought=f"{from_name}'s offer ({offer['offer_summary']} for {offer['request_summary']}) looks fair to me.",
+                    speech=f"You've got a deal, {from_name}—pleasure trading with you.",
+                    speech_target_id=from_id,
+                    action="trade_accept",
+                    action_params={"trade_id": tid},
+                )
+            return AgentDecisionOutput(
+                thought=f"{from_name}'s offer ({offer['offer_summary']} for {offer['request_summary']}) feels too lopsided for me.",
+                speech=f"Too steep for me right now, {from_name}—maybe another time.",
+                speech_target_id=from_id,
+                action="trade_decline",
+                action_params={"trade_id": tid},
+            )
+
+        # 2. Respond ONLY to speech actually addressed to this inhabitant / expecting a reply
         pending_speech: str | None = None
         pending_speech_target_id: str | None = None
         pending_social: dict[str, Any] | None = None
@@ -1083,6 +1144,70 @@ class HeuristicMockLLMProvider(BaseLLMProvider):
                     "note": f"Struck up a conversation with {peer['name']}.",
                 }
                 pending_thought_prefix = f"Checking in with {peer['name']} in passing. "
+
+        # 6.5. Occasionally propose a fair barter/coin trade to a nearby inhabitant within 3 tiles
+        has_outgoing_trade = any(t.get("direction") == "outgoing" for t in pending_trades)
+        if not has_outgoing_trade and not in_combat:
+            trade_peers = [
+                e
+                for e in visible_entities
+                if e["visual_role"] == "inhabitant"
+                and e["distance"] <= 3
+                and not e.get("in_combat", False)
+                and (
+                    e["id"] not in rel_by_id
+                    or current_tick - int(rel_by_id[e["id"]].get("last_interaction_tick", -999)) >= 60
+                )
+            ]
+            if trade_peers:
+                surplus_res = [s for s in resource_stacks if int(s.get("quantity", 0)) >= 2]
+                coins_held = int(self_info.get("coins", 0))
+                if surplus_res and self._rng.random() < 0.22:
+                    peer = self._rng.choice(trade_peers)
+                    res_stack = surplus_res[0]
+                    offer_qty = min(3, int(res_stack["quantity"]))
+                    # Offer resources for bread if low on bread, else for fair copper coins
+                    if "bread" not in inv_ids or int(inv_ids["bread"]["quantity"]) < 2:
+                        return AgentDecisionOutput(
+                            thought=f"I have extra {res_stack['name']} and could use a loaf of bread—let's offer {peer['name']} a barter.",
+                            speech=f"Hey {peer['name']}, want to trade a loaf of bread for {offer_qty} {res_stack['name']}?",
+                            speech_target_id=peer["id"],
+                            action="trade_offer",
+                            action_params={
+                                "target_id": peer["id"],
+                                "offer_item_id": res_stack["item_id"],
+                                "offer_quantity": offer_qty,
+                                "request_item_id": "bread",
+                                "request_quantity": 1,
+                            },
+                        )
+                    ask_coins = max(4, offer_qty * 4)
+                    return AgentDecisionOutput(
+                        thought=f"I've got surplus {res_stack['name']}—maybe {peer['name']} wants to buy some.",
+                        speech=f"Care to buy {offer_qty} {res_stack['name']} for {ask_coins} coins, {peer['name']}?",
+                        speech_target_id=peer["id"],
+                        action="trade_offer",
+                        action_params={
+                            "target_id": peer["id"],
+                            "offer_item_id": res_stack["item_id"],
+                            "offer_quantity": offer_qty,
+                            "request_coins": ask_coins,
+                        },
+                    )
+                if "bread" not in inv_ids and coins_held >= 12 and self._rng.random() < 0.25:
+                    peer = self._rng.choice(trade_peers)
+                    return AgentDecisionOutput(
+                        thought=f"I'm out of bread—let's offer {peer['name']} 12 coins for a loaf.",
+                        speech=f"Running low on food, {peer['name']}—I'll give you 12 coins for a loaf of bread.",
+                        speech_target_id=peer["id"],
+                        action="trade_offer",
+                        action_params={
+                            "target_id": peer["id"],
+                            "offer_coins": 12,
+                            "request_item_id": "bread",
+                            "request_quantity": 1,
+                        },
+                    )
 
         # 7. Curious/sociable inhabitants occasionally glance at the Village Notice Board (never forced)
         notice_obj = next((o for o in visible_objects if o["kind"] == "notice_board"), None)

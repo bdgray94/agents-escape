@@ -80,6 +80,40 @@ class WakeAgentPayload(BaseModel):
     reason: str = Field(default="observer_manual_wake", max_length=64)
 
 
+class ResetAgentsPayload(BaseModel):
+    respawn_count: int = Field(default=0, ge=0, le=25)
+
+
+class AdminAddObjectPayload(BaseModel):
+    kind: str = Field(min_length=1, max_length=32)
+    x: int
+    y: int
+    name: str | None = Field(default=None, max_length=64)
+    description: str | None = Field(default=None, max_length=200)
+    interact_message: str | None = Field(default=None, max_length=240)
+    blocks_movement: bool | None = None
+    interact_range: int | None = Field(default=None, ge=1, le=5)
+
+
+class AdminUpsertItemPayload(BaseModel):
+    item_id: str = Field(min_length=2, max_length=48)
+    name: str = Field(min_length=1, max_length=64)
+    category: str = Field(default="weapon", max_length=24)
+    stackable: bool = False
+    equip_slot: str | None = Field(default=None, max_length=24)
+    tool_tags: list[str] = Field(default_factory=list)
+    tool_tier: int = Field(default=0, ge=0, le=10)
+    attack_bonus: int = Field(default=0, ge=-50, le=500)
+    strength_bonus: int = Field(default=0, ge=-50, le=500)
+    defense_bonus: int = Field(default=0, ge=-50, le=500)
+    speed_ticks: int = Field(default=4, ge=1, le=20)
+    heal_hp: int = Field(default=0, ge=0, le=500)
+    req_skill: str | None = Field(default=None, max_length=32)
+    req_level: int = Field(default=1, ge=1, le=99)
+    value: int = Field(default=10, ge=0, le=1_000_000)
+    description: str = Field(default="", max_length=240)
+
+
 class ObserverHub:
     """Broadcasts administrative snapshots to connected Observer dashboards (§11.2)."""
 
@@ -215,6 +249,25 @@ def create_observer_app(
         await hub.broadcast_now()
         return res
 
+    @app.delete("/observer/api/agents/{agent_id}")
+    async def remove_agent(agent_id: str) -> dict[str, Any]:
+        if agent_manager is None:
+            raise HTTPException(status_code=503, detail="AgentManager is not enabled.")
+        try:
+            res = await agent_manager.remove_agent(agent_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        await hub.broadcast_now()
+        return res
+
+    @app.post("/observer/api/agents/reset")
+    async def reset_agents(body: ResetAgentsPayload) -> dict[str, Any]:
+        if agent_manager is None:
+            raise HTTPException(status_code=503, detail="AgentManager is not enabled.")
+        res = await agent_manager.reset_all_agents(respawn_count=body.respawn_count)
+        await hub.broadcast_now()
+        return res
+
     # ------------------------------------------------------------------
     # Stage 2.5: Isolated Admin QC Tools & World Snapshots (§11.2–11.3)
     # ------------------------------------------------------------------
@@ -224,6 +277,62 @@ def create_observer_app(
             return engine.check_tile_sightline(x, y)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/observer/api/admin/objects")
+    async def admin_add_object(body: AdminAddObjectPayload) -> dict[str, Any]:
+        try:
+            res = await engine.admin_add_object(
+                kind=body.kind,
+                x=body.x,
+                y=body.y,
+                name=body.name,
+                description=body.description,
+                interact_message=body.interact_message,
+                blocks_movement=body.blocks_movement,
+                interact_range=body.interact_range,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await game_manager.resync_all_clients()
+        await hub.broadcast_now()
+        return res
+
+    @app.delete("/observer/api/admin/objects/{object_id}")
+    async def admin_remove_object(object_id: str) -> dict[str, Any]:
+        try:
+            res = await engine.admin_remove_object(object_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        await game_manager.resync_all_clients()
+        await hub.broadcast_now()
+        return res
+
+    @app.get("/observer/api/admin/items")
+    async def admin_list_items() -> dict[str, Any]:
+        return {"items": engine.items.raw_items}
+
+    @app.post("/observer/api/admin/items")
+    async def admin_upsert_item(body: AdminUpsertItemPayload) -> dict[str, Any]:
+        try:
+            info = body.model_dump(exclude={"item_id"})
+            res = await engine.admin_upsert_item(body.item_id, info)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await game_manager.resync_all_clients()
+        await hub.broadcast_now()
+        return res
+
+    @app.delete("/observer/api/admin/items/{item_id}")
+    async def admin_remove_item(item_id: str) -> dict[str, Any]:
+        try:
+            res = await engine.admin_remove_item(item_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await game_manager.resync_all_clients()
+        await hub.broadcast_now()
+        return res
 
     @app.post("/observer/api/admin/spawn_item")
     async def admin_spawn_item(body: AdminSpawnItemPayload) -> dict[str, Any]:

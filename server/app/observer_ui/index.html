@@ -306,26 +306,28 @@
         <div class="section">
           <h2>Arrival Batches <span id="llmProviderBadge" class="badge isolated">—</span></h2>
           <div class="form-row">
-            <button class="primary small" onclick="spawnArrivalBatch(1)">+1 Arrival</button>
-            <button class="primary small" onclick="spawnArrivalBatch(3)">+3 Group</button>
-            <button class="primary small" onclick="spawnArrivalBatch(5)">+5 Group</button>
+            <button class="primary small" onclick="spawnArrivalBatch(1)">+1</button>
+            <button class="primary small" onclick="spawnArrivalBatch(3)">+3</button>
+            <button class="primary small" onclick="spawnArrivalBatch(5)">+5</button>
+            <button class="danger small" onclick="resetAllAgents(3)" title="Remove all AI inhabitants and spawn 3 fresh newcomers">Reset (3)</button>
+            <button class="danger small" onclick="resetAllAgents(0)" title="Remove all AI inhabitants">Clear All</button>
             <button class="small" onclick="loadAgentsPanel()" style="margin-left:auto;">Refresh</button>
           </div>
           <div id="llmMetricsLine" class="card-sub">Queue: 0 • Decisions: 0 • Avg: 0ms</div>
         </div>
-        <div class="section" style="max-height: 30%;">
+        <div class="section" style="max-height: 26%;">
           <h2>Autonomous Residents <span id="agentSummaryCount">0</span></h2>
           <div id="agentSummaryList" class="list"></div>
         </div>
         <div class="section grow">
-          <h2>Inhabitant Mind Inspector <span id="inspectorNameBadge" class="badge">Select agent</span></h2>
+          <h2>Inhabitant Mind &amp; Sheet <span id="inspectorNameBadge" class="badge">Select agent</span></h2>
           <div id="agentInspectorBody" class="list">
-            <div class="card"><div class="card-sub">Click any autonomous inhabitant above to inspect live thought traces, 6 continuous traits, memories, 5-category knowledge, and relationships.</div></div>
+            <div class="card"><div class="card-sub">Click any autonomous inhabitant above to inspect live stats, skills, gear, bag, bank, thought traces, traits, memories, and relationships.</div></div>
           </div>
         </div>
       </div>
 
-      <!-- TAB 2: VILLAGE NOTICE BOARD CHRONICLE -->
+      <!-- TAB 3: VILLAGE NOTICE BOARD CHRONICLE -->
       <div id="tab-chronicle" class="tab-pane">
         <div class="section grow">
           <h2>Ashbrook Village Notice Board <span id="chronicleCount">0</span></h2>
@@ -336,8 +338,8 @@
         </div>
       </div>
 
-      <!-- TAB 3: INVISIBLE ADMIN QC & WORLD SNAPSHOTS -->
-      <div id="tab-admin" class="tab-pane">
+      <!-- TAB 4: INVISIBLE ADMIN QC, WORLD ASSETS, ITEM FORGE & SNAPSHOTS -->
+      <div id="tab-admin" class="tab-pane" style="overflow-y:auto;">
         <!-- Snapshots -->
         <div class="section">
           <h2>Pre-Experiment Snapshots <button id="refreshSnapBtn" class="small">Refresh</button></h2>
@@ -346,7 +348,7 @@
             <button id="createSnapBtn" class="primary">Take Snapshot</button>
           </div>
           <div id="snapStatus" class="status-msg">Take a SQLite backup snapshot before spawning test items or NPCs.</div>
-          <div id="snapshotList" class="list" style="max-height: 120px; margin-top: 8px;"></div>
+          <div id="snapshotList" class="list" style="max-height: 110px; margin-top: 8px;"></div>
         </div>
 
         <!-- Stealth Item Spawner -->
@@ -380,12 +382,131 @@
             <button id="spawnItemBtn" class="primary">Spawn Item</button>
           </div>
           <div id="itemSpawnStatus" class="status-msg">Spawned items appear 100% ordinary to inhabitants (§11.3).</div>
-          <div id="qcTrackList" class="list" style="max-height: 110px; margin-top: 8px;"></div>
+          <div id="qcTrackList" class="list" style="max-height: 100px; margin-top: 8px;"></div>
         </div>
 
-        <!-- On-Demand NPC Spawner -->
+        <!-- World Assets Placer (Trees, Ore Veins, Fishing Spots, Objects) -->
         <div class="section">
-          <h2>On-Demand NPC Spawner (QC)</h2>
+          <h2>World Assets (Nodes &amp; Objects) <span id="selectedObjBadge" class="badge">empty tile</span></h2>
+          <div class="form-grid">
+            <div class="form-field">
+              <label>Asset Kind</label>
+              <select id="addObjKind">
+                <option value="copper_rock">Copper Vein (Mining)</option>
+                <option value="tin_rock">Tin Vein (Mining)</option>
+                <option value="tree">Pine Tree (Woodcutting)</option>
+                <option value="oak_tree">Oak Tree (WC 15)</option>
+                <option value="fishing_spot">Fishing Spot (Fishing)</option>
+                <option value="bank_chest">Bank Chest</option>
+                <option value="anvil">Anvil</option>
+                <option value="furnace">Furnace</option>
+                <option value="signpost">Signpost</option>
+                <option value="lantern">Village Lantern</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label>Custom Name (optional)</label>
+              <input id="addObjName" type="text" placeholder="default preset name" />
+            </div>
+          </div>
+          <div class="form-row" style="justify-content: space-between;">
+            <button id="addObjBtn" class="primary">Place at (X, Y)</button>
+            <button id="removeObjAtTileBtn" class="danger" disabled>Remove Object at Tile</button>
+          </div>
+          <div id="objAdminStatus" class="status-msg">Click any map tile to place a new node or remove an existing object.</div>
+        </div>
+
+        <!-- Item Forge (Create / Edit Weapons, Tools, Armor, Food with Stats) -->
+        <div class="section">
+          <h2>Item Forge (Stats &amp; Custom Gear)</h2>
+          <div class="form-grid">
+            <div class="form-field">
+              <label>Item ID (slug)</label>
+              <input id="forgeItemId" type="text" placeholder="e.g. steel_sword" />
+            </div>
+            <div class="form-field">
+              <label>Display Name</label>
+              <input id="forgeItemName" type="text" placeholder="e.g. Steel Sword" />
+            </div>
+            <div class="form-field">
+              <label>Category</label>
+              <select id="forgeItemCategory">
+                <option value="weapon">weapon</option>
+                <option value="tool">tool</option>
+                <option value="armor">armor</option>
+                <option value="food">food</option>
+                <option value="resource">resource</option>
+                <option value="misc">misc</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label>Equip Slot</label>
+              <select id="forgeItemSlot">
+                <option value="weapon">weapon</option>
+                <option value="shield">shield</option>
+                <option value="armor">armor</option>
+                <option value="">none (not equippable)</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label>Attack Bonus</label>
+              <input id="forgeItemAtk" type="number" value="12" />
+            </div>
+            <div class="form-field">
+              <label>Strength Bonus</label>
+              <input id="forgeItemStr" type="number" value="11" />
+            </div>
+            <div class="form-field">
+              <label>Defense Bonus</label>
+              <input id="forgeItemDef" type="number" value="0" />
+            </div>
+            <div class="form-field">
+              <label>Speed (ticks)</label>
+              <input id="forgeItemSpd" type="number" min="1" max="20" value="4" />
+            </div>
+            <div class="form-field">
+              <label>Tool Tag</label>
+              <select id="forgeItemToolTag">
+                <option value="">none</option>
+                <option value="axe">axe</option>
+                <option value="pickaxe">pickaxe</option>
+                <option value="fishing_net">fishing_net</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label>Tool Tier / Heal HP</label>
+              <div style="display:flex;gap:4px;">
+                <input id="forgeItemTier" type="number" min="0" max="10" value="0" title="Tool Tier" style="width:50%;" />
+                <input id="forgeItemHeal" type="number" min="0" max="500" value="0" title="Heal HP" style="width:50%;" />
+              </div>
+            </div>
+            <div class="form-field">
+              <label>Req Skill</label>
+              <select id="forgeItemReqSkill">
+                <option value="">none</option>
+                <option value="attack">attack</option>
+                <option value="defense">defense</option>
+                <option value="woodcutting">woodcutting</option>
+                <option value="mining">mining</option>
+                <option value="fishing">fishing</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label>Req Level</label>
+              <input id="forgeItemReqLvl" type="number" min="1" max="99" value="1" />
+            </div>
+          </div>
+          <div class="form-row">
+            <input id="forgeItemDesc" type="text" placeholder="Item description shown on inspect/hover" style="flex:1;" />
+            <button id="forgeSaveBtn" class="primary">Save Item</button>
+          </div>
+          <div id="forgeStatus" class="status-msg">Created/edited items immediately sync to all clients &amp; spawners.</div>
+          <div id="forgeCatalogList" class="list" style="max-height: 140px; margin-top: 8px;"></div>
+        </div>
+
+        <!-- On-Demand NPC Spawner & Remover -->
+        <div class="section">
+          <h2>NPC Manager (Add &amp; Remove)</h2>
           <div class="form-grid">
             <div class="form-field">
               <label>Template</label>
@@ -426,7 +547,8 @@
             </label>
             <button id="spawnNpcBtn" class="primary">Spawn NPC</button>
           </div>
-          <div id="npcSpawnStatus" class="status-msg">Uses Tile (X, Y) above. Despawn any NPC from the Live World tab.</div>
+          <div id="npcSpawnStatus" class="status-msg">Uses Tile (X, Y) above. Remove any active NPC below:</div>
+          <div id="adminNpcList" class="list" style="max-height: 130px; margin-top: 8px;"></div>
         </div>
       </div>
     </aside>
@@ -724,18 +846,82 @@
       }
     }
 
-    function populateCatalogOnce() {
-      if (catalogPopulated || !state || !state.item_catalog) return;
-      catalogPopulated = true;
+    let lastCatalogHash = '';
+    const adminNpcListEl = document.getElementById('adminNpcList');
+    const selectedObjBadgeEl = document.getElementById('selectedObjBadge');
+    const removeObjAtTileBtn = document.getElementById('removeObjAtTileBtn');
+    const forgeCatalogListEl = document.getElementById('forgeCatalogList');
+
+    function formatItemStats(info) {
+      if (!info) return '';
+      const bits = [];
+      if (info.attack_bonus) bits.push(`Atk +${info.attack_bonus}`);
+      if (info.strength_bonus) bits.push(`Str +${info.strength_bonus}`);
+      if (info.defense_bonus) bits.push(`Def +${info.defense_bonus}`);
+      if (info.equip_slot === 'weapon' && info.speed_ticks) bits.push(`Spd ${info.speed_ticks}t`);
+      if (info.tool_tier && info.tool_tags && info.tool_tags.length) bits.push(`T${info.tool_tier} ${info.tool_tags.join('/')}`);
+      if (info.heal_hp) bits.push(`+${info.heal_hp} HP`);
+      if (info.req_skill && info.req_level > 1) bits.push(`Req ${info.req_skill} ${info.req_level}`);
+      return bits.join(' • ');
+    }
+
+    function updateSelectedTileObjectUI() {
+      if (!state) return;
+      const x = Number(qcTileX.value);
+      const y = Number(qcTileY.value);
+      const obj = (state.objects || []).find(o => o.x === x && o.y === y);
+      if (obj) {
+        selectedObjBadgeEl.textContent = `${obj.name} (${obj.kind})`;
+        selectedObjBadgeEl.className = 'badge qc';
+        removeObjAtTileBtn.disabled = false;
+        removeObjAtTileBtn.dataset.objId = obj.id;
+      } else {
+        selectedObjBadgeEl.textContent = `(${x}, ${y}) empty`;
+        selectedObjBadgeEl.className = 'badge';
+        removeObjAtTileBtn.disabled = true;
+        delete removeObjAtTileBtn.dataset.objId;
+      }
+    }
+
+    function syncCatalog() {
+      if (!state || !state.item_catalog) return;
+      const hash = JSON.stringify(state.item_catalog);
+      if (hash === lastCatalogHash) return;
+      lastCatalogHash = hash;
+      const prevSelected = spawnItemSelect.value;
       const entries = Object.entries(state.item_catalog).sort((a, b) => a[1].name.localeCompare(b[1].name));
       spawnItemSelect.innerHTML = entries
-        .map(([id, info]) => `<option value="${id}">${info.name} (${id})</option>`)
+        .map(([id, info]) => {
+          const st = formatItemStats(info);
+          return `<option value="${id}">${info.name} (${id})${st ? ' — ' + st : ''}</option>`;
+        })
         .join('');
+      if (prevSelected && state.item_catalog[prevSelected]) {
+        spawnItemSelect.value = prevSelected;
+      }
+      if (forgeCatalogListEl) {
+        forgeCatalogListEl.innerHTML = entries.map(([id, info]) => {
+          const st = formatItemStats(info) || info.category || 'misc';
+          return `
+            <div class="card">
+              <div class="card-top">
+                <span class="card-name">${info.name} <span class="badge">${id}</span></span>
+                <div style="display:flex;gap:4px;">
+                  <button class="small" onclick="editForgeItem('${id}')">Edit</button>
+                  ${id !== 'coins' ? `<button class="small danger" onclick="deleteForgeItem('${id}')">Del</button>` : ''}
+                </div>
+              </div>
+              <div class="card-sub">${st}${info.description ? ' — ' + info.description : ''}</div>
+            </div>
+          `;
+        }).join('');
+      }
     }
 
     function renderPanels() {
       if (!state) return;
-      populateCatalogOnce();
+      syncCatalog();
+      updateSelectedTileObjectUI();
 
       worldTimeEl.textContent = state.world_time.formatted;
       tickNumEl.textContent = state.tick.toLocaleString();
@@ -773,18 +959,19 @@
 
       inhabitantCountEl.textContent = String(inhabitants.length);
       if (inhabitants.length === 0) {
-        inhabitantListEl.innerHTML = '<div class="card"><div class="card-sub">No inhabitants active yet. Connect Godot 4 or wait for Stage 3 agents.</div></div>';
+        inhabitantListEl.innerHTML = '<div class="card"><div class="card-sub">No inhabitants active yet. Connect Godot 4 or spawn AI residents in AI Minds.</div></div>';
       } else {
         inhabitantListEl.innerHTML = inhabitants.map(ent => {
           const z = zoneAt(ent.x, ent.y);
           const flags = [];
           if (ent.is_outlaw) flags.push(`<span class="badge danger">OUTLAW ${ent.outlaw_ticks_remaining}t</span>`);
           if (ent.bank_cooldown_ticks_remaining > 0) flags.push(`<span class="badge paused">Bank CD ${ent.bank_cooldown_ticks_remaining}t</span>`);
+          const isAi = ent.kind === 'ai_inhabitant';
           return `
-            <div class="card">
+            <div class="card" ${isAi ? `style="cursor:pointer;" onclick="openAgentMind('${ent.id}')"` : ''}>
               <div class="card-top">
                 <span class="card-name">${ent.name}</span>
-                <div style="display:flex;gap:4px;">${flags.join('')}<span class="badge">${ent.processing_tier}</span></div>
+                <div style="display:flex;gap:4px;">${flags.join('')}${isAi ? '<span class="badge isolated">Inspect</span>' : ''}<span class="badge">${ent.processing_tier}</span></div>
               </div>
               <div class="card-sub">kind=${ent.kind} | (${ent.x}, ${ent.y}) [${z.level}]</div>
               <div class="card-sub">HP ${ent.hp}/${ent.max_hp} | Lvl ${ent.total_level} | Bag ${ent.inventory_count}/28 | Bank ${ent.bank_count}</div>
@@ -794,14 +981,24 @@
         }).join('');
       }
 
-      npcCountEl.textContent = `${npcs.length} NPCs • ${lootList.length} Loot`;
+      const activeTrades = state.active_trades || [];
+      npcCountEl.textContent = `${npcs.length} NPCs • ${lootList.length} Loot${activeTrades.length ? ` • ${activeTrades.length} Trades` : ''}`;
+      const tradeCards = activeTrades.map(t => `
+        <div class="card" style="border-color:#22d3ee;">
+          <div class="card-top">
+            <span class="card-name">Trade: ${t.from_name} → ${t.to_name}</span>
+            <span class="badge live">${t.expires_in_ticks}t left</span>
+          </div>
+          <div class="card-sub">${t.offer_summary} ⇄ ${t.request_summary}</div>
+        </div>
+      `);
       const npcCards = npcs.map(npc => `
         <div class="card">
           <div class="card-top">
             <span class="card-name">${npc.name} ${npc.is_admin_spawned ? '<span class="badge qc">QC</span>' : ''}</span>
             <div style="display:flex;gap:4px;align-items:center;">
               <span class="badge">${npc.visual_role}</span>
-              <button class="small danger" onclick="despawnNpc('${npc.id}')">Despawn</button>
+              <button class="small danger" onclick="despawnNpc('${npc.id}')">Remove</button>
             </div>
           </div>
           <div class="card-sub">(${npc.x}, ${npc.y}) | HP ${npc.hp}/${npc.max_hp} | ${npc.activity}</div>
@@ -819,7 +1016,10 @@
           <div class="card-sub">Ground loot at (${l.x}, ${l.y}) • ${l.source_kind}</div>
         </div>
       `);
-      npcListEl.innerHTML = [...lootCards, ...npcCards].join('');
+      npcListEl.innerHTML = [...tradeCards, ...lootCards, ...npcCards].join('');
+      if (adminNpcListEl) {
+        adminNpcListEl.innerHTML = npcCards.length ? npcCards.join('') : '<div class="card"><div class="card-sub">No active NPCs.</div></div>';
+      }
 
       const events = [...state.recent_events].reverse();
       eventCountEl.textContent = String(events.length);
@@ -828,7 +1028,7 @@
           ? 'admin'
           : (ev.event_type.includes('combat') || ev.event_type.includes('defeated') || ev.event_type === 'outlaw_flagged'
             ? 'combat'
-            : (ev.event_type === 'skill_level_up' ? 'level' : ''));
+            : (ev.event_type === 'skill_level_up' || ev.event_type === 'trade_completed' ? 'level' : ''));
         return `<div class="event-row ${cls}"><span class="tick">[T${ev.tick}]</span>${ev.summary}</div>`;
       }).join('');
 
@@ -1023,8 +1223,8 @@
       }
     });
 
-    qcTileX.addEventListener('change', refreshStealthCheck);
-    qcTileY.addEventListener('change', refreshStealthCheck);
+    qcTileX.addEventListener('change', () => { refreshStealthCheck(); updateSelectedTileObjectUI(); });
+    qcTileY.addEventListener('change', () => { refreshStealthCheck(); updateSelectedTileObjectUI(); });
     showZonesToggle.addEventListener('change', renderMap);
     showSightToggle.addEventListener('change', renderMap);
 
@@ -1053,6 +1253,7 @@
         selectedTileBadge.textContent = `Selected (${x}, ${y}) • ${z.level}`;
         selectedTileBadge.className = 'badge qc';
         refreshStealthCheck();
+        updateSelectedTileObjectUI();
         renderMap();
       }
     });
@@ -1118,6 +1319,8 @@
         const d = await res.json();
         const ent = d.entity;
         const prof = d.profile;
+        const ss = d.self_state || {};
+        const catalog = (state && state.item_catalog) || {};
         inspectorNameBadge.textContent = `${ent.name} (${ent.id})`;
 
         const traitLabels = [
@@ -1140,6 +1343,41 @@
           `;
         }).join('');
 
+        // Skills grid
+        const skillOrder = ['hitpoints', 'attack', 'defense', 'woodcutting', 'mining', 'fishing', 'smithing', 'cooking', 'crafting'];
+        const skillsMap = ss.skills || {};
+        const skillsHtml = `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-top:4px;">` +
+          skillOrder.filter(k => skillsMap[k]).map(k => {
+            const sk = skillsMap[k];
+            return `<div class="card-sub" style="background:#0f141c;padding:3px 5px;border-radius:4px;"><strong>${k.slice(0, 4).toUpperCase()}</strong> L${sk.level} <span style="opacity:0.7;">(${sk.xp})</span></div>`;
+          }).join('') + `</div>`;
+
+        // Equipped gear with item stats
+        const eq = ss.equipment || {};
+        const gearHtml = ['weapon', 'shield', 'armor'].map(slot => {
+          const iid = eq[slot];
+          if (!iid) return `<div class="card-sub">• ${slot}: <span style="opacity:0.6;">Empty</span></div>`;
+          const info = catalog[iid] || {};
+          const st = formatItemStats(info);
+          return `<div class="card-sub">• <strong>${slot}:</strong> ${info.name || iid}${st ? ` <span style="color:#93c5fd;">(${st})</span>` : ''}</div>`;
+        }).join('');
+
+        // Inventory bag
+        const invArr = ss.inventory || [];
+        const bagHtml = invArr.length
+          ? invArr.map(s => {
+              const info = catalog[s.item_id] || {};
+              const st = formatItemStats(info);
+              return `<div class="card-sub">• ${s.name}${s.quantity > 1 ? ` ×${s.quantity}` : ''}${st ? ` <span style="color:#93c5fd;">(${st})</span>` : ''}</div>`;
+            }).join('')
+          : '<div class="card-sub">Bag is empty.</div>';
+
+        // Personal Bank Vault
+        const bankArr = ss.bank || [];
+        const bankHtml = bankArr.length
+          ? bankArr.map(s => `<div class="card-sub">• ${s.name} ×${s.quantity}</div>`).join('')
+          : '<div class="card-sub">Bank vault is empty.</div>';
+
         const goalsHtml = (d.goals || []).filter(g => g.status === 'active').slice(0, 5)
           .map(g => `<div class="card-sub">• ${g.title}</div>`).join('') || '<div class="card-sub">No active goals yet.</div>';
 
@@ -1157,13 +1395,34 @@
 
         agentInspectorBody.innerHTML = `
           <div class="form-row">
-            <button class="primary small" onclick="wakeAgent('${agentId}', 'decide')">Decide Now</button>
-            <button class="small" onclick="wakeAgent('${agentId}', 'reflect')">Reflect Now (P3)</button>
+            <button class="primary small" onclick="wakeAgent('${agentId}', 'decide')">Decide</button>
+            <button class="small" onclick="wakeAgent('${agentId}', 'reflect')">Reflect</button>
+            <button class="danger small" onclick="removeAgent('${agentId}', '${ent.name.replace(/'/g, "\\'")}')">Remove</button>
             <span class="badge" style="margin-left:auto;">${prof.llm_provider_used || 'mock'}</span>
           </div>
           <div class="thought-box">
             <strong>Latest Thought:</strong> ${prof.last_thought || '(waiting for first deliberation)'}
             ${prof.last_dialogue ? `<div style="margin-top:4px;color:#fde68a;"><strong>Last Spoken:</strong> "${prof.last_dialogue}"</div>` : ''}
+          </div>
+          <div class="card">
+            <div class="card-top">
+              <span class="card-name">Stats &amp; Skills (Lvl ${ent.total_level})</span>
+              <span class="badge live">HP ${ss.hp ?? ent.hp}/${ss.max_hp ?? ent.max_hp} • ${ss.coins ?? 0}c</span>
+            </div>
+            <div class="card-sub">Bonuses: Atk +${ss.attack_bonus || 0} | Str +${ss.strength_bonus || 0} | Def +${ss.defense_bonus || 0} • Zone: ${ss.security_zone || 'guarded'}</div>
+            ${skillsHtml}
+          </div>
+          <div class="card">
+            <div class="card-top"><span class="card-name">Equipped Gear</span></div>
+            ${gearHtml}
+          </div>
+          <div class="card">
+            <div class="card-top"><span class="card-name">Inventory Bag (${invArr.length}/${ss.inventory_capacity || 28})</span></div>
+            ${bagHtml}
+          </div>
+          <div class="card">
+            <div class="card-top"><span class="card-name">Personal Bank Vault (${bankArr.length} stacks)</span></div>
+            ${bankHtml}
           </div>
           <div class="card">
             <div class="card-top"><span class="card-name">6 Emergent Traits</span><span class="badge">${(prof.arrival_history || {}).arrival_group_id || 'solo'}</span></div>
@@ -1189,6 +1448,13 @@
       } catch (_) {}
     };
 
+    window.openAgentMind = async (agentId) => {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === 'minds'));
+      document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'tab-minds'));
+      selectedAgentId = agentId;
+      await loadAgentsPanel();
+    };
+
     window.spawnArrivalBatch = async (count) => {
       await fetch('/observer/api/agents/arrive', {
         method: 'POST',
@@ -1196,6 +1462,37 @@
         body: JSON.stringify({ count }),
       });
       await loadAgentsPanel();
+    };
+
+    window.removeAgent = async (agentId, agentName) => {
+      if (!confirm(`Permanently remove "${agentName || agentId}" and their memories/inventory?`)) return;
+      const res = await fetch(`/observer/api/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' });
+      if (res.ok) {
+        if (selectedAgentId === agentId) {
+          selectedAgentId = null;
+          inspectorNameBadge.textContent = 'Select agent';
+          agentInspectorBody.innerHTML = '<div class="card"><div class="card-sub">Agent removed. Select another resident above.</div></div>';
+        }
+        await loadAgentsPanel();
+      }
+    };
+
+    window.resetAllAgents = async (respawnCount) => {
+      const msg = respawnCount > 0
+        ? `Remove ALL AI inhabitants and spawn ${respawnCount} brand-new newcomers?`
+        : 'Remove ALL AI inhabitants from Ashbrook Vale?';
+      if (!confirm(msg)) return;
+      const res = await fetch('/observer/api/agents/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ respawn_count: respawnCount }),
+      });
+      if (res.ok) {
+        selectedAgentId = null;
+        inspectorNameBadge.textContent = 'Select agent';
+        agentInspectorBody.innerHTML = '<div class="card"><div class="card-sub">Agents reset. Select a resident above.</div></div>';
+        await loadAgentsPanel();
+      }
     };
 
     window.wakeAgent = async (agentId, mode) => {
@@ -1206,6 +1503,113 @@
       });
       await loadAgentsPanel();
     };
+
+    // World Assets Placer handlers
+    document.getElementById('addObjBtn').addEventListener('click', async () => {
+      const objAdminStatus = document.getElementById('objAdminStatus');
+      const body = {
+        kind: document.getElementById('addObjKind').value,
+        x: Number(qcTileX.value),
+        y: Number(qcTileY.value),
+        name: document.getElementById('addObjName').value.trim() || null,
+      };
+      const res = await fetch('/observer/api/admin/objects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        objAdminStatus.textContent = `Placed "${data.object.name}" (${data.object.kind}) at (${body.x}, ${body.y}).`;
+        objAdminStatus.className = 'status-msg ok';
+      } else {
+        objAdminStatus.textContent = data.detail || 'Could not place object.';
+        objAdminStatus.className = 'status-msg err';
+      }
+    });
+
+    removeObjAtTileBtn.addEventListener('click', async () => {
+      const objId = removeObjAtTileBtn.dataset.objId;
+      if (!objId) return;
+      const objAdminStatus = document.getElementById('objAdminStatus');
+      const res = await fetch(`/observer/api/admin/objects/${encodeURIComponent(objId)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (res.ok) {
+        objAdminStatus.textContent = `Removed "${data.name}" (${data.object_id}).`;
+        objAdminStatus.className = 'status-msg ok';
+      } else {
+        objAdminStatus.textContent = data.detail || 'Could not remove object.';
+        objAdminStatus.className = 'status-msg err';
+      }
+    });
+
+    // Item Forge handlers
+    window.editForgeItem = (itemId) => {
+      const info = state && state.item_catalog && state.item_catalog[itemId];
+      if (!info) return;
+      document.getElementById('forgeItemId').value = itemId;
+      document.getElementById('forgeItemName').value = info.name || '';
+      document.getElementById('forgeItemCategory').value = info.category || 'misc';
+      document.getElementById('forgeItemSlot').value = info.equip_slot || '';
+      document.getElementById('forgeItemAtk').value = info.attack_bonus || 0;
+      document.getElementById('forgeItemStr').value = info.strength_bonus || 0;
+      document.getElementById('forgeItemDef').value = info.defense_bonus || 0;
+      document.getElementById('forgeItemSpd').value = info.speed_ticks || 4;
+      document.getElementById('forgeItemToolTag').value = (info.tool_tags && info.tool_tags[0]) || '';
+      document.getElementById('forgeItemTier').value = info.tool_tier || 0;
+      document.getElementById('forgeItemHeal').value = info.heal_hp || 0;
+      document.getElementById('forgeItemReqSkill').value = info.req_skill || '';
+      document.getElementById('forgeItemReqLvl').value = info.req_level || 1;
+      document.getElementById('forgeItemDesc').value = info.description || '';
+    };
+
+    window.deleteForgeItem = async (itemId) => {
+      if (!confirm(`Remove item "${itemId}" from the world catalog?`)) return;
+      const forgeStatus = document.getElementById('forgeStatus');
+      const res = await fetch(`/observer/api/admin/items/${encodeURIComponent(itemId)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (res.ok) {
+        forgeStatus.textContent = `Removed item "${data.name}" (${itemId}).`;
+        forgeStatus.className = 'status-msg ok';
+      } else {
+        forgeStatus.textContent = data.detail || 'Remove failed.';
+        forgeStatus.className = 'status-msg err';
+      }
+    };
+
+    document.getElementById('forgeSaveBtn').addEventListener('click', async () => {
+      const forgeStatus = document.getElementById('forgeStatus');
+      const toolTag = document.getElementById('forgeItemToolTag').value;
+      const body = {
+        item_id: document.getElementById('forgeItemId').value.trim(),
+        name: document.getElementById('forgeItemName').value.trim(),
+        category: document.getElementById('forgeItemCategory').value,
+        equip_slot: document.getElementById('forgeItemSlot').value || null,
+        attack_bonus: Number(document.getElementById('forgeItemAtk').value) || 0,
+        strength_bonus: Number(document.getElementById('forgeItemStr').value) || 0,
+        defense_bonus: Number(document.getElementById('forgeItemDef').value) || 0,
+        speed_ticks: Number(document.getElementById('forgeItemSpd').value) || 4,
+        tool_tags: toolTag ? [toolTag] : [],
+        tool_tier: Number(document.getElementById('forgeItemTier').value) || 0,
+        heal_hp: Number(document.getElementById('forgeItemHeal').value) || 0,
+        req_skill: document.getElementById('forgeItemReqSkill').value || null,
+        req_level: Number(document.getElementById('forgeItemReqLvl').value) || 1,
+        description: document.getElementById('forgeItemDesc').value.trim(),
+      };
+      const res = await fetch('/observer/api/admin/items', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        forgeStatus.textContent = `Saved "${data.item.name}" (${data.item_id}) — ready to spawn!`;
+        forgeStatus.className = 'status-msg ok';
+      } else {
+        forgeStatus.textContent = data.detail || 'Could not save item.';
+        forgeStatus.className = 'status-msg err';
+      }
+    });
 
     function connectWS() {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';

@@ -121,6 +121,7 @@ class EpistemicContextBuilder:
             "y": agent.y,
             "hp": agent.hp,
             "max_hp": agent.max_hp,
+            "coins": agent.coins,
             "in_combat": agent.combat_target_id is not None,
             "activity": agent.activity,
             "zone_name": zone.name,
@@ -131,6 +132,24 @@ class EpistemicContextBuilder:
             "bank_item_count": sum(agent.inv.bank.values()),
             "skills": skill_levels,
         }
+
+        # Pending local trades involving this inhabitant
+        pending_trades_ctx: list[dict[str, Any]] = []
+        for tv in self.engine.pending_trades_for(agent.id):
+            is_incoming = tv.to_entity_id == agent.id
+            can_afford = True
+            if is_incoming:
+                if tv.request_item_id and agent.inv.count_item(tv.request_item_id) < tv.request_quantity:
+                    can_afford = False
+                if tv.request_coins > 0 and agent.inv.count_item("coins") < tv.request_coins:
+                    can_afford = False
+            pending_trades_ctx.append(
+                {
+                    **tv.model_dump(),
+                    "direction": "incoming" if is_incoming else "outgoing",
+                    "you_can_afford": can_afford,
+                }
+            )
 
         # 5. Per-agent isolated goals, memories, knowledge, and relationships
         goals = await self.engine.db.load_agent_goals(agent.id, active_only=True)
@@ -177,6 +196,7 @@ class EpistemicContextBuilder:
             "visible_objects": visible_objects[:16],
             "visible_loot": visible_loot[:10],
             "recent_heard_speech": recent_heard_speech[-5:],
+            "pending_trades": pending_trades_ctx,
         }
 
         system_prompt = self._build_system_prompt(agent.name, traits, arrival_history)
@@ -248,9 +268,10 @@ class EpistemicContextBuilder:
             "When speaking aloud to someone specific, set speech_target_id to their id and use their name. "
             "Pay close attention to recent_heard: if addressed_to_you is false or overheard is true, they were talking to someone else—do not assume they meant you, and stay focused on your own tasks. "
             "When someone does speak to you, you may reply briefly while also choosing a real action (like gather or move_to), and let casual exchanges end naturally after one or two lines instead of endlessly replying back and forth. "
+            "You can also barter with nearby residents (within 3 tiles) using trade_offer (params: target_id, offer_item_id, offer_quantity, offer_coins, request_item_id, request_quantity, request_coins), and respond to incoming pending_trades with trade_accept or trade_decline (params: trade_id) based on fair value, your needs, and trust. "
             "Respond strictly as a JSON object with keys: thought, speech (or null), speech_target_id (or null), "
             "whisper_target_id (or null), whisper_message (or null), action, action_params, goal_update (or null), memory_note (or null), social_impression (or null). "
-            "Valid actions: move_to, gather, attack, flee, eat, equip, pickup, interact, rest, bank_deposit, give_item, say, whisper, stop, idle."
+            "Valid actions: move_to, gather, attack, flee, eat, equip, pickup, interact, rest, bank_deposit, give_item, trade_offer, trade_accept, trade_decline, say, whisper, stop, idle."
         )
 
     @staticmethod
@@ -287,6 +308,7 @@ class EpistemicContextBuilder:
             "nearby_objects": context["visible_objects"][:12],
             "nearby_items_on_ground": context["visible_loot"][:8],
             "recent_heard": formatted_heard,
+            "pending_trades": context.get("pending_trades", []),
             "relationships_nearby": context["relationships_nearby"],
         }
         return "Current local surroundings and memories:\n" + json.dumps(compact, separators=(",", ":"))

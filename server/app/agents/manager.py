@@ -91,8 +91,9 @@ class AgentManager:
         self._recent_speech_by_agent: dict[str, deque[dict[str, Any]]] = {}
         self._pair_conversations: dict[tuple[str, str], dict[str, Any]] = {}
 
-        # 4-tier priority queue with per-agent deduplication
+        # 4-tier priority queue with per-agent deduplication & delayed speech pacing
         self._heap: list[tuple[int, int, str, str]] = []
+        self._delayed_wakes: list[tuple[int, int, str, str]] = []
         self._pending_priority: dict[str, int] = {}
         self._in_flight: set[str] = set()
         self._seq: int = 0
@@ -133,6 +134,7 @@ class AgentManager:
         self._recent_speech_by_agent.clear()
         self._pair_conversations.clear()
         self._heap.clear()
+        self._delayed_wakes.clear()
         self._pending_priority.clear()
         for eid in list(self.profiles.keys()):
             if eid not in self.engine.entities:
@@ -323,9 +325,64 @@ class AgentManager:
             "agents": created_views,
         }
 
+    async def remove_agent(self, agent_id: str) -> dict[str, Any]:
+        """Permanently remove a single AI inhabitant and cascade-clean its mind & state."""
+        if agent_id not in self.profiles:
+            raise KeyError(f"AI inhabitant '{agent_id}' not found.")
+        self.profiles.pop(agent_id, None)
+        self._recent_speech_by_agent.pop(agent_id, None)
+        self._pending_priority.pop(agent_id, None)
+        self._in_flight.discard(agent_id)
+        self._delayed_wakes = [w for w in self._delayed_wakes if w[2] != agent_id]
+        for pair in list(self._pair_conversations.keys()):
+            if agent_id in pair:
+                self._pair_conversations.pop(pair, None)
+        return await self.engine.admin_remove_entity(agent_id)
+
+    async def reset_all_agents(self, respawn_count: int = 0) -> dict[str, Any]:
+        """Remove all AI inhabitants cleanly and optionally spawn a fresh arrival batch."""
+        removed_ids = list(self.profiles.keys())
+        for aid in removed_ids:
+            try:
+                await self.remove_agent(aid)
+            except KeyError:
+                pass
+        self._heap.clear()
+        self._delayed_wakes.clear()
+        self._pending_priority.clear()
+        self._pair_conversations.clear()
+        self._recent_speech_by_agent.clear()
+        respawned: dict[str, Any] | None = None
+        if respawn_count > 0:
+            respawned = await self.spawn_arrival_batch(count=respawn_count)
+        return {
+            "removed_count": len(removed_ids),
+            "removed_ids": removed_ids,
+            "respawned": respawned,
+        }
+
     # ------------------------------------------------------------------
     # 4-Tier Priority Scheduler (§7.3)
     # ------------------------------------------------------------------
+    def _compute_speech_delay_ticks(self, message: str) -> int:
+        lo = self.config.agent_speech_reply_delay_min_ticks
+        hi = max(lo, self.config.agent_speech_reply_delay_max_ticks)
+        if hi <= 0:
+            return 0
+        reading_extra = min(4, len(message) // 45)
+        return self.rng.randint(lo, hi) + reading_extra
+
+    def schedule_delayed_wake(
+        self, agent_id: str, priority: int, reason: str, delay_ticks: int
+    ) -> None:
+        if agent_id not in self.profiles:
+            return
+        if delay_ticks <= 0:
+            self.schedule_wake(agent_id, priority, reason)
+            return
+        ready_tick = self.engine.current_tick + delay_ticks
+        self._delayed_wakes.append((ready_tick, priority, agent_id, reason))
+
     def schedule_wake(self, agent_id: str, priority: int, reason: str) -> None:
         if agent_id not in self.profiles:
             return
@@ -470,6 +527,16 @@ class AgentManager:
         return False, turns
 
     async def _on_tick(self, current_tick: int, tick_events: list[WorldEventView]) -> None:
+        # 0. Promote any delayed speech wakes whose reading/response pause has elapsed
+        if self._delayed_wakes:
+            remaining: list[tuple[int, int, str, str]] = []
+            for ready_tick, prio, aid, reason in self._delayed_wakes:
+                if ready_tick <= current_tick:
+                    self.schedule_wake(aid, prio, reason)
+                else:
+                    remaining.append((ready_tick, prio, aid, reason))
+            self._delayed_wakes = remaining
+
         # 1. Route ONLY local sensory events into each AI inhabitant's perception
         for ev in tick_events:
             # Strictly never expose admin/observer events (§11.3)
@@ -572,7 +639,12 @@ class AgentManager:
                             note=f'Said to me: "{message[:80]}"',
                         )
                         if expects_reply:
-                            self.schedule_wake(aid, P0_INTERRUPT, f"heard_speech:{speaker_name}")
+                            self.schedule_delayed_wake(
+                                aid,
+                                P0_INTERRUPT,
+                                f"heard_speech:{speaker_name}",
+                                delay_ticks=self._compute_speech_delay_ticks(message),
+                            )
                     else:
                         await self.memory.add_memory(
                             agent_id=aid,
@@ -590,7 +662,12 @@ class AgentManager:
                                 familiarity_delta=0.03,
                                 note=f'Said nearby: "{message[:80]}"',
                             )
-                            self.schedule_wake(aid, P2_OPPORTUNISTIC, f"heard_general_speech:{speaker_name}")
+                            self.schedule_delayed_wake(
+                                aid,
+                                P2_OPPORTUNISTIC,
+                                f"heard_general_speech:{speaker_name}",
+                                delay_ticks=self._compute_speech_delay_ticks(message),
+                            )
 
             elif ev.event_type == "speech_whispered":
                 speaker_id = str(ev.payload.get("speaker_id", ""))
@@ -636,7 +713,12 @@ class AgentManager:
                         note=f'Whispered: "{message[:80]}"',
                     )
                     if expects_reply:
-                        self.schedule_wake(target_id, P0_INTERRUPT, f"heard_whisper:{speaker_name}")
+                        self.schedule_delayed_wake(
+                            target_id,
+                            P0_INTERRUPT,
+                            f"heard_whisper:{speaker_name}",
+                            delay_ticks=self._compute_speech_delay_ticks(message),
+                        )
 
             elif ev.event_type == "item_given":
                 giver_id = str(ev.payload.get("giver_id", ""))
@@ -663,6 +745,92 @@ class AgentManager:
                         note=f"Gave me {item_name} x{qty}.",
                     )
                     self.schedule_wake(receiver_id, P0_INTERRUPT, f"received_gift:{giver_name}")
+
+            elif ev.event_type == "trade_offered":
+                from_id = str(ev.payload.get("from_entity_id", ""))
+                from_name = str(ev.payload.get("from_name", "Someone"))
+                to_id = str(ev.payload.get("to_entity_id", ""))
+                off_sum = str(ev.payload.get("offer_summary", ""))
+                req_sum = str(ev.payload.get("request_summary", ""))
+                if to_id in self.profiles:
+                    await self.memory.add_memory(
+                        agent_id=to_id,
+                        sim_tick=current_tick,
+                        summary=f"{from_name} offered me a trade: {off_sum} for {req_sum}.",
+                        importance=0.68,
+                        valence=0.1,
+                    )
+                    await self.memory.update_relationship(
+                        agent_id=to_id,
+                        target_entity_id=from_id,
+                        target_name=from_name,
+                        current_tick=current_tick,
+                        familiarity_delta=0.04,
+                        note=f"Offered trade: {off_sum} for {req_sum}.",
+                    )
+                    self.schedule_delayed_wake(
+                        to_id,
+                        P0_INTERRUPT,
+                        f"trade_offer:{from_name}",
+                        delay_ticks=self._compute_speech_delay_ticks(f"{off_sum} for {req_sum}"),
+                    )
+
+            elif ev.event_type == "trade_completed":
+                from_id = str(ev.payload.get("from_entity_id", ""))
+                from_name = str(ev.payload.get("from_name", "Someone"))
+                to_id = str(ev.payload.get("to_entity_id", ""))
+                to_name = str(ev.payload.get("to_name", "Someone"))
+                off_sum = str(ev.payload.get("offer_summary", ""))
+                req_sum = str(ev.payload.get("request_summary", ""))
+                if from_id in self.profiles:
+                    await self.memory.add_memory(
+                        agent_id=from_id,
+                        sim_tick=current_tick,
+                        summary=f"Completed trade with {to_name}: gave {off_sum} and received {req_sum}.",
+                        importance=0.72,
+                        valence=0.45,
+                    )
+                    await self.memory.update_relationship(
+                        agent_id=from_id,
+                        target_entity_id=to_id,
+                        target_name=to_name,
+                        current_tick=current_tick,
+                        trust_delta=0.08,
+                        affinity_delta=0.10,
+                        familiarity_delta=0.08,
+                        note=f"Traded {off_sum} for {req_sum}.",
+                    )
+                if to_id in self.profiles:
+                    await self.memory.add_memory(
+                        agent_id=to_id,
+                        sim_tick=current_tick,
+                        summary=f"Completed trade with {from_name}: received {off_sum} for {req_sum}.",
+                        importance=0.72,
+                        valence=0.45,
+                    )
+                    await self.memory.update_relationship(
+                        agent_id=to_id,
+                        target_entity_id=from_id,
+                        target_name=from_name,
+                        current_tick=current_tick,
+                        trust_delta=0.08,
+                        affinity_delta=0.10,
+                        familiarity_delta=0.08,
+                        note=f"Traded {req_sum} for {off_sum}.",
+                    )
+
+            elif ev.event_type == "trade_declined":
+                from_id = str(ev.payload.get("from_entity_id", ""))
+                to_name = str(ev.payload.get("to_name", "Someone"))
+                cancelled = bool(ev.payload.get("cancelled_by_offerer", False))
+                if not cancelled and from_id in self.profiles:
+                    await self.memory.add_memory(
+                        agent_id=from_id,
+                        sim_tick=current_tick,
+                        summary=f"{to_name} declined my trade offer.",
+                        importance=0.40,
+                        valence=-0.05,
+                    )
 
             elif ev.event_type == "combat_hit":
                 target_id = str(ev.payload.get("target_id", ""))
@@ -760,7 +928,7 @@ class AgentManager:
         recent_speech = [
             s
             for s in self._recent_speech_by_agent.get(agent_id, ())
-            if self.engine.current_tick - int(s.get("tick", 0)) <= 20
+            if self.engine.current_tick - int(s.get("tick", 0)) <= 35
         ]
         self._recent_speech_by_agent.pop(agent_id, None)
 

@@ -139,6 +139,17 @@ class ServerConfig(BaseModel):
         default_factory=lambda: int(os.getenv("AE_AGENT_REFLECTION_TICKS", "150")),
         ge=5,
     )
+    # Natural reading/response delay before an AI inhabitant replies to heard speech (5-9 ticks ≈ 3.0-5.4s)
+    agent_speech_reply_delay_min_ticks: int = Field(
+        default_factory=lambda: int(os.getenv("AE_SPEECH_DELAY_MIN_TICKS", "5")),
+        ge=0,
+        le=60,
+    )
+    agent_speech_reply_delay_max_ticks: int = Field(
+        default_factory=lambda: int(os.getenv("AE_SPEECH_DELAY_MAX_TICKS", "9")),
+        ge=0,
+        le=60,
+    )
     enable_fastembed: bool = Field(
         default_factory=lambda: os.getenv("AE_ENABLE_FASTEMBED", "0") == "1"
     )

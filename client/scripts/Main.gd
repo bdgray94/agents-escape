@@ -53,6 +53,26 @@ func _ready() -> void:
 	hud.bank_withdraw_requested.connect(func(item_id: String, qty: int) -> void:
 		net.send_action("bank_withdraw", {"item_id": item_id, "quantity": qty})
 	)
+	hud.trade_offer_requested.connect(func(target_id: String, offer_item_id: String, offer_qty: int, offer_coins: int, req_item_id: String, req_qty: int, req_coins: int) -> void:
+		var params := {
+			"target_id": target_id,
+			"offer_coins": offer_coins,
+			"request_coins": req_coins,
+		}
+		if offer_item_id != "":
+			params["offer_item_id"] = offer_item_id
+			params["offer_quantity"] = offer_qty
+		if req_item_id != "":
+			params["request_item_id"] = req_item_id
+			params["request_quantity"] = req_qty
+		net.send_action("trade_offer", params)
+	)
+	hud.trade_accept_requested.connect(func(trade_id: String) -> void:
+		net.send_action("trade_accept", {"trade_id": trade_id})
+	)
+	hud.trade_decline_requested.connect(func(trade_id: String) -> void:
+		net.send_action("trade_decline", {"trade_id": trade_id})
+	)
 
 	hud.append_log("Welcome to Agent's Escape (Stage 3 — Ashbrook Vale).", "#f6d58e")
 
@@ -89,29 +109,52 @@ func _on_tick_delta(payload: Dictionary) -> void:
 		var summary := str(ev.get("summary", ""))
 		var epayload: Dictionary = ev.get("payload", {})
 		if etype == "speech_said":
-			hud.append_log(summary, "#fef08a")
+			hud.append_log(summary, "#fef08a", "chat")
 			var sid := str(epayload.get("speaker_id", ""))
 			if sid != "":
 				world_view.show_speech_bubble(sid, str(epayload.get("message", "")))
 		elif etype == "speech_whispered":
-			hud.append_log(summary, "#d8b4fe")
+			hud.append_log(summary, "#d8b4fe", "chat")
 		elif etype == "item_given":
-			hud.append_log(summary, "#6ee7b7")
+			hud.append_log(summary, "#6ee7b7", "chat")
+		elif etype == "trade_offered":
+			hud.append_log("[Trade] " + summary, "#67e8f9", "chat")
+		elif etype == "trade_completed":
+			hud.append_log("[Trade] " + summary, "#4ade80", "chat")
+		elif etype == "trade_declined":
+			hud.append_log("[Trade] " + summary, "#fda4af", "chat")
 		elif etype == "combat_hit":
-			hud.append_log(summary, "#fca5a5")
+			hud.append_log(summary, "#fca5a5", "events")
 		elif etype == "skill_level_up":
-			hud.append_log(summary, "#facc15")
+			hud.append_log(summary, "#facc15", "events")
 		elif etype == "npc_defeated" or etype == "inhabitant_defeated":
-			hud.append_log(summary, "#f87171")
+			hud.append_log(summary, "#f87171", "events")
 		elif etype == "outlaw_flagged":
-			hud.append_log(summary, "#fb923c")
+			hud.append_log(summary, "#fb923c", "events")
 
 
 func _refresh_self_coords(entities: Array) -> void:
+	var sx := -999
+	var sy := -999
 	for ent in entities:
 		if str(ent["id"]) == _self_id:
-			hud.set_coords(int(ent["x"]), int(ent["y"]), str(ent.get("activity", "idle")))
-			return
+			sx = int(ent["x"])
+			sy = int(ent["y"])
+			hud.set_coords(sx, sy, str(ent.get("activity", "idle")))
+			break
+	if sx == -999:
+		return
+	var nearby: Array = []
+	for ent in entities:
+		var eid := str(ent["id"])
+		if eid == _self_id:
+			continue
+		if str(ent.get("visual_role", "")) != "inhabitant":
+			continue
+		var dist := maxi(absi(int(ent["x"]) - sx), absi(int(ent["y"]) - sy))
+		if dist <= 3:
+			nearby.append({"id": eid, "name": str(ent.get("name", eid)), "distance": dist})
+	hud.update_nearby_traders(nearby)
 
 
 func _on_action_result(payload: Dictionary) -> void:

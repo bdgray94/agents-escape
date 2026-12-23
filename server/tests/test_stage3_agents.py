@@ -28,6 +28,8 @@ async def world_and_agents(tmp_path: Path) -> tuple[WorldEngine, AgentManager]:
         hp_regen_interval_ticks=2,
         agent_decision_cooldown_ticks=2,
         agent_reflection_interval_ticks=10,
+        agent_speech_reply_delay_min_ticks=0,
+        agent_speech_reply_delay_max_ticks=0,
     )
     world_map = WorldMap.from_json_file(cfg.map_path)
     db = WorldDatabase(cfg.db_path)
@@ -413,5 +415,279 @@ async def test_ollama_qwen35_discovery_think_disable_and_json_coercion() -> None
 
     # 2. Short prefix "qwen3.5" automatically resolves to "qwen3.5:9b"
     assert OpenAICompatibleLLMProvider._select_model("qwen3.5", ["llama3:8b", "qwen3.5:9b"]) == "qwen3.5:9b"
+
+
+async def test_speech_pacing_agent_remove_reset_world_assets_and_item_forge(tmp_path: Path) -> None:
+    cfg = ServerConfig(
+        map_path=DEFAULT_MAP_PATH,
+        db_path=tmp_path / "stage3_admin_tools.db",
+        snapshots_dir=tmp_path / "snapshots",
+        llm_provider="mock",
+        initial_agent_count=0,
+        agent_speech_reply_delay_min_ticks=4,
+        agent_speech_reply_delay_max_ticks=4,
+    )
+    world_map = WorldMap.from_json_file(cfg.map_path)
+    engine = WorldEngine(cfg, world_map, WorldDatabase(cfg.db_path), rng_seed=77)
+    await engine.initialize()
+    mgr = AgentManager(engine, llm_provider=HeuristicMockLLMProvider(rng_seed=77), rng_seed=77)
+    await mgr.initialize(spawn_initial_if_empty=False)
+
+    game_mgr = GameConnectionManager(engine)
+    obs_app = create_observer_app(engine, game_mgr, agent_manager=mgr)
+
+    try:
+        obs_client = TestClient(obs_app)
+
+        # 1. Natural speech reply delay: listener is NOT woken immediately on the very next tick!
+        batch = await mgr.spawn_arrival_batch(count=2, names=["Alden", "Maren"], spawn_xy=(15, 15))
+        alden_id = batch["agents"][0]["id"]
+        maren_id = batch["agents"][1]["id"]
+        mgr._heap.clear()
+        mgr._pending_priority.clear()
+
+        engine.submit_action(
+            alden_id,
+            ActionRequest(request_id="pace1", action="say", params={"message": "Hey Maren!"}),
+        )
+        await engine.step_tick()  # Tick 1: speech heard -> delayed by 4 ticks (ready at tick 5)
+        assert maren_id not in mgr._pending_priority
+        assert any(w[2] == maren_id for w in mgr._delayed_wakes)
+
+        for _ in range(4):
+            await engine.step_tick()  # Advance to tick 5 -> delayed wake promotes!
+        assert mgr._pending_priority.get(maren_id) == 0
+
+        # 2. Observer Inspector returns full self_state (skills, equipment, inventory, bank, bonuses)
+        insp = obs_client.get(f"/observer/api/agents/{alden_id}").json()
+        assert "skills" in insp["self_state"]
+        assert "inventory" in insp["self_state"]
+        assert "bank" in insp["self_state"]
+        assert insp["self_state"]["attack_bonus"] == 8  # Bronze Sword starter weapon
+
+        # 3. Item Forge: create a custom Steel Sword with Atk +16, Str +15 -> spawn -> equip -> stats update!
+        forge_res = obs_client.post(
+            "/observer/api/admin/items",
+            json={
+                "item_id": "steel_sword",
+                "name": "Steel Sword",
+                "category": "weapon",
+                "equip_slot": "weapon",
+                "attack_bonus": 16,
+                "strength_bonus": 15,
+                "speed_ticks": 4,
+                "description": "Tempered steel blade forged in Observer Mode.",
+            },
+        )
+        assert forge_res.status_code == 200
+        assert engine.items.get("steel_sword") is not None
+
+        alden = engine.entities[alden_id]
+        alden.inv.add_item(engine.items, "steel_sword", 1)
+        eq_res = engine.submit_action(
+            alden_id, ActionRequest(request_id="eq_steel", action="equip", params={"item_id": "steel_sword"})
+        )
+        assert eq_res.status == "completed"
+        insp_after = obs_client.get(f"/observer/api/agents/{alden_id}").json()
+        assert insp_after["self_state"]["attack_bonus"] == 16
+        assert insp_after["self_state"]["strength_bonus"] == 15
+
+        # 4. World Assets Placer: add a new Copper Vein on an empty tile and then remove it cleanly
+        add_obj = obs_client.post(
+            "/observer/api/admin/objects",
+            json={"kind": "copper_rock", "x": 17, "y": 15, "name": "Rich Copper Vein"},
+        )
+        assert add_obj.status_code == 200
+        new_obj_id = add_obj.json()["object"]["id"]
+        assert engine.world_map.get_object(new_obj_id) is not None
+        assert new_obj_id in engine.resource_states
+
+        del_obj = obs_client.delete(f"/observer/api/admin/objects/{new_obj_id}")
+        assert del_obj.status_code == 200
+        assert engine.world_map.get_object(new_obj_id) is None
+
+        # 5. Remove single agent & reset all agents with fresh respawn
+        rm_res = obs_client.delete(f"/observer/api/agents/{alden_id}")
+        assert rm_res.status_code == 200
+        assert alden_id not in mgr.profiles
+        assert alden_id not in engine.entities
+
+        rst_res = obs_client.post("/observer/api/agents/reset", json={"respawn_count": 2})
+        assert rst_res.status_code == 200
+        assert rst_res.json()["removed_count"] == 1
+        assert len(mgr.profiles) == 2
+
+        # 6. Delete custom item from catalog
+        del_item = obs_client.delete("/observer/api/admin/items/steel_sword")
+        assert del_item.status_code == 200
+        assert engine.items.get("steel_sword") is None
+    finally:
+        await mgr.stop()
+        await engine.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_two_way_trade_barter_coins_ai_evaluation_and_observer_visibility(
+    world_and_agents: tuple[WorldEngine, AgentManager],
+) -> None:
+    """Verify two-way Player <-> AI trading: starter coins, range check, Observer visibility,
+    fair AI acceptance + atomic swap + trust boost, unfair/unaffordable AI decline, and expiry.
+    """
+    from app.sim.engine import STARTER_COINS, TRADE_EXPIRY_TICKS
+
+    engine, mgr = world_and_agents
+    player = engine.ensure_entity(
+        entity_id="ent_player_trader",
+        name="Bryn",
+        kind="player",
+        spawn_xy=(15, 15),
+    )
+    batch = await mgr.spawn_arrival_batch(count=1, names=["Alden"], spawn_xy=(22, 15))
+    alden_id = batch["agents"][0]["id"]
+    alden = engine.entities[alden_id]
+
+    # 1. Both human players and AI inhabitants start with starter coins identically (§11.3)
+    assert player.coins == STARTER_COINS
+    assert player.inv.count_item("coins") == STARTER_COINS
+    assert alden.coins == STARTER_COINS
+    assert alden.inv.count_item("coins") == STARTER_COINS
+
+    # 2. Out-of-range trade (> 3 tiles) is rejected
+    far_res = engine.submit_action(
+        player.id,
+        ActionRequest(
+            request_id="trd_far",
+            action="trade_offer",
+            params={
+                "target_id": alden_id,
+                "offer_coins": 12,
+                "request_item_id": "bread",
+                "request_quantity": 1,
+            },
+        ),
+    )
+    assert far_res.status == "rejected"
+    assert far_res.reason_code == "OUT_OF_RANGE"
+
+    # 3. Move adjacent and propose a fair coin-for-bread trade (12 coins for 1 bread worth 8)
+    alden.x, alden.y = 16, 15
+    player_bread_before = player.inv.count_item("bread")
+    alden_bread_before = alden.inv.count_item("bread")
+    assert alden_bread_before >= 1
+
+    fair_res = engine.submit_action(
+        player.id,
+        ActionRequest(
+            request_id="trd_fair",
+            action="trade_offer",
+            params={
+                "target_id": alden_id,
+                "offer_coins": 12,
+                "request_item_id": "bread",
+                "request_quantity": 1,
+            },
+        ),
+    )
+    assert fair_res.status == "completed"
+    trade_id = fair_res.details["trade_id"]
+
+    # Visible in Observer snapshot and recipient's pending trades
+    snap = engine.build_observer_snapshot(connected_clients=0)
+    assert any(t.trade_id == trade_id for t in snap.active_trades)
+    assert len(engine.pending_trades_for(alden_id)) == 1
+
+    # Tick processes trade_offered event -> wakes Alden (immediate or delayed)
+    await engine.step_tick()
+    assert alden_id in mgr._pending_priority or any(w[2] == alden_id for w in mgr._delayed_wakes)
+
+    # AI evaluates fair incoming offer and accepts atomically
+    decision = await mgr.step_agent_decision(alden_id, reason="trade_offer:Bryn")
+    assert decision["decision"]["action"] == "trade_accept"
+    assert any(r["status"] == "completed" for r in decision["action_results"])
+
+    # Atomic inventory & coin verification
+    assert player.coins == STARTER_COINS - 12
+    assert alden.coins == STARTER_COINS + 12
+    assert player.inv.count_item("bread") == player_bread_before + 1
+    assert alden.inv.count_item("bread") == alden_bread_before - 1
+    assert trade_id not in engine.pending_trades
+    assert engine.inhabitant_stats.get(player.id, {}).get("trades_completed") == 1
+    assert engine.inhabitant_stats.get(alden_id, {}).get("trades_completed") == 1
+
+    # Tick delivers trade_completed event -> relationship trust & affinity improve
+    await engine.step_tick()
+    rels = await engine.db.load_agent_relationships(alden_id)
+    player_rel = next((r for r in rels if r["target_entity_id"] == player.id), None)
+    assert player_rel is not None
+    assert player_rel["trust"] > 0.0
+    assert player_rel["affinity"] > 0.0
+
+    # 4. Unfair/lopsided offer (1 coin for 1 bread) -> AI politely declines, no balances change
+    alden.inv.add_item(engine.items, "bread", 1)
+    coins_p_before, coins_a_before = player.coins, alden.coins
+    unfair_res = engine.submit_action(
+        player.id,
+        ActionRequest(
+            request_id="trd_unfair",
+            action="trade_offer",
+            params={
+                "target_id": alden_id,
+                "offer_coins": 1,
+                "request_item_id": "bread",
+                "request_quantity": 1,
+            },
+        ),
+    )
+    assert unfair_res.status == "completed"
+    unfair_tid = unfair_res.details["trade_id"]
+
+    unfair_decision = await mgr.step_agent_decision(alden_id, reason="trade_offer:Bryn")
+    assert unfair_decision["decision"]["action"] == "trade_decline"
+    assert unfair_tid not in engine.pending_trades
+    assert player.coins == coins_p_before
+    assert alden.coins == coins_a_before
+
+    # 5. Unaffordable request (asking AI for copper_ore they don't own) -> AI declines cleanly
+    missing_res = engine.submit_action(
+        player.id,
+        ActionRequest(
+            request_id="trd_missing",
+            action="trade_offer",
+            params={
+                "target_id": alden_id,
+                "offer_coins": 5,
+                "request_item_id": "copper_ore",
+                "request_quantity": 1,
+            },
+        ),
+    )
+    assert missing_res.status == "completed"
+    missing_tid = missing_res.details["trade_id"]
+    missing_decision = await mgr.step_agent_decision(alden_id, reason="trade_offer:Bryn")
+    assert missing_decision["decision"]["action"] == "trade_decline"
+    assert missing_tid not in engine.pending_trades
+
+    # 6. Unanswered trade offer automatically expires after TRADE_EXPIRY_TICKS ticks
+    exp_res = engine.submit_action(
+        player.id,
+        ActionRequest(
+            request_id="trd_expire",
+            action="trade_offer",
+            params={
+                "target_id": alden_id,
+                "offer_coins": 5,
+                "request_item_id": "bread",
+                "request_quantity": 1,
+            },
+        ),
+    )
+    assert exp_res.status == "completed"
+    exp_tid = exp_res.details["trade_id"]
+    assert exp_tid in engine.pending_trades
+    for _ in range(TRADE_EXPIRY_TICKS):
+        await engine.step_tick()
+    assert exp_tid not in engine.pending_trades
+
+
 
 

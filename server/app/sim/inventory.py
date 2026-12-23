@@ -45,33 +45,42 @@ class ItemRegistry:
     ) -> None:
         self.items = items
         self.raw_items = raw_items
+        self._base_items: dict[str, ItemDef] = dict(items)
+        self._base_raw_items: dict[str, dict[str, Any]] = {
+            k: dict(v) for k, v in raw_items.items()
+        }
         self.starter_inventory = starter_inventory
         self.starter_equipment = starter_equipment
+
+    @staticmethod
+    def _build_item_def(item_id: str, info: dict[str, Any]) -> ItemDef:
+        return ItemDef(
+            id=item_id,
+            name=str(info["name"]),
+            category=str(info.get("category", "misc")),
+            stackable=bool(info.get("stackable", False)),
+            equip_slot=info.get("equip_slot") or None,
+            tool_tags=tuple(info.get("tool_tags", [])),
+            tool_tier=int(info.get("tool_tier", 0)),
+            attack_bonus=int(info.get("attack_bonus", 0)),
+            strength_bonus=int(info.get("strength_bonus", 0)),
+            defense_bonus=int(info.get("defense_bonus", 0)),
+            speed_ticks=max(1, int(info.get("speed_ticks", 4))),
+            heal_hp=int(info.get("heal_hp", 0)),
+            req_skill=info.get("req_skill") or None,
+            req_level=max(1, int(info.get("req_level", 1))),
+            value=max(0, int(info.get("value", 1))),
+            description=str(info.get("description", "")),
+        )
 
     @classmethod
     def from_json_file(cls, path: Path) -> ItemRegistry:
         data = json.loads(path.read_text(encoding="utf-8"))
         raw_items: dict[str, dict[str, Any]] = data["items"]
-        items: dict[str, ItemDef] = {}
-        for item_id, info in raw_items.items():
-            items[item_id] = ItemDef(
-                id=item_id,
-                name=str(info["name"]),
-                category=str(info.get("category", "misc")),
-                stackable=bool(info.get("stackable", False)),
-                equip_slot=info.get("equip_slot"),
-                tool_tags=tuple(info.get("tool_tags", [])),
-                tool_tier=int(info.get("tool_tier", 0)),
-                attack_bonus=int(info.get("attack_bonus", 0)),
-                strength_bonus=int(info.get("strength_bonus", 0)),
-                defense_bonus=int(info.get("defense_bonus", 0)),
-                speed_ticks=int(info.get("speed_ticks", 4)),
-                heal_hp=int(info.get("heal_hp", 0)),
-                req_skill=info.get("req_skill"),
-                req_level=int(info.get("req_level", 1)),
-                value=int(info.get("value", 1)),
-                description=str(info.get("description", "")),
-            )
+        items: dict[str, ItemDef] = {
+            item_id: cls._build_item_def(item_id, info)
+            for item_id, info in raw_items.items()
+        }
 
         starter_inv = [
             (str(e["item_id"]), int(e.get("quantity", 1)))
@@ -85,6 +94,43 @@ class ItemRegistry:
 
     def get(self, item_id: str) -> ItemDef | None:
         return self.items.get(item_id)
+
+    def is_base_item(self, item_id: str) -> bool:
+        return item_id in self._base_items
+
+    def upsert_item(self, item_id: str, info: dict[str, Any]) -> ItemDef:
+        idef = self._build_item_def(item_id, info)
+        self.items[item_id] = idef
+        self.raw_items[item_id] = {
+            "name": idef.name,
+            "category": idef.category,
+            "stackable": idef.stackable,
+            "equip_slot": idef.equip_slot,
+            "tool_tags": list(idef.tool_tags),
+            "tool_tier": idef.tool_tier,
+            "attack_bonus": idef.attack_bonus,
+            "strength_bonus": idef.strength_bonus,
+            "defense_bonus": idef.defense_bonus,
+            "speed_ticks": idef.speed_ticks,
+            "heal_hp": idef.heal_hp,
+            "req_skill": idef.req_skill,
+            "req_level": idef.req_level,
+            "value": idef.value,
+            "description": idef.description,
+            "is_custom": not self.is_base_item(item_id),
+        }
+        return idef
+
+    def remove_item(self, item_id: str) -> bool:
+        if item_id not in self.items:
+            return False
+        self.items.pop(item_id, None)
+        self.raw_items.pop(item_id, None)
+        return True
+
+    def reset_to_base_items(self) -> None:
+        self.items = dict(self._base_items)
+        self.raw_items = {k: dict(v) for k, v in self._base_raw_items.items()}
 
 
 @dataclass

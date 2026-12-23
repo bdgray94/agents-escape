@@ -20,6 +20,9 @@
     "say",
     "whisper",
     "rest",
-    "give_item"
+    "give_item",
+    "trade_offer",
+    "trade_accept",
+    "trade_decline"
   ]
 }

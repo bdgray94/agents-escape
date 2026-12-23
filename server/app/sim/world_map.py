@@ -93,6 +93,21 @@ class WorldMap:
         self.raw_tile_legend = raw_tile_legend
         self.terrain_rows = terrain_rows
         self.objects = objects
+        self._base_objects: dict[str, WorldObject] = {
+            oid: WorldObject(
+                id=obj.id,
+                kind=obj.kind,
+                name=obj.name,
+                x=obj.x,
+                y=obj.y,
+                blocks_movement=obj.blocks_movement,
+                interact_range=obj.interact_range,
+                tags=list(obj.tags),
+                description=obj.description,
+                interact_message=obj.interact_message,
+            )
+            for oid, obj in objects.items()
+        }
         self.security_zones: list[SecurityZoneDef] = list(security_zones or [])
         self._default_wilds_zone = SecurityZoneDef(
             id=f"zone_{region_id}_wilds",
@@ -103,12 +118,50 @@ class WorldMap:
             x_max=max(0, width - 1),
             y_max=max(0, height - 1),
         )
-        self._blocking_coords: set[tuple[int, int]] = {
-            (obj.x, obj.y) for obj in objects.values() if obj.blocks_movement
+        self._blocking_coords: set[tuple[int, int]] = set()
+        self._objects_by_coord: dict[tuple[int, int], WorldObject] = {}
+        self._rebuild_object_indexes()
+
+    def _rebuild_object_indexes(self) -> None:
+        self._blocking_coords = {
+            (obj.x, obj.y) for obj in self.objects.values() if obj.blocks_movement
         }
-        self._objects_by_coord: dict[tuple[int, int], WorldObject] = {
-            (obj.x, obj.y): obj for obj in objects.values()
+        self._objects_by_coord = {
+            (obj.x, obj.y): obj for obj in self.objects.values()
         }
+
+    def add_object(self, obj: WorldObject) -> None:
+        if not self.in_bounds(obj.x, obj.y):
+            raise ValueError(f"Coordinates ({obj.x}, {obj.y}) are out of bounds.")
+        self.objects[obj.id] = obj
+        self._rebuild_object_indexes()
+
+    def remove_object(self, obj_id: str) -> WorldObject | None:
+        removed = self.objects.pop(obj_id, None)
+        if removed is not None:
+            self._rebuild_object_indexes()
+        return removed
+
+    def is_base_object(self, obj_id: str) -> bool:
+        return obj_id in self._base_objects
+
+    def reset_to_base_objects(self) -> None:
+        self.objects = {
+            oid: WorldObject(
+                id=obj.id,
+                kind=obj.kind,
+                name=obj.name,
+                x=obj.x,
+                y=obj.y,
+                blocks_movement=obj.blocks_movement,
+                interact_range=obj.interact_range,
+                tags=list(obj.tags),
+                description=obj.description,
+                interact_message=obj.interact_message,
+            )
+            for oid, obj in self._base_objects.items()
+        }
+        self._rebuild_object_indexes()
 
     @classmethod
     def from_json_file(cls, path: Path) -> WorldMap:

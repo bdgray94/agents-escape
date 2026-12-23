@@ -181,6 +181,26 @@ CREATE TABLE IF NOT EXISTS agent_relationships (
     PRIMARY KEY (agent_id, target_entity_id),
     FOREIGN KEY (agent_id) REFERENCES entities(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS custom_world_objects (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    tile_x INTEGER NOT NULL,
+    tile_y INTEGER NOT NULL,
+    blocks_movement INTEGER NOT NULL DEFAULT 1,
+    interact_range INTEGER NOT NULL DEFAULT 1,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    description TEXT NOT NULL DEFAULT '',
+    interact_message TEXT NOT NULL DEFAULT '',
+    removed INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS custom_items (
+    id TEXT PRIMARY KEY,
+    item_json TEXT NOT NULL,
+    removed INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -1057,3 +1077,112 @@ class WorldDatabase:
             }
             for r in rows
         ]
+
+    # ------------------------------------------------------------------
+    # Dynamic World Assets & Custom Item Forge Persistence
+    # ------------------------------------------------------------------
+    async def upsert_custom_world_object(
+        self,
+        *,
+        obj_id: str,
+        kind: str,
+        name: str,
+        x: int,
+        y: int,
+        blocks_movement: bool = True,
+        interact_range: int = 1,
+        tags: list[str] | None = None,
+        description: str = "",
+        interact_message: str = "",
+        removed: bool = False,
+    ) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO custom_world_objects (
+                id, kind, name, tile_x, tile_y, blocks_movement, interact_range,
+                tags_json, description, interact_message, removed
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                kind = excluded.kind,
+                name = excluded.name,
+                tile_x = excluded.tile_x,
+                tile_y = excluded.tile_y,
+                blocks_movement = excluded.blocks_movement,
+                interact_range = excluded.interact_range,
+                tags_json = excluded.tags_json,
+                description = excluded.description,
+                interact_message = excluded.interact_message,
+                removed = excluded.removed
+            """,
+            (
+                obj_id,
+                kind,
+                name,
+                x,
+                y,
+                1 if blocks_movement else 0,
+                interact_range,
+                json.dumps(tags or []),
+                description,
+                interact_message,
+                1 if removed else 0,
+            ),
+        )
+        await self.conn.commit()
+
+    async def delete_custom_world_object(self, obj_id: str) -> None:
+        await self.conn.execute("DELETE FROM custom_world_objects WHERE id = ?", (obj_id,))
+        await self.conn.commit()
+
+    async def load_custom_world_objects(self) -> list[dict[str, Any]]:
+        cursor = await self.conn.execute("SELECT * FROM custom_world_objects")
+        rows = await cursor.fetchall()
+        return [
+            {
+                "id": str(r["id"]),
+                "kind": str(r["kind"]),
+                "name": str(r["name"]),
+                "x": int(r["tile_x"]),
+                "y": int(r["tile_y"]),
+                "blocks_movement": bool(r["blocks_movement"]),
+                "interact_range": int(r["interact_range"]),
+                "tags": json.loads(r["tags_json"] or "[]"),
+                "description": str(r["description"]),
+                "interact_message": str(r["interact_message"]),
+                "removed": bool(r["removed"]),
+            }
+            for r in rows
+        ]
+
+    async def upsert_custom_item(
+        self, item_id: str, item_info: dict[str, Any], removed: bool = False
+    ) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO custom_items (id, item_json, removed)
+            VALUES (?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                item_json = excluded.item_json,
+                removed = excluded.removed
+            """,
+            (item_id, json.dumps(item_info), 1 if removed else 0),
+        )
+        await self.conn.commit()
+
+    async def delete_custom_item(self, item_id: str) -> None:
+        await self.conn.execute("DELETE FROM custom_items WHERE id = ?", (item_id,))
+        await self.conn.commit()
+
+    async def load_custom_items(self) -> list[dict[str, Any]]:
+        cursor = await self.conn.execute("SELECT * FROM custom_items")
+        rows = await cursor.fetchall()
+        return [
+            {
+                "id": str(r["id"]),
+                "item": json.loads(r["item_json"] or "{}"),
+                "removed": bool(r["removed"]),
+            }
+            for r in rows
+        ]
+

@@ -23,6 +23,9 @@ ActionName = Literal[
     "whisper",
     "rest",
     "give_item",
+    "trade_offer",
+    "trade_accept",
+    "trade_decline",
 ]
 EntityKind = Literal["player", "ai_inhabitant", "npc"]
 VisualRole = Literal["inhabitant", "cow", "goblin", "guard", "shopkeeper"]
@@ -128,6 +131,30 @@ class SnapshotMetaView(BaseModel):
     tick: int | None = None
 
 
+class TradeOfferView(BaseModel):
+    """Pending two-way inhabitant barter/coin trade offer."""
+
+    trade_id: str
+    from_entity_id: str
+    from_name: str
+    to_entity_id: str
+    to_name: str
+    offer_item_id: str | None = None
+    offer_item_name: str | None = None
+    offer_quantity: int = 0
+    offer_coins: int = 0
+    request_item_id: str | None = None
+    request_item_name: str | None = None
+    request_quantity: int = 0
+    request_coins: int = 0
+    offer_summary: str = ""
+    request_summary: str = ""
+    offer_value_coins: int = 0
+    request_value_coins: int = 0
+    created_tick: int = 0
+    expires_in_ticks: int = 0
+
+
 class SelfStateView(BaseModel):
     """Private character sheet sent ONLY to the owning entity/player."""
 
@@ -150,6 +177,7 @@ class SelfStateView(BaseModel):
     equipment: dict[str, str | None] = Field(default_factory=dict)
     bank: list[ItemStackView] = Field(default_factory=list)
     skills: dict[str, SkillView] = Field(default_factory=dict)
+    pending_trades: list[TradeOfferView] = Field(default_factory=list)
 
 
 class EntityPublicView(BaseModel):
@@ -279,6 +307,7 @@ class ObserverSnapshotPayload(BaseModel):
     ground_loot: list[GroundLootObserverView] = Field(default_factory=list)
     chronicle: list[ChronicleEntryView] = Field(default_factory=list)
     qc_tracked_items: list[dict[str, Any]] = Field(default_factory=list)
+    active_trades: list[TradeOfferView] = Field(default_factory=list)
     agent_metrics: dict[str, Any] = Field(default_factory=dict)
     recent_events: list[WorldEventView]
     connected_clients: int
