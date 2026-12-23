@@ -25,6 +25,7 @@ VisualRole = Literal["inhabitant", "cow", "goblin", "guard", "shopkeeper"]
 MortalityMode = Literal["normal", "hardcore_oath"]
 ProcessingTier = Literal["visible", "nearby", "distant"]
 DayPhase = Literal["night", "dawn", "day", "dusk"]
+SecurityLevel = Literal["bank_safe", "guarded", "borderlands", "lawless"]
 
 
 class WorldTimeView(BaseModel):
@@ -87,6 +88,42 @@ class GroundLootView(BaseModel):
     public_in_ticks: int
 
 
+class GroundLootObserverView(GroundLootView):
+    """Observer-only ground loot view including hidden QC tracking tags (§11.2–11.3)."""
+
+    source_kind: str = "drop"
+    qc_tag: str | None = None
+
+
+class SecurityZoneView(BaseModel):
+    id: str
+    name: str
+    level: SecurityLevel
+    x_min: int
+    y_min: int
+    x_max: int
+    y_max: int
+
+
+class ChronicleEntryView(BaseModel):
+    """One lighthearted entry chalked onto the Ashbrook Village Notice Board."""
+
+    category: str
+    title: str
+    holder_id: str | None = None
+    holder_name: str
+    value: int
+    blurb: str
+
+
+class SnapshotMetaView(BaseModel):
+    name: str
+    filename: str
+    created_at_utc: str
+    size_bytes: int
+    tick: int | None = None
+
+
 class SelfStateView(BaseModel):
     """Private character sheet sent ONLY to the owning entity/player."""
 
@@ -99,6 +136,11 @@ class SelfStateView(BaseModel):
     attack_bonus: int = 0
     strength_bonus: int = 0
     defense_bonus: int = 0
+    security_zone: SecurityLevel = "guarded"
+    security_zone_name: str = "Ashbrook Village"
+    is_outlaw: bool = False
+    outlaw_ticks_remaining: int = 0
+    bank_cooldown_ticks_remaining: int = 0
     inventory_capacity: int = 28
     inventory: list[ItemStackView] = Field(default_factory=list)
     equipment: dict[str, str | None] = Field(default_factory=dict)
@@ -124,6 +166,7 @@ class EntityPublicView(BaseModel):
     hp: int = 10
     max_hp: int = 10
     in_combat: bool = False
+    is_outlaw: bool = False
     activity: str = "idle"
     path_remaining: list[list[int]] = Field(default_factory=list)
 
@@ -139,6 +182,9 @@ class EntityObserverView(EntityPublicView):
     inventory_count: int = 0
     bank_count: int = 0
     total_level: int = 18
+    is_admin_spawned: bool = False
+    outlaw_ticks_remaining: int = 0
+    bank_cooldown_ticks_remaining: int = 0
 
 
 class WorldObjectView(BaseModel):
@@ -186,6 +232,7 @@ class WorldInitPayload(BaseModel):
     height: int
     tile_legend: dict[str, dict[str, Any]]
     terrain_rows: list[str]
+    security_zones: list[SecurityZoneView] = Field(default_factory=list)
     item_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
     objects: list[WorldObjectView]
     entities: list[EntityPublicView]
@@ -220,8 +267,13 @@ class ObserverSnapshotPayload(BaseModel):
     width: int
     height: int
     terrain_rows: list[str]
+    security_zones: list[SecurityZoneView] = Field(default_factory=list)
+    item_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    npc_templates: list[str] = Field(default_factory=list)
     objects: list[WorldObjectView]
     entities: list[EntityObserverView]
-    ground_loot: list[GroundLootView] = Field(default_factory=list)
+    ground_loot: list[GroundLootObserverView] = Field(default_factory=list)
+    chronicle: list[ChronicleEntryView] = Field(default_factory=list)
+    qc_tracked_items: list[dict[str, Any]] = Field(default_factory=list)
     recent_events: list[WorldEventView]
     connected_clients: int

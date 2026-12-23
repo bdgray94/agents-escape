@@ -1,17 +1,20 @@
-# Agent's Escape — Stages 1 & 2: World Foundation & Basic Game Mechanics
+# Agent's Escape — Stages 1, 2 & 2.5: World Foundation, Mechanics & Security/QC
 
 A persistent, independently operating 2D top-down fantasy world built around autonomous AI inhabitants. The world runs as a decoupled headless Python simulation with a Godot 4 desktop client (**Inhabitant Mode**) and a strictly isolated **Observer Mode** web dashboard.
 
-## Included Systems (Stages 1 & 2)
+## Included Systems (Stages 1, 2 & 2.5)
 
 - **Authoritative 0.6s Tick Engine & 24× World Clock** (`server/app/sim/engine.py`)
-- **Ashbrook Vale (`32×32` starter region)** with A* pathfinding, Shrine of the Oath, Ashbrook Bank Chest, Smithy, Whispering Woods, Coppervein Hills, and Millstream River
+- **Ashbrook Vale (`32×32` starter region)** with A* pathfinding, Shrine of the Oath, Ashbrook Bank Chest, Village Notice Board, Smithy, Whispering Woods, Coppervein Hills, and Millstream River
 - **Shared Action Interface** (`move_to`, `inspect`, `interact`, `stop`, `gather`, `attack`, `flee`, `eat`, `equip`, `unequip`, `drop`, `pickup`, `bank_deposit`, `bank_withdraw`)
 - **9 Interconnected Skills & OSRS Exponential XP Curve** (`Hitpoints`, `Attack`, `Defense`, `Woodcutting`, `Mining`, `Fishing`, `Smithing`, `Cooking`, `Crafting`)
 - **28-Slot Inventory, Equipment Slots, & Always-Safe Personal Bank**
 - **Resource Depletion & Respawning** (Pine/Oak Trees, Copper/Tin Veins, Fishing Spots)
 - **Traditional Scripted NPCs** (Pasture Cows, Goblin Scavengers/Raiders, patrolling Ashbrook Guard, Shopkeeper Barnaby)
 - **Deterministic Tick Combat + PvE/AvA Timed Loot Protection** (PvE drops inventory with owner timer; AvA drops inventory + worn gear with victor priority + bystander timer; personal bank always safe)
+- **Bank Sanctuary & Guard-Enforced Security Gradient (Stage 2.5)** (`bank_safe` with AvA combat-tag cooldown, `guarded` village with guard-enforced Outlaw flagging, `borderlands` outskirts with reduced guard witness range, and `lawless` DarkScape-style wilds)
+- **Ashbrook Village Notice Board (Stage 2.5)** — optional in-world goofy chronicle (*Shrine Regular*, *Heartiest Appetite*, *Scourge of the Pastures*, *Goblin Bane*, *Tireless Gatherer*, *Butterfingers*, *Ashbrook Polymath*)
+- **Isolated Observer Admin QC Tools & World Snapshots (Stage 2.5)** — stealth item drops with sightline checks & hidden QC tracking tags, on-demand template or custom-stat NPC spawning/despawning, and one-click SQLite online backup/restore snapshots with zero creator leakage (§11.3)
 - **Full SQLite WAL Persistence** across clean restarts
 
 ---

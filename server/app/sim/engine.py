@@ -16,21 +16,25 @@ from app.persistence.db import (
     PersistedItem,
     PersistedResourceState,
     PersistedSkill,
+    PersistedStat,
     PersistedWorldMeta,
     WorldDatabase,
 )
 from app.protocol import (
     ActionRequest,
     ActionResult,
+    ChronicleEntryView,
     DayPhase,
     EntityKind,
     EntityObserverView,
     EntityPublicView,
+    GroundLootObserverView,
     GroundLootView,
     MortalityMode,
     ObjectStateDelta,
     ObserverSnapshotPayload,
     ProcessingTier,
+    SecurityLevel,
     SelfStateView,
     TickDeltaPayload,
     VisualRole,
@@ -43,13 +47,83 @@ from app.sim.combat import calculate_max_hit, resolve_melee_swing
 from app.sim.inventory import EQUIP_SLOTS, INVENTORY_CAPACITY, InventoryState, ItemRegistry
 from app.sim.pathfinding import find_path, find_path_to_any
 from app.sim.skills import SkillBook
-from app.sim.world_data import NpcSpawnDef, ResourceTypeDef, load_npc_spawns, load_resource_types
+from app.sim.world_data import (
+    DropEntry,
+    NpcSpawnDef,
+    ResourceTypeDef,
+    load_npc_spawns,
+    load_resource_types,
+)
 from app.sim.world_map import WorldMap
 
 
 INSPECT_MAX_RANGE = 12
 SHRINE_RESPAWN_TILE = (15, 12)
 NPC_LEASH_RADIUS = 10
+
+
+def _npc_def_to_dict(ndef: NpcSpawnDef) -> dict[str, Any]:
+    return {
+        "id": ndef.id,
+        "template": ndef.template,
+        "name": ndef.name,
+        "x": ndef.x,
+        "y": ndef.y,
+        "behavior": ndef.behavior,
+        "wander_radius": ndef.wander_radius,
+        "patrol_points": [list(p) for p in ndef.patrol_points],
+        "aggressive": ndef.aggressive,
+        "aggro_radius": ndef.aggro_radius,
+        "combat_capable": ndef.combat_capable,
+        "max_hp": ndef.max_hp,
+        "attack_lvl": ndef.attack_lvl,
+        "defense_lvl": ndef.defense_lvl,
+        "max_hit": ndef.max_hit,
+        "attack_speed_ticks": ndef.attack_speed_ticks,
+        "respawn_ticks": ndef.respawn_ticks,
+        "description": ndef.description,
+        "drops": [
+            {
+                "item_id": d.item_id,
+                "min_qty": d.min_qty,
+                "max_qty": d.max_qty,
+                "chance": d.chance,
+            }
+            for d in ndef.drops
+        ],
+    }
+
+
+def _npc_def_from_dict(raw: dict[str, Any]) -> NpcSpawnDef:
+    return NpcSpawnDef(
+        id=str(raw["id"]),
+        template=str(raw.get("template", "goblin")),
+        name=str(raw.get("name", "Wanderer")),
+        x=int(raw["x"]),
+        y=int(raw["y"]),
+        behavior=str(raw.get("behavior", "wander")),
+        wander_radius=int(raw.get("wander_radius", 3)),
+        patrol_points=tuple((int(p[0]), int(p[1])) for p in raw.get("patrol_points", [])),
+        aggressive=bool(raw.get("aggressive", False)),
+        aggro_radius=int(raw.get("aggro_radius", 3)),
+        combat_capable=bool(raw.get("combat_capable", True)),
+        max_hp=int(raw.get("max_hp", 8)),
+        attack_lvl=int(raw.get("attack_lvl", 1)),
+        defense_lvl=int(raw.get("defense_lvl", 1)),
+        max_hit=int(raw.get("max_hit", 1)),
+        attack_speed_ticks=int(raw.get("attack_speed_ticks", 4)),
+        respawn_ticks=int(raw.get("respawn_ticks", 30)),
+        description=str(raw.get("description", "")),
+        drops=tuple(
+            DropEntry(
+                item_id=str(d["item_id"]),
+                min_qty=int(d.get("min_qty", 1)),
+                max_qty=int(d.get("max_qty", 1)),
+                chance=float(d.get("chance", 1.0)),
+            )
+            for d in raw.get("drops", [])
+        ),
+    )
 
 
 @dataclass
@@ -70,6 +144,7 @@ class GroundLootItem:
     public_at_tick: int
     despawn_at_tick: int
     source_kind: str = "drop"
+    qc_tag: str | None = None
 
     def can_be_picked_up_by(self, entity_id: str, current_tick: int) -> bool:
         if self.exclusive_entity_id is None:
@@ -79,6 +154,7 @@ class GroundLootItem:
         return current_tick >= self.public_at_tick
 
     def to_view(self, viewer_id: str | None, current_tick: int, items: ItemRegistry) -> GroundLootView:
+        """Gameplay view — never includes admin qc_tag or internal source_kind (§11.3)."""
         idef = items.get(self.item_id)
         is_pub = self.exclusive_entity_id is None or current_tick >= self.public_at_tick
         can_pick = True if viewer_id is None else self.can_be_picked_up_by(viewer_id, current_tick)
@@ -94,6 +170,23 @@ class GroundLootItem:
             public_in_ticks=max(0, self.public_at_tick - current_tick) if not is_pub else 0,
         )
 
+    def to_observer_view(self, current_tick: int, items: ItemRegistry) -> GroundLootObserverView:
+        idef = items.get(self.item_id)
+        is_pub = self.exclusive_entity_id is None or current_tick >= self.public_at_tick
+        return GroundLootObserverView(
+            id=self.id,
+            x=self.x,
+            y=self.y,
+            item_id=self.item_id,
+            name=idef.name if idef else self.item_id,
+            quantity=self.quantity,
+            is_public=is_pub,
+            can_pickup=True,
+            public_in_ticks=max(0, self.public_at_tick - current_tick) if not is_pub else 0,
+            source_kind=self.source_kind,
+            qc_tag=self.qc_tag,
+        )
+
     def to_persisted(self) -> PersistedGroundLoot:
         return PersistedGroundLoot(
             id=self.id,
@@ -105,6 +198,7 @@ class GroundLootItem:
             public_at_tick=self.public_at_tick,
             despawn_at_tick=self.despawn_at_tick,
             source_kind=self.source_kind,
+            qc_tag=self.qc_tag,
         )
 
 
@@ -148,6 +242,11 @@ class SimEntity:
     skills: SkillBook = field(default_factory=SkillBook.default_new)
     inv: InventoryState = field(default_factory=InventoryState)
 
+    # Stage 2.5 security & admin tracking
+    outlaw_until_tick: int = 0
+    last_ava_combat_tick: int = -10_000
+    is_admin_spawned: bool = False
+
     # Traditional NPC fields (None for human players & autonomous AI inhabitants)
     npc_def: NpcSpawnDef | None = None
     patrol_index: int = 0
@@ -165,7 +264,20 @@ class SimEntity:
         if self.is_inhabitant:
             self.coins = self.inv.count_item("coins")
 
-    def to_public_view(self) -> EntityPublicView:
+    def is_outlaw_at(self, current_tick: int) -> bool:
+        return self.is_inhabitant and current_tick < self.outlaw_until_tick
+
+    def outlaw_remaining_at(self, current_tick: int) -> int:
+        if not self.is_inhabitant:
+            return 0
+        return max(0, self.outlaw_until_tick - current_tick)
+
+    def bank_cooldown_remaining_at(self, current_tick: int, cooldown_ticks: int) -> int:
+        if not self.is_inhabitant or cooldown_ticks <= 0:
+            return 0
+        return max(0, (self.last_ava_combat_tick + cooldown_ticks) - current_tick)
+
+    def to_public_view(self, current_tick: int = 0) -> EntityPublicView:
         return EntityPublicView(
             id=self.id,
             name=self.name,
@@ -179,11 +291,14 @@ class SimEntity:
             hp=self.hp,
             max_hp=self.max_hp,
             in_combat=self.combat_target_id is not None,
+            is_outlaw=self.is_outlaw_at(current_tick),
             activity=self.activity,
             path_remaining=[[px, py] for px, py in self.path],
         )
 
-    def to_observer_view(self) -> EntityObserverView:
+    def to_observer_view(
+        self, current_tick: int = 0, bank_cooldown_ticks: int = 0
+    ) -> EntityObserverView:
         return EntityObserverView(
             id=self.id,
             name=self.name,
@@ -197,6 +312,7 @@ class SimEntity:
             hp=self.hp,
             max_hp=self.max_hp,
             in_combat=self.combat_target_id is not None,
+            is_outlaw=self.is_outlaw_at(current_tick),
             activity=self.activity,
             path_remaining=[[px, py] for px, py in self.path],
             kind=self.kind,
@@ -207,10 +323,22 @@ class SimEntity:
             inventory_count=len(self.inv.inventory),
             bank_count=sum(self.inv.bank.values()),
             total_level=self.skills.total_level(),
+            is_admin_spawned=self.is_admin_spawned,
+            outlaw_ticks_remaining=self.outlaw_remaining_at(current_tick),
+            bank_cooldown_ticks_remaining=self.bank_cooldown_remaining_at(
+                current_tick, bank_cooldown_ticks
+            ),
         )
 
-    def to_self_state(self, items: ItemRegistry) -> SelfStateView:
+    def to_self_state(
+        self,
+        items: ItemRegistry,
+        world_map: WorldMap,
+        current_tick: int,
+        bank_cooldown_ticks: int,
+    ) -> SelfStateView:
         atk_b, str_b, def_b, _ = self.inv.combat_bonuses(items)
+        zone = world_map.get_security_zone(self.x, self.y)
         return SelfStateView(
             entity_id=self.id,
             hp=self.hp,
@@ -221,6 +349,13 @@ class SimEntity:
             attack_bonus=atk_b,
             strength_bonus=str_b,
             defense_bonus=def_b,
+            security_zone=zone.level,
+            security_zone_name=zone.name,
+            is_outlaw=self.is_outlaw_at(current_tick),
+            outlaw_ticks_remaining=self.outlaw_remaining_at(current_tick),
+            bank_cooldown_ticks_remaining=self.bank_cooldown_remaining_at(
+                current_tick, bank_cooldown_ticks
+            ),
             inventory_capacity=INVENTORY_CAPACITY,
             inventory=self.inv.to_inventory_views(items),
             equipment=dict(self.inv.equipment),
@@ -241,6 +376,14 @@ class SimEntity:
             active_task["gathering_next_tick"] = self.gathering_next_tick
         if self.dead_respawn_at_tick > 0:
             active_task["dead_respawn_at_tick"] = self.dead_respawn_at_tick
+        if self.outlaw_until_tick > 0:
+            active_task["outlaw_until_tick"] = self.outlaw_until_tick
+        if self.last_ava_combat_tick > -10_000:
+            active_task["last_ava_combat_tick"] = self.last_ava_combat_tick
+        if self.is_admin_spawned:
+            active_task["is_admin_spawned"] = True
+            if self.npc_def is not None:
+                active_task["admin_npc_def"] = _npc_def_to_dict(self.npc_def)
         return PersistedEntity(
             id=self.id,
             kind=self.kind,
@@ -268,6 +411,9 @@ class SimEntity:
     ) -> SimEntity:
         raw_path = row.active_task.get("path", [])
         path = [(int(p[0]), int(p[1])) for p in raw_path]
+        is_admin = bool(row.active_task.get("is_admin_spawned", False))
+        raw_admin_npc = row.active_task.get("admin_npc_def")
+        admin_npc_def = _npc_def_from_dict(raw_admin_npc) if isinstance(raw_admin_npc, dict) else None
         ent = cls(
             id=row.id,
             kind=row.kind,  # type: ignore[arg-type]
@@ -291,11 +437,21 @@ class SimEntity:
             gathering_target_id=row.active_task.get("gathering_target_id"),
             gathering_next_tick=int(row.active_task.get("gathering_next_tick", 0)),
             dead_respawn_at_tick=int(row.active_task.get("dead_respawn_at_tick", 0)),
+            outlaw_until_tick=int(row.active_task.get("outlaw_until_tick", 0)),
+            last_ava_combat_tick=int(row.active_task.get("last_ava_combat_tick", -10_000)),
+            is_admin_spawned=is_admin,
+            npc_def=admin_npc_def,
             travel_state=dict(row.travel_state),
             connected=False,
             skills=skills,
             inv=inv,
         )
+        if admin_npc_def is not None:
+            valid_roles = {"inhabitant", "cow", "goblin", "guard", "shopkeeper"}
+            ent.visual_role = (
+                admin_npc_def.template if admin_npc_def.template in valid_roles else "goblin"
+            )  # type: ignore[assignment]
+            ent.combat_capable = admin_npc_def.combat_capable
         ent.sync_coins()
         return ent
 
@@ -357,15 +513,16 @@ class WorldEngine:
         self.items = ItemRegistry.from_json_file(config.items_path)
         self.resource_types: dict[str, ResourceTypeDef] = load_resource_types(config.resources_path)
         self.npc_spawns: list[NpcSpawnDef] = load_npc_spawns(config.npcs_path)
+        self.npc_templates: dict[str, NpcSpawnDef] = {}
+        for ndef in self.npc_spawns:
+            self.npc_templates.setdefault(ndef.template, ndef)
 
         self.meta = PersistedWorldMeta(time_scale=config.time_scale)
         self.entities: dict[str, SimEntity] = {}
-        self.resource_states: dict[str, ResourceNodeState] = {
-            obj.id: ResourceNodeState(object_id=obj.id)
-            for obj in self.world_map.objects.values()
-            if obj.kind in self.resource_types
-        }
+        self.resource_states: dict[str, ResourceNodeState] = {}
         self.ground_loot: dict[str, GroundLootItem] = {}
+        self.inhabitant_stats: dict[str, dict[str, int]] = {}
+        self.qc_tracked_items: dict[str, dict[str, Any]] = {}
 
         self.recent_events: deque[WorldEventView] = deque(maxlen=100)
         self._pending_db_events: list[PersistedEvent] = []
@@ -388,12 +545,50 @@ class WorldEngine:
     async def initialize(self) -> None:
         """Connect SQLite, load persisted state (or initialize a fresh world), and spawn NPCs."""
         await self.db.connect()
+        existed = await self._load_world_state_from_db()
+
+        if existed:
+            self._record_event(
+                event_type="world_resumed",
+                summary=f"World resumed cleanly at tick {self.meta.current_tick} ({self.world_time.formatted}).",
+                payload={"previous_wall_clock_utc": self.meta.last_wall_clock_utc},
+            )
+        else:
+            self._record_event(
+                event_type="world_initialized",
+                summary=f"{self.world_map.region_name} awakened at {self.world_time.formatted}.",
+            )
+        await self.save_checkpoint()
+
+    async def _load_world_state_from_db(
+        self, connected_entity_ids: set[str] | None = None
+    ) -> bool:
+        """Load full world state from the currently open SQLite database into memory."""
+        self.entities.clear()
+        self.ground_loot.clear()
+        self.inhabitant_stats.clear()
+        self.qc_tracked_items.clear()
+        self.recent_events.clear()
+        self._pending_db_events.clear()
+        self._tick_events.clear()
+        self._pending_action_results.clear()
+        self._dirty_object_ids.clear()
+        self.resource_states = {
+            obj.id: ResourceNodeState(object_id=obj.id)
+            for obj in self.world_map.objects.values()
+            if obj.kind in self.resource_types
+        }
+
         self.meta, existed = await self.db.load_or_init_meta(self.config.time_scale)
 
         persisted_skills = await self.db.load_skills()
+        persisted_stats = await self.db.load_inhabitant_stats()
         persisted_items = await self.db.load_items()
         persisted_resources = await self.db.load_resources()
         persisted_loot = await self.db.load_ground_loot()
+
+        for eid, stat_map in persisted_stats.items():
+            self.inhabitant_stats[eid] = dict(stat_map)
 
         for obj_id, res_row in persisted_resources.items():
             if obj_id in self.resource_states:
@@ -405,7 +600,7 @@ class WorldEngine:
 
         for loot_row in persisted_loot:
             if loot_row.despawn_at_tick > self.meta.current_tick:
-                self.ground_loot[loot_row.id] = GroundLootItem(
+                item_obj = GroundLootItem(
                     id=loot_row.id,
                     x=loot_row.tile_x,
                     y=loot_row.tile_y,
@@ -415,9 +610,28 @@ class WorldEngine:
                     public_at_tick=loot_row.public_at_tick,
                     despawn_at_tick=loot_row.despawn_at_tick,
                     source_kind=loot_row.source_kind,
+                    qc_tag=loot_row.qc_tag,
                 )
+                self.ground_loot[loot_row.id] = item_obj
+                if loot_row.qc_tag:
+                    idef = self.items.get(loot_row.item_id)
+                    self.qc_tracked_items[loot_row.qc_tag] = {
+                        "qc_tag": loot_row.qc_tag,
+                        "loot_id": loot_row.id,
+                        "item_id": loot_row.item_id,
+                        "item_name": idef.name if idef else loot_row.item_id,
+                        "quantity": loot_row.quantity,
+                        "spawn_x": loot_row.tile_x,
+                        "spawn_y": loot_row.tile_y,
+                        "spawned_tick": loot_row.public_at_tick,
+                        "status": "on_ground",
+                        "holder_id": None,
+                        "holder_name": None,
+                        "picked_up_tick": None,
+                    }
 
         npc_defs_by_id = {d.id: d for d in self.npc_spawns}
+        connected_ids = connected_entity_ids or set()
         for row in await self.db.load_entities():
             sk = SkillBook.from_persisted(persisted_skills.get(row.id))
             inv = InventoryState.from_persisted(persisted_items.get(row.id))
@@ -431,6 +645,8 @@ class WorldEngine:
                 ent.visual_role = "inhabitant"
                 ent.max_hp = ent.skills.level("hitpoints")
                 ent.hp = min(ent.hp, ent.max_hp)
+                if ent.id in connected_ids:
+                    ent.connected = True
                 # Ensure legacy Stage 1 entities get starter items if completely empty
                 if not ent.inv.inventory and not any(ent.inv.equipment.values()) and not ent.inv.bank:
                     ent.inv = InventoryState.create_starter(self.items)
@@ -459,19 +675,8 @@ class WorldEngine:
                     payload=ev.payload,
                 )
             )
-
-        if existed:
-            self._record_event(
-                event_type="world_resumed",
-                summary=f"World resumed cleanly at tick {self.meta.current_tick} ({self.world_time.formatted}).",
-                payload={"previous_wall_clock_utc": self.meta.last_wall_clock_utc},
-            )
-        else:
-            self._record_event(
-                event_type="world_initialized",
-                summary=f"{self.world_map.region_name} awakened at {self.world_time.formatted}.",
-            )
-        await self.save_checkpoint()
+        self._update_processing_tiers()
+        return existed
 
     def _ensure_traditional_npcs(self) -> None:
         for ndef in self.npc_spawns:
@@ -996,9 +1201,14 @@ class WorldEngine:
         actor.activity = "idle"
 
         msg = obj.interact_message or f"You interact with {obj.name}."
+        extra_details: dict[str, Any] = {}
         if obj.kind == "bank_chest":
             stored_total = sum(actor.inv.bank.values())
             msg = f"You open the Ashbrook Bank Chest ({stored_total} items safely stored). Use the Bank tab to deposit or withdraw."
+        elif obj.kind == "notice_board":
+            chronicle = self.build_chronicle()
+            msg = self._format_notice_board_text(chronicle)
+            extra_details["chronicle"] = [c.model_dump() for c in chronicle]
 
         self._record_event(
             event_type="object_interacted",
@@ -1014,7 +1224,13 @@ class WorldEngine:
             tick_resolved=self.current_tick,
             status="completed",
             message=msg,
-            details={"target_id": obj.id, "name": obj.name, "kind": obj.kind, "tags": obj.tags},
+            details={
+                "target_id": obj.id,
+                "name": obj.name,
+                "kind": obj.kind,
+                "tags": obj.tags,
+                **extra_details,
+            },
         )
 
     # ------------------------------------------------------------------
@@ -1143,6 +1359,100 @@ class WorldEngine:
         )
 
     # ------------------------------------------------------------------
+    # Stage 2.5: Security Helpers (Bank Sanctuary, Cooldown, Guard Law)
+    # ------------------------------------------------------------------
+    def _is_sheltered_in_bank(self, ent: SimEntity) -> bool:
+        if self.world_map.security_level_at(ent.x, ent.y) != "bank_safe":
+            return False
+        if ent.is_outlaw_at(self.current_tick):
+            return False
+        if ent.bank_cooldown_remaining_at(self.current_tick, self.config.bank_combat_cooldown_ticks) > 0:
+            return False
+        return True
+
+    def _enforce_guard_security_on_ava(self, attacker: SimEntity, target: SimEntity) -> None:
+        """Apply guard-enforced peace & outlaw flagging, loosening with distance from town."""
+        if not (attacker.is_inhabitant and target.is_inhabitant):
+            return
+        # Retaliation or engaging an already-flagged Outlaw is lawful self-defense / bounty hunting
+        if target.is_outlaw_at(self.current_tick) or target.combat_target_id == attacker.id:
+            return
+
+        zone_rank = {"bank_safe": 3, "guarded": 2, "borderlands": 1, "lawless": 0}
+        az = self.world_map.security_level_at(attacker.x, attacker.y)
+        tz = self.world_map.security_level_at(target.x, target.y)
+        effective_zone: SecurityLevel = az if zone_rank[az] >= zone_rank[tz] else tz
+
+        if effective_zone == "lawless":
+            return
+
+        guards = [
+            e
+            for e in self.entities.values()
+            if e.kind == "npc" and e.is_alive and e.npc_def is not None and e.npc_def.template == "guard"
+        ]
+
+        if effective_zone in ("guarded", "bank_safe"):
+            attacker.outlaw_until_tick = max(
+                attacker.outlaw_until_tick, self.current_tick + self.config.outlaw_duration_ticks
+            )
+            self._record_event(
+                event_type="outlaw_flagged",
+                actor_id=attacker.id,
+                x=attacker.x,
+                y=attacker.y,
+                summary=f"{attacker.name} broke the village peace and was marked an Outlaw!",
+                payload={
+                    "aggressor_id": attacker.id,
+                    "victim_id": target.id,
+                    "zone": effective_zone,
+                    "outlaw_until_tick": attacker.outlaw_until_tick,
+                },
+            )
+            for guard in guards:
+                d = min(
+                    self.world_map.chebyshev_distance(guard.x, guard.y, attacker.x, attacker.y),
+                    self.world_map.chebyshev_distance(guard.x, guard.y, target.x, target.y),
+                )
+                if d <= self.config.guard_alert_radius and guard.combat_target_id is None:
+                    self._clear_active_tasks(guard)
+                    guard.combat_target_id = attacker.id
+                    guard.activity = f"pursuing:{attacker.name}"
+        elif effective_zone == "borderlands":
+            witnesses = [
+                g
+                for g in guards
+                if min(
+                    self.world_map.chebyshev_distance(g.x, g.y, attacker.x, attacker.y),
+                    self.world_map.chebyshev_distance(g.x, g.y, target.x, target.y),
+                )
+                <= self.config.borderlands_witness_radius
+            ]
+            if witnesses:
+                half_duration = max(1, self.config.outlaw_duration_ticks // 2)
+                attacker.outlaw_until_tick = max(
+                    attacker.outlaw_until_tick, self.current_tick + half_duration
+                )
+                self._record_event(
+                    event_type="outlaw_flagged",
+                    actor_id=attacker.id,
+                    x=attacker.x,
+                    y=attacker.y,
+                    summary=f"A town guard spotted {attacker.name}'s assault in the outskirts and marked them an Outlaw!",
+                    payload={
+                        "aggressor_id": attacker.id,
+                        "victim_id": target.id,
+                        "zone": effective_zone,
+                        "outlaw_until_tick": attacker.outlaw_until_tick,
+                    },
+                )
+                for guard in witnesses:
+                    if guard.combat_target_id is None:
+                        self._clear_active_tasks(guard)
+                        guard.combat_target_id = attacker.id
+                        guard.activity = f"pursuing:{attacker.name}"
+
+    # ------------------------------------------------------------------
     # Stage 2: Combat, Eat, Equip, Drop, Pickup, Bank
     # ------------------------------------------------------------------
     def _handle_attack(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
@@ -1176,6 +1486,26 @@ class WorldEngine:
                 message=f"{target.name} cannot be attacked.",
             )
 
+        # Stage 2.5: Bank Sanctuary protection (with AvA combat-tag cooldown)
+        if actor.is_inhabitant and self.world_map.security_level_at(actor.x, actor.y) == "bank_safe":
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="BANK_SANCTUARY_NO_COMBAT",
+                message="Violence is forbidden inside the Ashbrook Bank Sanctuary.",
+            )
+        if self._is_sheltered_in_bank(target):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_IN_BANK_SANCTUARY",
+                message=f"{target.name} is sheltered inside the Ashbrook Bank Sanctuary.",
+            )
+
         dist = self.world_map.chebyshev_distance(actor.x, actor.y, target.x, target.y)
         auto_approach = bool(req.params.get("auto_approach", True))
         if dist > 1 and not auto_approach:
@@ -1197,6 +1527,10 @@ class WorldEngine:
             path = find_path_to_any(self.world_map, (actor.x, actor.y), candidates)
             if path is not None:
                 actor.path = path
+
+        if actor.is_inhabitant and target.is_inhabitant:
+            actor.last_ava_combat_tick = self.current_tick
+            self._enforce_guard_security_on_ava(actor, target)
 
         return ActionResult(
             request_id=req.request_id,
@@ -1247,6 +1581,8 @@ class WorldEngine:
         old_hp = actor.hp
         actor.hp = min(actor.max_hp, actor.hp + idef.heal_hp)
         healed = actor.hp - old_hp
+        if actor.is_inhabitant:
+            self._inc_stat(actor.id, "food_eaten", 1)
         return ActionResult(
             request_id=req.request_id,
             actor_id=actor.id,
@@ -1290,6 +1626,11 @@ class WorldEngine:
         if prev:
             actor.inv.add_item(self.items, prev, 1)
         actor.inv.equipment[idef.equip_slot] = item_id
+        # Update Observer-side QC telemetry if this actor picked up a QC-tracked item of this type
+        for rec in self.qc_tracked_items.values():
+            if rec.get("holder_id") == actor.id and rec.get("item_id") == item_id:
+                rec["status"] = "equipped"
+                rec["equipped_tick"] = self.current_tick
         return ActionResult(
             request_id=req.request_id,
             actor_id=actor.id,
@@ -1355,6 +1696,8 @@ class WorldEngine:
                 message="You do not have that item to drop.",
             )
         actor.sync_coins()
+        if actor.is_inhabitant:
+            self._inc_stat(actor.id, "items_dropped", qty)
         loot = self._spawn_ground_loot(
             x=actor.x,
             y=actor.y,
@@ -1473,6 +1816,23 @@ class WorldEngine:
         idef = self.items.get(loot.item_id)
         iname = idef.name if idef else loot.item_id
         actor.activity = "idle"
+
+        # Silent Observer-only QC telemetry update (never leaked to actor)
+        if loot.qc_tag and loot.qc_tag in self.qc_tracked_items:
+            rec = self.qc_tracked_items[loot.qc_tag]
+            rec["status"] = "picked_up"
+            rec["holder_id"] = actor.id
+            rec["holder_name"] = actor.name
+            rec["picked_up_tick"] = self.current_tick
+            self._record_event(
+                event_type="admin_qc_picked_up",
+                actor_id=actor.id,
+                x=actor.x,
+                y=actor.y,
+                summary=f"[QC:{loot.qc_tag}] {actor.name} discovered and picked up {iname} x{loot.quantity}.",
+                payload={"qc_tag": loot.qc_tag, "item_id": loot.item_id, "observer_only": True},
+            )
+
         return ActionResult(
             request_id=request_id,
             actor_id=actor.id,
@@ -1498,6 +1858,17 @@ class WorldEngine:
                 status="rejected",
                 reason_code="NOT_NEAR_BANK",
                 message="You must stand next to the Ashbrook Bank Chest to deposit items.",
+            )
+        cd = actor.bank_cooldown_remaining_at(self.current_tick, self.config.bank_combat_cooldown_ticks)
+        if cd > 0:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="BANK_COMBAT_COOLDOWN",
+                message=f"You recently engaged in combat—wait {cd} ticks before using the bank chest.",
+                details={"cooldown_ticks_remaining": cd},
             )
         item_id = str(req.params.get("item_id", ""))
         qty = max(1, int(req.params.get("quantity", 1)))
@@ -1531,6 +1902,17 @@ class WorldEngine:
                 status="rejected",
                 reason_code="NOT_NEAR_BANK",
                 message="You must stand next to the Ashbrook Bank Chest to withdraw items.",
+            )
+        cd = actor.bank_cooldown_remaining_at(self.current_tick, self.config.bank_combat_cooldown_ticks)
+        if cd > 0:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="BANK_COMBAT_COOLDOWN",
+                message=f"You recently engaged in combat—wait {cd} ticks before using the bank chest.",
+                details={"cooldown_ticks_remaining": cd},
             )
         item_id = str(req.params.get("item_id", ""))
         qty = max(1, int(req.params.get("quantity", 1)))
@@ -1626,7 +2008,11 @@ class WorldEngine:
             lid for lid, loot in self.ground_loot.items() if self.current_tick >= loot.despawn_at_tick
         ]
         for lid in expired_ids:
-            del self.ground_loot[lid]
+            loot = self.ground_loot.pop(lid)
+            if loot.qc_tag and loot.qc_tag in self.qc_tracked_items:
+                rec = self.qc_tracked_items[loot.qc_tag]
+                if rec.get("status") == "on_ground":
+                    rec["status"] = "despawned"
 
     def _tick_traditional_npcs(self) -> None:
         for npc in self.entities.values():
@@ -1634,9 +2020,9 @@ class WorldEngine:
                 continue
             ndef = npc.npc_def
 
-            # Respawn dead NPCs
+            # Respawn dead NPCs (respawn_ticks <= 0 means one-shot experimental NPC that does not respawn)
             if not npc.is_alive:
-                if self.current_tick >= npc.dead_respawn_at_tick:
+                if ndef.respawn_ticks > 0 and self.current_tick >= npc.dead_respawn_at_tick:
                     npc.dead_respawn_at_tick = 0
                     npc.hp = ndef.max_hp
                     npc.max_hp = ndef.max_hp
@@ -1657,10 +2043,44 @@ class WorldEngine:
                     npc.activity = "returning"
                 continue
 
-            # Aggressive NPC scan (e.g., Goblins)
+            # Stage 2.5: Guard Outlaw Enforcement (loosens with distance from town)
+            if ndef.template == "guard":
+                if npc.combat_target_id is not None:
+                    cur_t = self.entities.get(npc.combat_target_id)
+                    if (
+                        cur_t is None
+                        or not cur_t.is_alive
+                        or (
+                            cur_t.is_inhabitant
+                            and not cur_t.is_outlaw_at(self.current_tick)
+                            and cur_t.combat_target_id != npc.id
+                        )
+                        or self._is_sheltered_in_bank(cur_t)
+                    ):
+                        npc.combat_target_id = None
+                        npc.path.clear()
+                        npc.activity = "patrolling" if ndef.behavior == "patrol" else "idle"
+
+                if npc.combat_target_id is None:
+                    for other in self.entities.values():
+                        if not (other.is_inhabitant and other.is_alive and other.is_outlaw_at(self.current_tick)):
+                            continue
+                        if self._is_sheltered_in_bank(other):
+                            continue
+                        oz = self.world_map.security_level_at(other.x, other.y)
+                        dist_o = self.world_map.chebyshev_distance(npc.x, npc.y, other.x, other.y)
+                        if (oz in ("guarded", "bank_safe") and dist_o <= self.config.guard_alert_radius) or (
+                            oz == "borderlands" and dist_o <= self.config.borderlands_witness_radius
+                        ):
+                            npc.path.clear()
+                            npc.combat_target_id = other.id
+                            npc.activity = f"pursuing:{other.name}"
+                            break
+
+            # Aggressive NPC scan (e.g., Goblins) — never attacks someone sheltered in Bank Sanctuary
             if ndef.aggressive and npc.combat_target_id is None:
                 for other in self.entities.values():
-                    if other.is_inhabitant and other.is_alive:
+                    if other.is_inhabitant and other.is_alive and not self._is_sheltered_in_bank(other):
                         if self.world_map.chebyshev_distance(npc.x, npc.y, other.x, other.y) <= ndef.aggro_radius:
                             npc.combat_target_id = other.id
                             npc.activity = f"fighting:{other.name}"
@@ -1790,6 +2210,8 @@ class WorldEngine:
             if self.rng.random() <= chance:
                 ent.inv.add_item(self.items, res_def.yield_item, 1)
                 ent.sync_coins()
+                if ent.is_inhabitant:
+                    self._inc_stat(ent.id, "items_gathered", 1)
                 gained_xp, leveled_up, new_lvl = ent.skills.add_xp(
                     res_def.skill, res_def.xp, self.config.xp_rate_multiplier
                 )
@@ -1868,10 +2290,24 @@ class WorldEngine:
                 attacker.activity = "idle"
                 continue
 
+            # Stage 2.5: Bank Sanctuary disengagement once target is sheltered or attacker enters bank
+            if (
+                attacker.is_inhabitant
+                and self.world_map.security_level_at(attacker.x, attacker.y) == "bank_safe"
+            ) or self._is_sheltered_in_bank(target):
+                attacker.combat_target_id = None
+                attacker.path.clear()
+                attacker.activity = "idle"
+                continue
+
             if self.world_map.chebyshev_distance(attacker.x, attacker.y, target.x, target.y) > 1:
                 continue
             if self.current_tick < attacker.next_attack_tick:
                 continue
+
+            if attacker.is_inhabitant and target.is_inhabitant:
+                attacker.last_ava_combat_tick = self.current_tick
+                target.last_ava_combat_tick = self.current_tick
 
             attacker.facing = _compute_facing(target.x - attacker.x, target.y - attacker.y, attacker.facing)
             atk_lvl, atk_bonus, max_hit, speed = self._combat_offense(attacker)
@@ -1904,9 +2340,16 @@ class WorldEngine:
                     payload={"attacker_id": attacker.id, "target_id": target.id, "damage": 0},
                 )
 
-            # Target auto-retaliates if alive and not already fighting someone
+            # Target auto-retaliates if alive, combat-capable, and not inside bank sanctuary
             if target.hp > 0:
-                if target.combat_target_id is None and target.combat_capable:
+                if (
+                    target.combat_target_id is None
+                    and target.combat_capable
+                    and not (
+                        target.is_inhabitant
+                        and self.world_map.security_level_at(target.x, target.y) == "bank_safe"
+                    )
+                ):
                     self._clear_active_tasks(target)
                     target.combat_target_id = attacker.id
                     target.activity = f"fighting:{attacker.name}"
@@ -1956,8 +2399,17 @@ class WorldEngine:
 
         # Case 1: Traditional scripted NPC defeated
         if victim.kind == "npc" and victim.npc_def is not None:
-            victim.dead_respawn_at_tick = self.current_tick + victim.npc_def.respawn_ticks
+            victim.dead_respawn_at_tick = (
+                self.current_tick + victim.npc_def.respawn_ticks
+                if victim.npc_def.respawn_ticks > 0
+                else 10**12
+            )
             victim.activity = "defeated"
+            if killer.is_inhabitant:
+                if victim.npc_def.template == "cow":
+                    self._inc_stat(killer.id, "cows_defeated", 1)
+                elif victim.npc_def.template == "goblin":
+                    self._inc_stat(killer.id, "goblins_defeated", 1)
             for drop in victim.npc_def.drops:
                 if self.rng.random() <= drop.chance:
                     qty = self.rng.randint(drop.min_qty, drop.max_qty)
@@ -1983,6 +2435,10 @@ class WorldEngine:
 
         # Case 2: Inhabitant (player or AI inhabitant) defeated
         is_ava = killer.is_inhabitant
+        self._inc_stat(victim.id, "deaths", 1)
+        if is_ava:
+            self._inc_stat(killer.id, "ava_victories", 1)
+
         dropped = victim.inv.drain_for_death(include_equipment=is_ava)
         victim.sync_coins()
 
@@ -2003,11 +2459,13 @@ class WorldEngine:
                 source_kind="ava_death" if is_ava else "pve_death",
             )
 
-        # Respawn safely at Shrine of the Oath; personal bank remains 100% untouched
+        # Respawn safely at Shrine of the Oath; clear outlaw/combat tags so guards don't spawn-camp
         rx, ry = SHRINE_RESPAWN_TILE
         victim.x, victim.y = rx, ry
         victim.prev_x, victim.prev_y = rx, ry
         victim.hp = victim.max_hp
+        victim.outlaw_until_tick = 0
+        victim.last_ava_combat_tick = -10_000
         victim.activity = "idle"
 
         mode_label = "AvA" if is_ava else "PvE"
@@ -2053,6 +2511,7 @@ class WorldEngine:
         public_at_tick: int,
         despawn_at_tick: int,
         source_kind: str,
+        qc_tag: str | None = None,
     ) -> GroundLootItem:
         loot = GroundLootItem(
             id=f"loot_{uuid.uuid4().hex[:10]}",
@@ -2064,9 +2523,379 @@ class WorldEngine:
             public_at_tick=public_at_tick,
             despawn_at_tick=despawn_at_tick,
             source_kind=source_kind,
+            qc_tag=qc_tag,
         )
         self.ground_loot[loot.id] = loot
         return loot
+
+    # ------------------------------------------------------------------
+    # Stage 2.5: Goofy Village Notice Board Chronicle
+    # ------------------------------------------------------------------
+    def _inc_stat(self, entity_id: str, stat_key: str, delta: int = 1) -> None:
+        bucket = self.inhabitant_stats.setdefault(entity_id, {})
+        bucket[stat_key] = bucket.get(stat_key, 0) + delta
+
+    def build_chronicle(self) -> list[ChronicleEntryView]:
+        """Compile lighthearted, diegetic records for Ashbrook's Village Notice Board."""
+        inhabitants = {eid: e for eid, e in self.entities.items() if e.is_inhabitant}
+        entries: list[ChronicleEntryView] = []
+
+        stat_specs = [
+            ("shrine_regular", "Shrine Regular", "deaths", lambda n: f"{n} trips back to the Shrine of the Oath"),
+            ("heartiest_appetite", "Heartiest Appetite", "food_eaten", lambda n: f"{n} snacks devoured"),
+            ("cow_scourge", "Scourge of the Pastures", "cows_defeated", lambda n: f"{n} pasture cows outmatched"),
+            ("goblin_bane", "Goblin Bane", "goblins_defeated", lambda n: f"{n} goblins sent packing"),
+            ("tireless_gatherer", "Tireless Gatherer", "items_gathered", lambda n: f"{n} resources hauled"),
+            ("butterfingers", "Butterfingers", "items_dropped", lambda n: f"{n} items dropped on the ground"),
+        ]
+
+        for category, title, stat_key, blurb_fn in stat_specs:
+            best_id: str | None = None
+            best_val = 0
+            for eid, stats in self.inhabitant_stats.items():
+                if eid not in inhabitants:
+                    continue
+                val = int(stats.get(stat_key, 0))
+                if val > best_val:
+                    best_val = val
+                    best_id = eid
+            if best_id is not None and best_val > 0:
+                holder = inhabitants[best_id]
+                entries.append(
+                    ChronicleEntryView(
+                        category=category,
+                        title=title,
+                        holder_id=best_id,
+                        holder_name=holder.name,
+                        value=best_val,
+                        blurb=blurb_fn(best_val),
+                    )
+                )
+
+        # Highest total skill level (above the starting baseline of 18)
+        best_polymath: SimEntity | None = None
+        best_total = 18
+        for ent in inhabitants.values():
+            tl = ent.skills.total_level()
+            if tl > best_total:
+                best_total = tl
+                best_polymath = ent
+        if best_polymath is not None:
+            entries.append(
+                ChronicleEntryView(
+                    category="village_polymath",
+                    title="Ashbrook Polymath",
+                    holder_id=best_polymath.id,
+                    holder_name=best_polymath.name,
+                    value=best_total,
+                    blurb=f"Total skill level {best_total}",
+                )
+            )
+
+        return entries
+
+    @staticmethod
+    def _format_notice_board_text(entries: list[ChronicleEntryView]) -> str:
+        if not entries:
+            return (
+                "Ashbrook Village Notice Board: The chalk slate is freshly wiped—"
+                "no standout village tales or blunders have been chalked up yet."
+            )
+        lines = ["Ashbrook Village Notice Board:"]
+        for entry in entries:
+            lines.append(f"• {entry.title}: {entry.holder_name} ({entry.blurb})")
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # Stage 2.5: Isolated Observer Admin QC & Snapshot Tools (§11.2–11.3)
+    # ------------------------------------------------------------------
+    def check_tile_sightline(self, x: int, y: int) -> dict[str, Any]:
+        """Check which inhabitants currently have sightline to (x, y) for stealth QC placement."""
+        if not self.world_map.in_bounds(x, y):
+            raise ValueError(f"Tile ({x}, {y}) is out of bounds.")
+        zone = self.world_map.get_security_zone(x, y)
+        observers: list[dict[str, Any]] = []
+        for ent in self.entities.values():
+            if ent.is_inhabitant and ent.is_alive:
+                d = self.world_map.chebyshev_distance(ent.x, ent.y, x, y)
+                if d <= INSPECT_MAX_RANGE:
+                    observers.append({"id": ent.id, "name": ent.name, "distance": d})
+        observers.sort(key=lambda item: int(item["distance"]))
+        return {
+            "x": x,
+            "y": y,
+            "walkable": self.world_map.is_walkable(x, y),
+            "security_zone": zone.level,
+            "security_zone_name": zone.name,
+            "observed_by": observers,
+            "stealth_safe": len(observers) == 0,
+        }
+
+    def admin_spawn_item(
+        self,
+        item_id: str,
+        quantity: int,
+        x: int,
+        y: int,
+        despawn_ticks: int | None = None,
+        qc_tag: str | None = None,
+        require_stealth: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Silently place an ordinary public ground item for QC observation (§11.3).
+        Inhabitants see an indistinguishable normal item with zero admin provenance.
+        """
+        idef = self.items.get(item_id)
+        if idef is None:
+            raise ValueError(f"Unknown item_id '{item_id}'.")
+        if quantity < 1:
+            raise ValueError("Quantity must be >= 1.")
+        if not self.world_map.is_walkable(x, y):
+            raise ValueError(f"Tile ({x}, {y}) is not walkable.")
+
+        sight = self.check_tile_sightline(x, y)
+        if require_stealth and not sight["stealth_safe"]:
+            names = ", ".join(o["name"] for o in sight["observed_by"])
+            raise PermissionError(
+                f"Stealth check failed: tile ({x}, {y}) is currently in sight of {names}."
+            )
+
+        ttl = despawn_ticks if despawn_ticks is not None else max(self.config.loot_despawn_ticks * 4, 2400)
+        clean_tag = qc_tag.strip() if qc_tag and qc_tag.strip() else None
+        loot = self._spawn_ground_loot(
+            x=x,
+            y=y,
+            item_id=item_id,
+            quantity=quantity,
+            exclusive_entity_id=None,
+            public_at_tick=self.current_tick,
+            despawn_at_tick=self.current_tick + ttl,
+            source_kind="world_find",
+            qc_tag=clean_tag,
+        )
+        if clean_tag:
+            self.qc_tracked_items[clean_tag] = {
+                "qc_tag": clean_tag,
+                "loot_id": loot.id,
+                "item_id": item_id,
+                "item_name": idef.name,
+                "quantity": quantity,
+                "spawn_x": x,
+                "spawn_y": y,
+                "spawned_tick": self.current_tick,
+                "status": "on_ground",
+                "holder_id": None,
+                "holder_name": None,
+                "picked_up_tick": None,
+            }
+
+        self._record_event(
+            event_type="admin_spawn_item",
+            actor_id=None,
+            x=x,
+            y=y,
+            summary=f"[Admin QC] Placed {idef.name} x{quantity} at ({x}, {y})"
+            + (f" [tag={clean_tag}]" if clean_tag else "")
+            + ".",
+            payload={
+                "loot_id": loot.id,
+                "item_id": item_id,
+                "quantity": quantity,
+                "qc_tag": clean_tag,
+                "stealth_safe": sight["stealth_safe"],
+                "observer_only": True,
+            },
+        )
+        return {
+            "loot": loot.to_observer_view(self.current_tick, self.items).model_dump(),
+            "sightline": sight,
+        }
+
+    def admin_spawn_npc(
+        self,
+        x: int,
+        y: int,
+        template: str | None = None,
+        name: str | None = None,
+        max_hp: int | None = None,
+        attack_lvl: int | None = None,
+        defense_lvl: int | None = None,
+        max_hit: int | None = None,
+        attack_speed_ticks: int | None = None,
+        behavior: str | None = None,
+        wander_radius: int | None = None,
+        aggressive: bool | None = None,
+        aggro_radius: int | None = None,
+        combat_capable: bool | None = None,
+        respawn_ticks: int | None = None,
+        description: str | None = None,
+        drops: list[dict[str, Any]] | None = None,
+        require_stealth: bool = False,
+    ) -> dict[str, Any]:
+        """Spawn a template or custom-stat NPC onto a walkable tile for live QC testing."""
+        if not self.world_map.is_walkable(x, y):
+            raise ValueError(f"Tile ({x}, {y}) is not walkable.")
+
+        sight = self.check_tile_sightline(x, y)
+        if require_stealth and not sight["stealth_safe"]:
+            names = ", ".join(o["name"] for o in sight["observed_by"])
+            raise PermissionError(
+                f"Stealth check failed: tile ({x}, {y}) is currently in sight of {names}."
+            )
+
+        base = self.npc_templates.get(template or "") if template else None
+        if template and base is None and template not in ("cow", "goblin", "guard", "shopkeeper"):
+            raise ValueError(f"Unknown NPC template '{template}'.")
+
+        resolved_template = template or (base.template if base else "goblin")
+        npc_id = f"npc_qc_{uuid.uuid4().hex[:8]}"
+
+        resolved_drops: tuple[DropEntry, ...]
+        if drops is not None:
+            parsed: list[DropEntry] = []
+            for d in drops:
+                did = str(d["item_id"])
+                if self.items.get(did) is None:
+                    raise ValueError(f"Unknown drop item_id '{did}'.")
+                parsed.append(
+                    DropEntry(
+                        item_id=did,
+                        min_qty=max(1, int(d.get("min_qty", 1))),
+                        max_qty=max(1, int(d.get("max_qty", d.get("min_qty", 1)))),
+                        chance=max(0.0, min(1.0, float(d.get("chance", 1.0)))),
+                    )
+                )
+            resolved_drops = tuple(parsed)
+        elif base is not None:
+            resolved_drops = base.drops
+        else:
+            resolved_drops = ()
+
+        ndef = NpcSpawnDef(
+            id=npc_id,
+            template=resolved_template,
+            name=(name.strip() if name and name.strip() else (base.name if base else f"Wild {resolved_template.capitalize()}")),
+            x=x,
+            y=y,
+            behavior=behavior or (base.behavior if base else "wander"),
+            wander_radius=wander_radius if wander_radius is not None else (base.wander_radius if base else 3),
+            patrol_points=(),
+            aggressive=aggressive if aggressive is not None else (base.aggressive if base else False),
+            aggro_radius=aggro_radius if aggro_radius is not None else (base.aggro_radius if base else 3),
+            combat_capable=combat_capable if combat_capable is not None else (base.combat_capable if base else True),
+            max_hp=max(1, max_hp if max_hp is not None else (base.max_hp if base else 10)),
+            attack_lvl=max(1, attack_lvl if attack_lvl is not None else (base.attack_lvl if base else 2)),
+            defense_lvl=max(1, defense_lvl if defense_lvl is not None else (base.defense_lvl if base else 2)),
+            max_hit=max(1, max_hit if max_hit is not None else (base.max_hit if base else 2)),
+            attack_speed_ticks=max(1, attack_speed_ticks if attack_speed_ticks is not None else (base.attack_speed_ticks if base else 4)),
+            respawn_ticks=respawn_ticks if respawn_ticks is not None else 0,
+            description=description if description is not None else (base.description if base else "A wandering creature spotted in Ashbrook Vale."),
+            drops=resolved_drops,
+        )
+
+        valid_roles = {"inhabitant", "cow", "goblin", "guard", "shopkeeper"}
+        vrole: VisualRole = (
+            resolved_template if resolved_template in valid_roles else "goblin"
+        )  # type: ignore[assignment]
+        npc = SimEntity(
+            id=npc_id,
+            kind="npc",
+            name=ndef.name,
+            x=x,
+            y=y,
+            prev_x=x,
+            prev_y=y,
+            visual_role=vrole,
+            combat_capable=ndef.combat_capable,
+            hp=ndef.max_hp,
+            max_hp=ndef.max_hp,
+            activity="idle",
+            is_admin_spawned=True,
+            npc_def=ndef,
+            npc_next_move_tick=self.current_tick + self.rng.randint(2, 6),
+        )
+        self.entities[npc.id] = npc
+        self._update_processing_tiers()
+
+        self._record_event(
+            event_type="admin_spawn_npc",
+            actor_id=None,
+            x=x,
+            y=y,
+            summary=f"[Admin QC] Spawned NPC '{npc.name}' ({ndef.template}, HP {ndef.max_hp}) at ({x}, {y}).",
+            payload={"npc_id": npc.id, "template": ndef.template, "observer_only": True},
+        )
+        return {
+            "npc": npc.to_observer_view(
+                self.current_tick, self.config.bank_combat_cooldown_ticks
+            ).model_dump(),
+            "sightline": sight,
+        }
+
+    async def admin_despawn_npc(self, npc_id: str) -> dict[str, Any]:
+        ent = self.entities.get(npc_id)
+        if ent is None or ent.kind != "npc":
+            raise KeyError(f"NPC '{npc_id}' not found.")
+
+        for other in self.entities.values():
+            if other.combat_target_id == npc_id:
+                other.combat_target_id = None
+                other.activity = "idle"
+        del self.entities[npc_id]
+        await self.db.delete_entity(npc_id)
+        self._record_event(
+            event_type="admin_despawn_npc",
+            actor_id=None,
+            x=ent.x,
+            y=ent.y,
+            summary=f"[Admin QC] Despawned NPC '{ent.name}' ({npc_id}).",
+            payload={"npc_id": npc_id, "observer_only": True},
+        )
+        return {"despawned": True, "npc_id": npc_id, "name": ent.name}
+
+    async def create_world_snapshot(self, label: str = "snapshot") -> dict[str, Any]:
+        """Flush current world state to SQLite and save a consistent online backup snapshot."""
+        await self.save_checkpoint()
+        meta = await self.db.create_snapshot(self.config.resolved_snapshots_dir, label=label)
+        self._record_event(
+            event_type="admin_snapshot_created",
+            summary=f"[Admin] Created world snapshot '{meta['filename']}' at tick {self.current_tick}.",
+            payload={"snapshot": meta, "observer_only": True},
+        )
+        return meta
+
+    def list_world_snapshots(self) -> list[dict[str, Any]]:
+        return self.db.list_snapshots(self.config.resolved_snapshots_dir)
+
+    async def restore_world_snapshot(self, filename: str) -> dict[str, Any]:
+        """Restore a saved SQLite snapshot cleanly and reload all in-memory simulation state."""
+        snapshots_dir = self.config.resolved_snapshots_dir.resolve()
+        candidate = (snapshots_dir / filename).resolve()
+        if candidate.parent != snapshots_dir or candidate.suffix != ".db" or not candidate.exists():
+            raise FileNotFoundError(f"Snapshot '{filename}' not found.")
+
+        connected_ids = {eid for eid, e in self.entities.items() if e.connected}
+        was_paused = self.meta.paused
+        self.meta.paused = True
+        try:
+            await self.db.restore_snapshot(candidate)
+            await self._load_world_state_from_db(connected_entity_ids=connected_ids)
+        except Exception:
+            self.meta.paused = was_paused
+            raise
+
+        self._record_event(
+            event_type="admin_snapshot_restored",
+            summary=f"[Admin] Restored world snapshot '{filename}' (tick {self.current_tick}).",
+            payload={"filename": filename, "restored_tick": self.current_tick, "observer_only": True},
+        )
+        await self.save_checkpoint()
+        return {
+            "restored": True,
+            "filename": filename,
+            "tick": self.current_tick,
+            "world_time": self.world_time.formatted,
+        }
 
     async def start_loop(self) -> None:
         if self._running:
@@ -2101,10 +2930,13 @@ class WorldEngine:
     async def save_checkpoint(self) -> None:
         all_skills: list[PersistedSkill] = []
         all_items: list[PersistedItem] = []
+        all_stats: list[PersistedStat] = []
         for ent in self.entities.values():
             if ent.is_inhabitant:
                 all_skills.extend(ent.skills.to_persisted(ent.id))
                 all_items.extend(ent.inv.to_persisted(ent.id))
+                for skey, sval in self.inhabitant_stats.get(ent.id, {}).items():
+                    all_stats.append(PersistedStat(entity_id=ent.id, stat_key=skey, value=sval))
 
         all_resources = [
             PersistedResourceState(
@@ -2124,6 +2956,7 @@ class WorldEngine:
             items=all_items,
             resources=all_resources,
             ground_loot=all_loot,
+            stats=all_stats,
         )
         if saved:
             self._pending_db_events.clear()
@@ -2209,7 +3042,7 @@ class WorldEngine:
     def build_world_init(self, viewer_entity_id: str) -> WorldInitPayload:
         viewer = self.entities[viewer_entity_id]
         visible_entities = [
-            e.to_public_view()
+            e.to_public_view(self.current_tick)
             for e in self.entities.values()
             if e.is_alive
             and self.world_map.chebyshev_distance(viewer.x, viewer.y, e.x, e.y)
@@ -2232,11 +3065,17 @@ class WorldEngine:
             height=self.world_map.height,
             tile_legend=self.world_map.raw_tile_legend,
             terrain_rows=self.world_map.terrain_rows,
+            security_zones=self.world_map.security_zone_views(),
             item_catalog=self.items.raw_items,
             objects=[self._object_view(oid) for oid in self.world_map.objects],
             entities=visible_entities,
             ground_loot=visible_loot,
-            self_state=viewer.to_self_state(self.items),
+            self_state=viewer.to_self_state(
+                self.items,
+                self.world_map,
+                self.current_tick,
+                self.config.bank_combat_cooldown_ticks,
+            ),
         )
 
     def build_tick_delta(
@@ -2244,7 +3083,7 @@ class WorldEngine:
     ) -> TickDeltaPayload:
         viewer = self.entities[viewer_entity_id]
         visible_entities = [
-            e.to_public_view()
+            e.to_public_view(self.current_tick)
             for e in self.entities.values()
             if e.is_alive
             and self.world_map.chebyshev_distance(viewer.x, viewer.y, e.x, e.y)
@@ -2264,10 +3103,13 @@ class WorldEngine:
             )
             for oid in self._dirty_object_ids
         ]
+        # Strictly exclude Observer/Admin-only events from gameplay streams (§11.3)
         scoped_events = [
             ev
             for ev in tick_events
-            if ev.x is not None
+            if not ev.event_type.startswith("admin_")
+            and not bool(ev.payload.get("observer_only", False))
+            and ev.x is not None
             and ev.y is not None
             and self.world_map.chebyshev_distance(viewer.x, viewer.y, ev.x, ev.y)
             <= self.config.visible_radius
@@ -2278,7 +3120,12 @@ class WorldEngine:
             entities=visible_entities,
             object_states=obj_deltas,
             ground_loot=visible_loot,
-            self_state=viewer.to_self_state(self.items),
+            self_state=viewer.to_self_state(
+                self.items,
+                self.world_map,
+                self.current_tick,
+                self.config.bank_combat_cooldown_ticks,
+            ),
             events=scoped_events,
         )
 
@@ -2294,12 +3141,21 @@ class WorldEngine:
             width=self.world_map.width,
             height=self.world_map.height,
             terrain_rows=self.world_map.terrain_rows,
+            security_zones=self.world_map.security_zone_views(),
+            item_catalog=self.items.raw_items,
+            npc_templates=sorted(self.npc_templates.keys()),
             objects=[self._object_view(oid) for oid in self.world_map.objects],
-            entities=[e.to_observer_view() for e in self.entities.values() if e.is_alive],
+            entities=[
+                e.to_observer_view(self.current_tick, self.config.bank_combat_cooldown_ticks)
+                for e in self.entities.values()
+                if e.is_alive
+            ],
             ground_loot=[
-                loot.to_view(None, self.current_tick, self.items)
+                loot.to_observer_view(self.current_tick, self.items)
                 for loot in self.ground_loot.values()
             ],
+            chronicle=self.build_chronicle(),
+            qc_tracked_items=list(self.qc_tracked_items.values()),
             recent_events=list(self.recent_events)[-40:],
             connected_clients=connected_clients,
         )

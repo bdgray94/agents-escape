@@ -54,6 +54,20 @@ class ServerConfig(BaseModel):
     )
     hp_regen_interval_ticks: int = Field(default=30, ge=1)
 
+    # Security Gradient & Bank Sanctuary Timers (Stage 2.5)
+    # 20 ticks * 0.6s = 12s AvA combat-tag cooldown before bank sanctuary / vault access
+    bank_combat_cooldown_ticks: int = Field(
+        default_factory=lambda: int(os.getenv("AE_BANK_COOLDOWN_TICKS", "20")),
+        ge=0,
+    )
+    # 100 ticks * 0.6s = 60s outlaw flag when breaking peace in guarded town
+    outlaw_duration_ticks: int = Field(
+        default_factory=lambda: int(os.getenv("AE_OUTLAW_TICKS", "100")),
+        ge=1,
+    )
+    guard_alert_radius: int = Field(default=12, ge=1)
+    borderlands_witness_radius: int = Field(default=6, ge=1)
+
     # Visibility radii in tiles (§6.2)
     visible_radius: int = 24
     nearby_radius: int = 64
@@ -74,3 +88,10 @@ class ServerConfig(BaseModel):
     db_path: Path = Field(
         default_factory=lambda: Path(os.getenv("AE_DB_PATH", str(DEFAULT_DB_PATH)))
     )
+    snapshots_dir: Path | None = Field(
+        default_factory=lambda: Path(os.getenv("AE_SNAPSHOTS_DIR")) if os.getenv("AE_SNAPSHOTS_DIR") else None
+    )
+
+    @property
+    def resolved_snapshots_dir(self) -> Path:
+        return self.snapshots_dir if self.snapshots_dir is not None else (self.db_path.parent / "snapshots")

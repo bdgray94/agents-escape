@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from app.protocol import WorldObjectView
+from app.protocol import SecurityLevel, SecurityZoneView, WorldObjectView
 
 
 @dataclass(frozen=True)
@@ -14,6 +14,31 @@ class TileDef:
     tile_type: str
     walkable: bool
     move_cost: float
+
+
+@dataclass(frozen=True)
+class SecurityZoneDef:
+    id: str
+    name: str
+    level: SecurityLevel
+    x_min: int
+    y_min: int
+    x_max: int
+    y_max: int
+
+    def contains(self, x: int, y: int) -> bool:
+        return self.x_min <= x <= self.x_max and self.y_min <= y <= self.y_max
+
+    def to_view(self) -> SecurityZoneView:
+        return SecurityZoneView(
+            id=self.id,
+            name=self.name,
+            level=self.level,
+            x_min=self.x_min,
+            y_min=self.y_min,
+            x_max=self.x_max,
+            y_max=self.y_max,
+        )
 
 
 @dataclass
@@ -44,7 +69,7 @@ class WorldObject:
 
 
 class WorldMap:
-    """Authoritative 2D tile grid and static/interactive world objects."""
+    """Authoritative 2D tile grid, security zones, and static/interactive world objects."""
 
     def __init__(
         self,
@@ -57,6 +82,7 @@ class WorldMap:
         raw_tile_legend: dict[str, dict[str, Any]],
         terrain_rows: list[str],
         objects: dict[str, WorldObject],
+        security_zones: list[SecurityZoneDef] | None = None,
     ) -> None:
         self.region_id = region_id
         self.region_name = region_name
@@ -67,6 +93,16 @@ class WorldMap:
         self.raw_tile_legend = raw_tile_legend
         self.terrain_rows = terrain_rows
         self.objects = objects
+        self.security_zones: list[SecurityZoneDef] = list(security_zones or [])
+        self._default_wilds_zone = SecurityZoneDef(
+            id=f"zone_{region_id}_wilds",
+            name=f"Wilds of {region_name}",
+            level="lawless",
+            x_min=0,
+            y_min=0,
+            x_max=max(0, width - 1),
+            y_max=max(0, height - 1),
+        )
         self._blocking_coords: set[tuple[int, int]] = {
             (obj.x, obj.y) for obj in objects.values() if obj.blocks_movement
         }
@@ -115,6 +151,20 @@ class WorldMap:
                 raise ValueError(f"Object {obj.id} at ({obj.x}, {obj.y}) is out of bounds")
             objects[obj.id] = obj
 
+        zones: list[SecurityZoneDef] = []
+        for raw_z in data.get("security_zones", []):
+            zones.append(
+                SecurityZoneDef(
+                    id=str(raw_z["id"]),
+                    name=str(raw_z["name"]),
+                    level=str(raw_z["level"]),  # type: ignore[arg-type]
+                    x_min=int(raw_z["x_min"]),
+                    y_min=int(raw_z["y_min"]),
+                    x_max=int(raw_z["x_max"]),
+                    y_max=int(raw_z["y_max"]),
+                )
+            )
+
         spawn = (int(data["spawn_tile"]["x"]), int(data["spawn_tile"]["y"]))
         world_map = cls(
             region_id=str(data["region_id"]),
@@ -126,6 +176,7 @@ class WorldMap:
             raw_tile_legend=raw_legend,
             terrain_rows=terrain_rows,
             objects=objects,
+            security_zones=zones,
         )
         if not world_map.is_walkable(spawn[0], spawn[1]):
             raise ValueError(f"Spawn tile {spawn} is not walkable!")
@@ -153,6 +204,19 @@ class WorldMap:
 
     def get_object_at(self, x: int, y: int) -> WorldObject | None:
         return self._objects_by_coord.get((x, y))
+
+    def get_security_zone(self, x: int, y: int) -> SecurityZoneDef:
+        """Return the highest-priority security zone containing (x, y), defaulting to lawless wilds."""
+        for zone in self.security_zones:
+            if zone.contains(x, y):
+                return zone
+        return self._default_wilds_zone
+
+    def security_level_at(self, x: int, y: int) -> SecurityLevel:
+        return self.get_security_zone(x, y).level
+
+    def security_zone_views(self) -> list[SecurityZoneView]:
+        return [z.to_view() for z in self.security_zones]
 
     def walkable_tiles_in_range(self, cx: int, cy: int, radius: int) -> list[tuple[int, int]]:
         """Return all walkable tiles within Chebyshev distance <= radius of (cx, cy)."""

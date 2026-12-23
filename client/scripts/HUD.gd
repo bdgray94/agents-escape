@@ -17,6 +17,7 @@ var _status_label: Label
 var _region_label: Label
 var _clock_label: Label
 var _hp_label: Label
+var _zone_label: Label
 var _coords_label: Label
 var _hover_label: Label
 var _url_input: LineEdit
@@ -81,6 +82,11 @@ func _build_ui() -> void:
 	_hp_label.text = "HP: 10/10"
 	_hp_label.add_theme_color_override("font_color", Color(0.45, 0.92, 0.56))
 	top_row.add_child(_hp_label)
+
+	_zone_label = Label.new()
+	_zone_label.text = "[Guarded]"
+	_zone_label.add_theme_color_override("font_color", Color(0.45, 0.92, 0.56))
+	top_row.add_child(_zone_label)
 
 	_coords_label = Label.new()
 	_coords_label.text = "(—, —)"
@@ -241,6 +247,31 @@ func update_self_state(self_state: Dictionary) -> void:
 		"font_color",
 		Color(0.95, 0.36, 0.36) if hp <= max_hp * 0.35 else Color(0.45, 0.92, 0.56)
 	)
+
+	var zlevel := str(self_state.get("security_zone", "guarded"))
+	var ztext := "Guarded"
+	var zcol := Color(0.45, 0.92, 0.56)
+	match zlevel:
+		"bank_safe":
+			ztext = "Bank Sanctuary"
+			zcol = Color(0.98, 0.84, 0.32)
+		"guarded":
+			ztext = "Guarded"
+			zcol = Color(0.45, 0.92, 0.56)
+		"borderlands":
+			ztext = "Outskirts"
+			zcol = Color(0.98, 0.66, 0.32)
+		"lawless":
+			ztext = "Lawless Wilds"
+			zcol = Color(0.96, 0.42, 0.42)
+	if bool(self_state.get("is_outlaw", false)):
+		ztext += " • OUTLAW (%dt)" % int(self_state.get("outlaw_ticks_remaining", 0))
+		zcol = Color(0.98, 0.32, 0.32)
+	var bcd := int(self_state.get("bank_cooldown_ticks_remaining", 0))
+	if bcd > 0:
+		ztext += " • Bank CD (%dt)" % bcd
+	_zone_label.text = "[%s]" % ztext
+	_zone_label.add_theme_color_override("font_color", zcol)
 
 	var state_hash := JSON.stringify(self_state)
 	if state_hash == _last_state_hash:

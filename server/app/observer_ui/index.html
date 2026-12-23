@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Agent's Escape — Observer Interface (Stage 2)</title>
+  <title>Agent's Escape — Observer Interface (Stage 2.5)</title>
   <style>
     :root {
       --bg: #0f1318;
@@ -36,15 +36,15 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
+      gap: 14px;
       flex-wrap: wrap;
     }
     .brand { display: flex; align-items: center; gap: 10px; }
     .brand h1 { font-size: 16px; font-weight: 700; letter-spacing: 0.4px; color: var(--accent); }
     .badge {
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 600;
-      padding: 3px 8px;
+      padding: 2px 7px;
       border-radius: 999px;
       border: 1px solid var(--border);
       background: var(--panel-alt);
@@ -53,26 +53,30 @@
     .badge.live { color: var(--green); border-color: rgba(74, 222, 128, 0.35); }
     .badge.paused { color: var(--accent); border-color: rgba(217, 164, 65, 0.45); }
     .badge.isolated { color: var(--purple); border-color: rgba(192, 132, 252, 0.35); }
-    .metrics { display: flex; align-items: center; gap: 18px; font-size: 13px; }
-    .metric span { color: var(--muted); font-size: 10.5px; display: block; text-transform: uppercase; letter-spacing: 0.5px; }
+    .badge.danger { color: var(--red); border-color: rgba(248, 113, 113, 0.45); }
+    .badge.qc { color: var(--cyan); border-color: rgba(34, 211, 238, 0.45); }
+    .metrics { display: flex; align-items: center; gap: 16px; font-size: 13px; }
+    .metric span { color: var(--muted); font-size: 10px; display: block; text-transform: uppercase; letter-spacing: 0.5px; }
     .metric strong { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
     .controls { display: flex; align-items: center; gap: 8px; }
-    button, select {
+    button, select, input {
       background: var(--panel-alt);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 6px 11px;
+      padding: 5px 9px;
       font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
+      font-weight: 500;
     }
-    button:hover, select:hover { border-color: var(--accent); }
+    button, select { cursor: pointer; font-weight: 600; }
+    button:hover, select:hover, input:focus { border-color: var(--accent); outline: none; }
     button.primary { background: rgba(217, 164, 65, 0.18); border-color: var(--accent); color: #f6d58e; }
+    button.danger { background: rgba(248, 113, 113, 0.14); border-color: rgba(248, 113, 113, 0.5); color: #fca5a5; }
+    button.small { padding: 3px 7px; font-size: 11px; }
     main {
       flex: 1;
       display: grid;
-      grid-template-columns: 1fr 390px;
+      grid-template-columns: 1fr 420px;
       min-height: 0;
     }
     .map-stage {
@@ -81,10 +85,19 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      padding: 14px;
+      padding: 12px;
       background: radial-gradient(circle at center, #141a22 0%, #0b0e13 100%);
       overflow: auto;
     }
+    .map-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .map-toolbar label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
     canvas {
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -92,7 +105,7 @@
       image-rendering: pixelated;
       cursor: crosshair;
       max-width: 100%;
-      max-height: calc(100vh - 126px);
+      max-height: calc(100vh - 156px);
     }
     .hover-bar {
       margin-top: 8px;
@@ -108,6 +121,36 @@
       flex-direction: column;
       min-height: 0;
     }
+    .tab-bar {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      border-bottom: 1px solid var(--border);
+      background: #12171e;
+    }
+    .tab-btn {
+      border: none;
+      border-radius: 0;
+      padding: 10px 8px;
+      background: transparent;
+      color: var(--muted);
+      border-bottom: 2px solid transparent;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+    }
+    .tab-btn.active {
+      color: var(--accent);
+      border-bottom-color: var(--accent);
+      background: var(--panel);
+    }
+    .tab-pane {
+      display: none;
+      flex: 1;
+      flex-direction: column;
+      min-height: 0;
+      overflow-y: auto;
+    }
+    .tab-pane.active { display: flex; }
     .section {
       padding: 11px 14px;
       border-bottom: 1px solid var(--border);
@@ -124,6 +167,7 @@
       margin-bottom: 8px;
       display: flex;
       justify-content: space-between;
+      align-items: center;
     }
     .list { overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; }
     .card {
@@ -133,7 +177,7 @@
       padding: 7px 10px;
       font-size: 12px;
     }
-    .card-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px; }
+    .card-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 3px; }
     .card-name { font-weight: 700; color: var(--text); }
     .card-sub { color: var(--muted); font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
     .event-row {
@@ -146,10 +190,27 @@
     }
     .event-row.combat { border-left-color: var(--red); }
     .event-row.level { border-left-color: var(--accent); }
+    .event-row.admin { border-left-color: var(--purple); }
     .event-row .tick { color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; margin-right: 6px; }
     .legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; font-size: 11px; color: var(--muted); }
     .legend-item { display: flex; align-items: center; gap: 4px; }
     .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 8px; }
+    .form-row { display: flex; gap: 6px; align-items: center; margin-bottom: 7px; }
+    .form-field { display: flex; flex-direction: column; gap: 3px; }
+    .form-field label { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+    .form-field input, .form-field select { width: 100%; }
+    .status-msg {
+      font-size: 11.5px;
+      padding: 6px 8px;
+      border-radius: 5px;
+      margin-top: 6px;
+      background: rgba(255,255,255,0.04);
+      color: var(--muted);
+      min-height: 26px;
+    }
+    .status-msg.ok { color: var(--green); border: 1px solid rgba(74, 222, 128, 0.3); }
+    .status-msg.err { color: var(--red); border: 1px solid rgba(248, 113, 113, 0.35); }
   </style>
 </head>
 <body>
@@ -157,12 +218,12 @@
     <div class="brand">
       <h1>AGENT'S ESCAPE — OBSERVER</h1>
       <span id="statusBadge" class="badge">CONNECTING</span>
-      <span class="badge isolated" title="Observer data never leaks into inhabitant knowledge (§11.3)">ISOLATED ADMIN CHANNEL</span>
+      <span class="badge isolated" title="Observer data and admin tools never leak into inhabitant knowledge (§11.3)">ISOLATED ADMIN CHANNEL</span>
     </div>
     <div class="metrics">
       <div class="metric"><span>World Clock</span><strong id="worldTime">—</strong></div>
       <div class="metric"><span>Tick (0.6s)</span><strong id="tickNum">0</strong></div>
-      <div class="metric"><span>Godot Clients</span><strong id="clientCount">0</strong></div>
+      <div class="metric"><span>Clients</span><strong id="clientCount">0</strong></div>
       <div class="metric"><span>Ground Loot</span><strong id="lootCount">0</strong></div>
     </div>
     <div class="controls">
@@ -180,8 +241,13 @@
 
   <main>
     <section class="map-stage">
+      <div class="map-toolbar">
+        <label><input type="checkbox" id="showZonesToggle" checked /> Show Security Zones</label>
+        <label><input type="checkbox" id="showSightToggle" /> Show Inhabitant Sightlines (12 tiles)</label>
+        <span id="selectedTileBadge" class="badge">Click map to pick Admin QC tile</span>
+      </div>
       <canvas id="mapCanvas" width="640" height="640"></canvas>
-      <div id="hoverInfo" class="hover-bar">Hover any tile, resource, NPC, loot pile, or inhabitant to inspect authoritative state.</div>
+      <div id="hoverInfo" class="hover-bar">Hover any tile to inspect; click a tile to target it in Admin QC.</div>
       <div class="legend">
         <span class="legend-item"><i class="swatch" style="background:#60a5fa"></i>Inhabitant</span>
         <span class="legend-item"><i class="swatch" style="background:#a16207"></i>Cow</span>
@@ -189,22 +255,138 @@
         <span class="legend-item"><i class="swatch" style="background:#94a3b8"></i>Guard</span>
         <span class="legend-item"><i class="swatch" style="background:#f59e0b"></i>Shopkeeper</span>
         <span class="legend-item"><i class="swatch" style="background:#22d3ee"></i>Ground Loot</span>
-        <span class="legend-item"><i class="swatch" style="background:#4b5563"></i>Depleted Node</span>
+        <span class="legend-item"><i class="swatch" style="background:#facc15"></i>Bank Safe</span>
+        <span class="legend-item"><i class="swatch" style="background:#4ade80"></i>Guarded</span>
+        <span class="legend-item"><i class="swatch" style="background:#fb923c"></i>Borderlands</span>
       </div>
     </section>
 
     <aside>
-      <div class="section" style="max-height: 30%;">
-        <h2>Inhabitants <span id="inhabitantCount">0</span></h2>
-        <div id="inhabitantList" class="list"></div>
+      <div class="tab-bar">
+        <button class="tab-btn active" data-tab="live">Live World</button>
+        <button class="tab-btn" data-tab="chronicle">Notice Board</button>
+        <button class="tab-btn" data-tab="admin">Admin QC</button>
       </div>
-      <div class="section" style="max-height: 26%;">
-        <h2>Scripted NPCs & Loot <span id="npcCount">0</span></h2>
-        <div id="npcList" class="list"></div>
+
+      <!-- TAB 1: LIVE WORLD -->
+      <div id="tab-live" class="tab-pane active">
+        <div class="section" style="max-height: 29%;">
+          <h2>Inhabitants <span id="inhabitantCount">0</span></h2>
+          <div id="inhabitantList" class="list"></div>
+        </div>
+        <div class="section" style="max-height: 27%;">
+          <h2>NPCs &amp; Ground Loot <span id="npcCount">0</span></h2>
+          <div id="npcList" class="list"></div>
+        </div>
+        <div class="section grow">
+          <h2>Authoritative Event Log <span id="eventCount">0</span></h2>
+          <div id="eventList" class="list"></div>
+        </div>
       </div>
-      <div class="section grow">
-        <h2>Authoritative Event Log <span id="eventCount">0</span></h2>
-        <div id="eventList" class="list"></div>
+
+      <!-- TAB 2: VILLAGE NOTICE BOARD CHRONICLE -->
+      <div id="tab-chronicle" class="tab-pane">
+        <div class="section grow">
+          <h2>Ashbrook Village Notice Board <span id="chronicleCount">0</span></h2>
+          <p class="card-sub" style="margin-bottom: 10px;">
+            Optional diegetic plaza chronicle. Inhabitants only see these tallies if they walk up and interact with the Village Notice Board at (18, 18).
+          </p>
+          <div id="chronicleList" class="list"></div>
+        </div>
+      </div>
+
+      <!-- TAB 3: INVISIBLE ADMIN QC & WORLD SNAPSHOTS -->
+      <div id="tab-admin" class="tab-pane">
+        <!-- Snapshots -->
+        <div class="section">
+          <h2>Pre-Experiment Snapshots <button id="refreshSnapBtn" class="small">Refresh</button></h2>
+          <div class="form-row">
+            <input id="snapLabelInput" type="text" value="pre_experiment" placeholder="Snapshot label" style="flex:1;" />
+            <button id="createSnapBtn" class="primary">Take Snapshot</button>
+          </div>
+          <div id="snapStatus" class="status-msg">Take a SQLite backup snapshot before spawning test items or NPCs.</div>
+          <div id="snapshotList" class="list" style="max-height: 120px; margin-top: 8px;"></div>
+        </div>
+
+        <!-- Stealth Item Spawner -->
+        <div class="section">
+          <h2>Invisible Item Drop (QC) <span id="stealthIndicator" class="badge">pick tile</span></h2>
+          <div class="form-grid">
+            <div class="form-field">
+              <label>Item</label>
+              <select id="spawnItemSelect"></select>
+            </div>
+            <div class="form-field">
+              <label>Quantity</label>
+              <input id="spawnItemQty" type="number" min="1" value="1" />
+            </div>
+            <div class="form-field">
+              <label>Tile X</label>
+              <input id="qcTileX" type="number" min="0" value="15" />
+            </div>
+            <div class="form-field">
+              <label>Tile Y</label>
+              <input id="qcTileY" type="number" min="0" value="15" />
+            </div>
+          </div>
+          <div class="form-row">
+            <input id="spawnItemQcTag" type="text" placeholder="Optional hidden QC tag (e.g. iron_axe_v1)" style="flex:1;" />
+          </div>
+          <div class="form-row" style="justify-content: space-between;">
+            <label style="font-size:11.5px; color:var(--muted); display:flex; align-items:center; gap:5px; cursor:pointer;">
+              <input type="checkbox" id="itemRequireStealth" checked /> Require out-of-sight stealth
+            </label>
+            <button id="spawnItemBtn" class="primary">Spawn Item</button>
+          </div>
+          <div id="itemSpawnStatus" class="status-msg">Spawned items appear 100% ordinary to inhabitants (§11.3).</div>
+          <div id="qcTrackList" class="list" style="max-height: 110px; margin-top: 8px;"></div>
+        </div>
+
+        <!-- On-Demand NPC Spawner -->
+        <div class="section">
+          <h2>On-Demand NPC Spawner (QC)</h2>
+          <div class="form-grid">
+            <div class="form-field">
+              <label>Template</label>
+              <select id="spawnNpcTemplate">
+                <option value="goblin">goblin</option>
+                <option value="cow">cow</option>
+                <option value="guard">guard</option>
+                <option value="shopkeeper">shopkeeper</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label>Custom Name (optional)</label>
+              <input id="spawnNpcName" type="text" placeholder="e.g. Ironclad Raider" />
+            </div>
+            <div class="form-field">
+              <label>Max HP</label>
+              <input id="spawnNpcHp" type="number" min="1" placeholder="template default" />
+            </div>
+            <div class="form-field">
+              <label>Max Hit</label>
+              <input id="spawnNpcMaxHit" type="number" min="1" placeholder="template default" />
+            </div>
+            <div class="form-field">
+              <label>Attack Lvl</label>
+              <input id="spawnNpcAtk" type="number" min="1" placeholder="template default" />
+            </div>
+            <div class="form-field">
+              <label>Defense Lvl</label>
+              <input id="spawnNpcDef" type="number" min="1" placeholder="template default" />
+            </div>
+          </div>
+          <div class="form-row" style="justify-content: space-between;">
+            <label style="font-size:11.5px; color:var(--muted); display:flex; align-items:center; gap:5px; cursor:pointer;">
+              <input type="checkbox" id="npcAggressive" /> Aggressive
+            </label>
+            <label style="font-size:11.5px; color:var(--muted); display:flex; align-items:center; gap:5px; cursor:pointer;">
+              <input type="checkbox" id="npcRequireStealth" /> Require stealth
+            </label>
+            <button id="spawnNpcBtn" class="primary">Spawn NPC</button>
+          </div>
+          <div id="npcSpawnStatus" class="status-msg">Uses Tile (X, Y) above. Despawn any NPC from the Live World tab.</div>
+        </div>
       </div>
     </aside>
   </main>
@@ -228,6 +410,11 @@
       guard: '#94a3b8',
       shopkeeper: '#f59e0b',
     };
+    const ZONE_STYLES = {
+      bank_safe:   { fill: 'rgba(250, 204, 21, 0.14)', stroke: '#facc15' },
+      guarded:     { fill: 'rgba(74, 222, 128, 0.06)', stroke: 'rgba(74, 222, 128, 0.7)' },
+      borderlands: { fill: 'rgba(251, 146, 60, 0.04)', stroke: 'rgba(251, 146, 60, 0.55)' },
+    };
 
     const canvas = document.getElementById('mapCanvas');
     const ctx = canvas.getContext('2d');
@@ -245,10 +432,63 @@
     const npcCountEl = document.getElementById('npcCount');
     const eventListEl = document.getElementById('eventList');
     const eventCountEl = document.getElementById('eventCount');
+    const chronicleListEl = document.getElementById('chronicleList');
+    const chronicleCountEl = document.getElementById('chronicleCount');
     const hoverInfoEl = document.getElementById('hoverInfo');
+    const showZonesToggle = document.getElementById('showZonesToggle');
+    const showSightToggle = document.getElementById('showSightToggle');
+    const selectedTileBadge = document.getElementById('selectedTileBadge');
+    const stealthIndicator = document.getElementById('stealthIndicator');
+
+    const qcTileX = document.getElementById('qcTileX');
+    const qcTileY = document.getElementById('qcTileY');
+    const spawnItemSelect = document.getElementById('spawnItemSelect');
+    const spawnItemQty = document.getElementById('spawnItemQty');
+    const spawnItemQcTag = document.getElementById('spawnItemQcTag');
+    const itemRequireStealth = document.getElementById('itemRequireStealth');
+    const itemSpawnStatus = document.getElementById('itemSpawnStatus');
+    const qcTrackList = document.getElementById('qcTrackList');
+
+    const spawnNpcTemplate = document.getElementById('spawnNpcTemplate');
+    const spawnNpcName = document.getElementById('spawnNpcName');
+    const spawnNpcHp = document.getElementById('spawnNpcHp');
+    const spawnNpcMaxHit = document.getElementById('spawnNpcMaxHit');
+    const spawnNpcAtk = document.getElementById('spawnNpcAtk');
+    const spawnNpcDef = document.getElementById('spawnNpcDef');
+    const npcAggressive = document.getElementById('npcAggressive');
+    const npcRequireStealth = document.getElementById('npcRequireStealth');
+    const npcSpawnStatus = document.getElementById('npcSpawnStatus');
+
+    const snapLabelInput = document.getElementById('snapLabelInput');
+    const snapStatus = document.getElementById('snapStatus');
+    const snapshotList = document.getElementById('snapshotList');
 
     let state = null;
     let hoverTile = null;
+    let selectedTile = null;
+    let catalogPopulated = false;
+
+    // Sidebar tab switching
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
+        if (btn.dataset.tab === 'admin') {
+          loadSnapshots();
+          refreshStealthCheck();
+        }
+      });
+    });
+
+    function zoneAt(x, y) {
+      if (!state || !state.security_zones) return { level: 'lawless', name: 'Wilds' };
+      for (const z of state.security_zones) {
+        if (x >= z.x_min && x <= z.x_max && y >= z.y_min && y <= z.y_max) return z;
+      }
+      return { level: 'lawless', name: `Wilds of ${state.region_name}` };
+    }
 
     function renderMap() {
       if (!state) return;
@@ -262,6 +502,25 @@
           ctx.fillRect(x * tilePx, y * tilePx, tilePx, tilePx);
           ctx.strokeStyle = 'rgba(0,0,0,0.12)';
           ctx.strokeRect(x * tilePx, y * tilePx, tilePx, tilePx);
+        }
+      }
+
+      // Security zone boundaries (draw outermost -> innermost)
+      if (showZonesToggle.checked && state.security_zones) {
+        for (const z of [...state.security_zones].reverse()) {
+          const st = ZONE_STYLES[z.level];
+          if (!st) continue;
+          const rx = z.x_min * tilePx;
+          const ry = z.y_min * tilePx;
+          const rw = (z.x_max - z.x_min + 1) * tilePx;
+          const rh = (z.y_max - z.y_min + 1) * tilePx;
+          ctx.fillStyle = st.fill;
+          ctx.fillRect(rx, ry, rw, rh);
+          ctx.strokeStyle = st.stroke;
+          ctx.lineWidth = z.level === 'bank_safe' ? 2 : 1.5;
+          ctx.setLineDash(z.level === 'borderlands' ? [5, 4] : []);
+          ctx.strokeRect(rx + 1, ry + 1, rw - 2, rh - 2);
+          ctx.setLineDash([]);
         }
       }
 
@@ -296,7 +555,7 @@
       for (const loot of (state.ground_loot || [])) {
         const cx = loot.x * tilePx + tilePx / 2;
         const cy = loot.y * tilePx + tilePx / 2;
-        ctx.fillStyle = loot.is_public ? '#22d3ee' : '#f59e0b';
+        ctx.fillStyle = loot.qc_tag ? '#c084fc' : (loot.is_public ? '#22d3ee' : '#f59e0b');
         ctx.beginPath();
         ctx.moveTo(cx, cy - 5);
         ctx.lineTo(cx + 5, cy);
@@ -306,13 +565,29 @@
         ctx.fill();
       }
 
+      // Inhabitant sightlines (Chebyshev 12-tile inspect square) for stealth QC placement
+      if (showSightToggle.checked) {
+        for (const ent of state.entities) {
+          if (ent.kind === 'npc') continue;
+          const sx = Math.max(0, ent.x - 12) * tilePx;
+          const sy = Math.max(0, ent.y - 12) * tilePx;
+          const ex = Math.min(state.width, ent.x + 13) * tilePx;
+          const ey = Math.min(state.height, ent.y + 13) * tilePx;
+          ctx.fillStyle = 'rgba(192, 132, 252, 0.08)';
+          ctx.fillRect(sx, sy, ex - sx, ey - sy);
+          ctx.strokeStyle = 'rgba(192, 132, 252, 0.45)';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(sx, sy, ex - sx, ey - sy);
+        }
+      }
+
       // Day/night ambient tint
       const phase = state.world_time.phase;
       if (phase === 'night') {
-        ctx.fillStyle = 'rgba(10, 18, 42, 0.36)';
+        ctx.fillStyle = 'rgba(10, 18, 42, 0.34)';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
       } else if (phase === 'dusk' || phase === 'dawn') {
-        ctx.fillStyle = 'rgba(120, 62, 24, 0.16)';
+        ctx.fillStyle = 'rgba(120, 62, 24, 0.14)';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
       }
 
@@ -336,11 +611,10 @@
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = ent.in_combat ? '#ef4444' : '#ffffff';
-        ctx.lineWidth = ent.in_combat ? 2.2 : 1.3;
+        ctx.strokeStyle = ent.is_outlaw ? '#ef4444' : (ent.in_combat ? '#f97316' : '#ffffff');
+        ctx.lineWidth = (ent.is_outlaw || ent.in_combat) ? 2.4 : 1.3;
         ctx.stroke();
 
-        // HP bar when damaged
         if (ent.hp < ent.max_hp) {
           const bw = tilePx * 0.9;
           const bx = cx - bw / 2;
@@ -351,21 +625,39 @@
           ctx.fillRect(bx, by, bw * Math.max(0, ent.hp / ent.max_hp), 3.5);
         }
 
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = ent.is_outlaw ? '#fca5a5' : '#ffffff';
         ctx.font = 'bold 9.5px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(ent.name, cx, cy - r - (ent.hp < ent.max_hp ? 8 : 3));
+        const tag = ent.is_outlaw ? `☠ ${ent.name}` : ent.name;
+        ctx.fillText(tag, cx, cy - r - (ent.hp < ent.max_hp ? 8 : 3));
+      }
+
+      if (selectedTile) {
+        ctx.strokeStyle = '#c084fc';
+        ctx.lineWidth = 2.2;
+        ctx.strokeRect(selectedTile.x * tilePx + 1, selectedTile.y * tilePx + 1, tilePx - 2, tilePx - 2);
       }
 
       if (hoverTile) {
         ctx.strokeStyle = '#facc15';
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 1.8;
         ctx.strokeRect(hoverTile.x * tilePx + 1, hoverTile.y * tilePx + 1, tilePx - 2, tilePx - 2);
       }
     }
 
+    function populateCatalogOnce() {
+      if (catalogPopulated || !state || !state.item_catalog) return;
+      catalogPopulated = true;
+      const entries = Object.entries(state.item_catalog).sort((a, b) => a[1].name.localeCompare(b[1].name));
+      spawnItemSelect.innerHTML = entries
+        .map(([id, info]) => `<option value="${id}">${info.name} (${id})</option>`)
+        .join('');
+    }
+
     function renderPanels() {
       if (!state) return;
+      populateCatalogOnce();
+
       worldTimeEl.textContent = state.world_time.formatted;
       tickNumEl.textContent = state.tick.toLocaleString();
       clientCountEl.textContent = String(state.connected_clients);
@@ -389,25 +681,34 @@
       if (inhabitants.length === 0) {
         inhabitantListEl.innerHTML = '<div class="card"><div class="card-sub">No inhabitants active yet. Connect Godot 4 or wait for Stage 3 agents.</div></div>';
       } else {
-        inhabitantListEl.innerHTML = inhabitants.map(ent => `
-          <div class="card">
-            <div class="card-top">
-              <span class="card-name">${ent.name}</span>
-              <span class="badge">${ent.processing_tier}</span>
+        inhabitantListEl.innerHTML = inhabitants.map(ent => {
+          const z = zoneAt(ent.x, ent.y);
+          const flags = [];
+          if (ent.is_outlaw) flags.push(`<span class="badge danger">OUTLAW ${ent.outlaw_ticks_remaining}t</span>`);
+          if (ent.bank_cooldown_ticks_remaining > 0) flags.push(`<span class="badge paused">Bank CD ${ent.bank_cooldown_ticks_remaining}t</span>`);
+          return `
+            <div class="card">
+              <div class="card-top">
+                <span class="card-name">${ent.name}</span>
+                <div style="display:flex;gap:4px;">${flags.join('')}<span class="badge">${ent.processing_tier}</span></div>
+              </div>
+              <div class="card-sub">kind=${ent.kind} | (${ent.x}, ${ent.y}) [${z.level}]</div>
+              <div class="card-sub">HP ${ent.hp}/${ent.max_hp} | Lvl ${ent.total_level} | Bag ${ent.inventory_count}/28 | Bank ${ent.bank_count}</div>
+              <div class="card-sub">activity=${ent.activity} | ${ent.connected ? 'online' : 'offline'}</div>
             </div>
-            <div class="card-sub">kind=${ent.kind} | mode=${ent.mortality_mode} | (${ent.x}, ${ent.y})</div>
-            <div class="card-sub">HP ${ent.hp}/${ent.max_hp} | Total Lvl ${ent.total_level} | Bag ${ent.inventory_count}/28 | Bank ${ent.bank_count}</div>
-            <div class="card-sub">activity=${ent.activity} | ${ent.connected ? 'online' : 'offline'}</div>
-          </div>
-        `).join('');
+          `;
+        }).join('');
       }
 
       npcCountEl.textContent = `${npcs.length} NPCs • ${lootList.length} Loot`;
       const npcCards = npcs.map(npc => `
         <div class="card">
           <div class="card-top">
-            <span class="card-name">${npc.name}</span>
-            <span class="badge">${npc.visual_role}</span>
+            <span class="card-name">${npc.name} ${npc.is_admin_spawned ? '<span class="badge qc">QC</span>' : ''}</span>
+            <div style="display:flex;gap:4px;align-items:center;">
+              <span class="badge">${npc.visual_role}</span>
+              <button class="small danger" onclick="despawnNpc('${npc.id}')">Despawn</button>
+            </div>
           </div>
           <div class="card-sub">(${npc.x}, ${npc.y}) | HP ${npc.hp}/${npc.max_hp} | ${npc.activity}</div>
         </div>
@@ -416,9 +717,12 @@
         <div class="card">
           <div class="card-top">
             <span class="card-name">${l.name} ×${l.quantity}</span>
-            <span class="badge">${l.is_public ? 'public' : `locked ${l.public_in_ticks}t`}</span>
+            <div style="display:flex;gap:4px;">
+              ${l.qc_tag ? `<span class="badge qc">QC:${l.qc_tag}</span>` : ''}
+              <span class="badge">${l.is_public ? 'public' : `locked ${l.public_in_ticks}t`}</span>
+            </div>
           </div>
-          <div class="card-sub">Ground loot at (${l.x}, ${l.y})</div>
+          <div class="card-sub">Ground loot at (${l.x}, ${l.y}) • ${l.source_kind}</div>
         </div>
       `);
       npcListEl.innerHTML = [...lootCards, ...npcCards].join('');
@@ -426,26 +730,209 @@
       const events = [...state.recent_events].reverse();
       eventCountEl.textContent = String(events.length);
       eventListEl.innerHTML = events.map(ev => {
-        const cls = ev.event_type.includes('combat') || ev.event_type.includes('defeated')
-          ? 'combat'
-          : (ev.event_type === 'skill_level_up' ? 'level' : '');
+        const cls = ev.event_type.startsWith('admin_')
+          ? 'admin'
+          : (ev.event_type.includes('combat') || ev.event_type.includes('defeated') || ev.event_type === 'outlaw_flagged'
+            ? 'combat'
+            : (ev.event_type === 'skill_level_up' ? 'level' : ''));
         return `<div class="event-row ${cls}"><span class="tick">[T${ev.tick}]</span>${ev.summary}</div>`;
       }).join('');
+
+      // Chronicle tab
+      const chronicle = state.chronicle || [];
+      chronicleCountEl.textContent = String(chronicle.length);
+      if (chronicle.length === 0) {
+        chronicleListEl.innerHTML = '<div class="card"><div class="card-sub">The chalk slate is freshly wiped—no standout village tales or blunders yet!</div></div>';
+      } else {
+        chronicleListEl.innerHTML = chronicle.map(c => `
+          <div class="card">
+            <div class="card-top">
+              <span class="card-name">${c.title}</span>
+              <span class="badge live">${c.holder_name}</span>
+            </div>
+            <div class="card-sub">${c.blurb}</div>
+          </div>
+        `).join('');
+      }
+
+      // QC tracked items
+      const tracked = state.qc_tracked_items || [];
+      if (tracked.length === 0) {
+        qcTrackList.innerHTML = '';
+      } else {
+        qcTrackList.innerHTML = tracked.map(t => `
+          <div class="card">
+            <div class="card-top">
+              <span class="card-name">${t.item_name} ×${t.quantity}</span>
+              <span class="badge qc">${t.qc_tag}: ${t.status}</span>
+            </div>
+            <div class="card-sub">Spawn (${t.spawn_x},${t.spawn_y}) T${t.spawned_tick}${t.holder_name ? ` → ${t.holder_name} (T${t.picked_up_tick})` : ''}</div>
+          </div>
+        `).join('');
+      }
     }
 
     function updateHoverText() {
       if (!state || !hoverTile) return;
       const { x, y } = hoverTile;
       const ch = state.terrain_rows[y]?.[x];
+      const z = zoneAt(x, y);
       const obj = state.objects.find(o => o.x === x && o.y === y);
       const ent = state.entities.find(e => e.x === x && e.y === y);
       const loot = (state.ground_loot || []).find(l => l.x === x && l.y === y);
-      const parts = [`Tile (${x}, ${y}) [${ch}]`];
+      const parts = [`Tile (${x}, ${y}) [${ch}] • ${z.name} (${z.level})`];
       if (obj) parts.push(`${obj.name} (${obj.available ? obj.kind : 'depleted'})`);
-      if (loot) parts.push(`Loot: ${loot.name} x${loot.quantity}`);
+      if (loot) parts.push(`Loot: ${loot.name} x${loot.quantity}${loot.qc_tag ? ` [QC:${loot.qc_tag}]` : ''}`);
       if (ent) parts.push(`${ent.name} (${ent.kind}, HP ${ent.hp}/${ent.max_hp}, ${ent.activity})`);
       hoverInfoEl.textContent = parts.join(' — ');
     }
+
+    async function refreshStealthCheck() {
+      const x = Number(qcTileX.value);
+      const y = Number(qcTileY.value);
+      if (Number.isNaN(x) || Number.isNaN(y)) return;
+      try {
+        const res = await fetch(`/observer/api/admin/sightline?x=${x}&y=${y}`);
+        if (!res.ok) {
+          stealthIndicator.textContent = 'invalid tile';
+          stealthIndicator.className = 'badge danger';
+          return;
+        }
+        const data = await res.json();
+        if (!data.walkable) {
+          stealthIndicator.textContent = 'blocked tile';
+          stealthIndicator.className = 'badge danger';
+        } else if (data.stealth_safe) {
+          stealthIndicator.textContent = `stealth safe (${data.security_zone})`;
+          stealthIndicator.className = 'badge live';
+        } else {
+          const names = data.observed_by.map(o => `${o.name} (${o.distance}t)`).join(', ');
+          stealthIndicator.textContent = `seen by ${names}`;
+          stealthIndicator.className = 'badge paused';
+        }
+      } catch (_) {}
+    }
+
+    async function loadSnapshots() {
+      const res = await fetch('/observer/api/admin/snapshots');
+      const data = await res.json();
+      const snaps = data.snapshots || [];
+      if (snaps.length === 0) {
+        snapshotList.innerHTML = '<div class="card"><div class="card-sub">No snapshots saved yet.</div></div>';
+        return;
+      }
+      snapshotList.innerHTML = snaps.map(s => `
+        <div class="card">
+          <div class="card-top">
+            <span class="card-name">${s.name}</span>
+            <button class="small danger" onclick="restoreSnapshot('${s.filename}')">Restore</button>
+          </div>
+          <div class="card-sub">Tick ${s.tick ?? '?'} • ${(s.size_bytes / 1024).toFixed(1)} KB • ${s.filename}</div>
+        </div>
+      `).join('');
+    }
+
+    window.despawnNpc = async (npcId) => {
+      await fetch(`/observer/api/admin/npc/${encodeURIComponent(npcId)}`, { method: 'DELETE' });
+    };
+
+    window.restoreSnapshot = async (filename) => {
+      if (!confirm(`Restore world to snapshot "${filename}"? Unsaved progress since this snapshot will be rolled back.`)) return;
+      snapStatus.textContent = `Restoring ${filename}...`;
+      snapStatus.className = 'status-msg';
+      const res = await fetch('/observer/api/admin/snapshots/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        snapStatus.textContent = `Restored ${filename} (Tick ${data.tick} — ${data.world_time}).`;
+        snapStatus.className = 'status-msg ok';
+      } else {
+        snapStatus.textContent = data.detail || 'Restore failed.';
+        snapStatus.className = 'status-msg err';
+      }
+    };
+
+    document.getElementById('createSnapBtn').addEventListener('click', async () => {
+      const label = snapLabelInput.value.trim() || 'pre_experiment';
+      snapStatus.textContent = 'Saving SQLite online backup snapshot...';
+      snapStatus.className = 'status-msg';
+      const res = await fetch('/observer/api/admin/snapshots', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        snapStatus.textContent = `Saved snapshot "${data.snapshot.filename}" at tick ${data.snapshot.tick}.`;
+        snapStatus.className = 'status-msg ok';
+        loadSnapshots();
+      } else {
+        snapStatus.textContent = data.detail || 'Snapshot failed.';
+        snapStatus.className = 'status-msg err';
+      }
+    });
+
+    document.getElementById('refreshSnapBtn').addEventListener('click', loadSnapshots);
+
+    document.getElementById('spawnItemBtn').addEventListener('click', async () => {
+      const body = {
+        item_id: spawnItemSelect.value,
+        quantity: Number(spawnItemQty.value) || 1,
+        x: Number(qcTileX.value),
+        y: Number(qcTileY.value),
+        qc_tag: spawnItemQcTag.value.trim() || null,
+        require_stealth: itemRequireStealth.checked,
+      };
+      const res = await fetch('/observer/api/admin/spawn_item', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        itemSpawnStatus.textContent = `Placed ${data.loot.name} x${data.loot.quantity} at (${body.x}, ${body.y}).`;
+        itemSpawnStatus.className = 'status-msg ok';
+      } else {
+        itemSpawnStatus.textContent = data.detail || 'Spawn failed.';
+        itemSpawnStatus.className = 'status-msg err';
+      }
+    });
+
+    document.getElementById('spawnNpcBtn').addEventListener('click', async () => {
+      const body = {
+        x: Number(qcTileX.value),
+        y: Number(qcTileY.value),
+        template: spawnNpcTemplate.value,
+        name: spawnNpcName.value.trim() || null,
+        max_hp: spawnNpcHp.value ? Number(spawnNpcHp.value) : null,
+        max_hit: spawnNpcMaxHit.value ? Number(spawnNpcMaxHit.value) : null,
+        attack_lvl: spawnNpcAtk.value ? Number(spawnNpcAtk.value) : null,
+        defense_lvl: spawnNpcDef.value ? Number(spawnNpcDef.value) : null,
+        aggressive: npcAggressive.checked,
+        require_stealth: npcRequireStealth.checked,
+      };
+      const res = await fetch('/observer/api/admin/spawn_npc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        npcSpawnStatus.textContent = `Spawned "${data.npc.name}" (HP ${data.npc.max_hp}) at (${body.x}, ${body.y}).`;
+        npcSpawnStatus.className = 'status-msg ok';
+      } else {
+        npcSpawnStatus.textContent = data.detail || 'NPC spawn failed.';
+        npcSpawnStatus.className = 'status-msg err';
+      }
+    });
+
+    qcTileX.addEventListener('change', refreshStealthCheck);
+    qcTileY.addEventListener('change', refreshStealthCheck);
+    showZonesToggle.addEventListener('change', renderMap);
+    showSightToggle.addEventListener('change', renderMap);
 
     canvas.addEventListener('mousemove', (ev) => {
       if (!state) return;
@@ -459,9 +946,26 @@
       }
     });
 
+    canvas.addEventListener('click', (ev) => {
+      if (!state) return;
+      const rect = canvas.getBoundingClientRect();
+      const x = Math.floor(((ev.clientX - rect.left) / rect.width) * state.width);
+      const y = Math.floor(((ev.clientY - rect.top) / rect.height) * state.height);
+      if (x >= 0 && x < state.width && y >= 0 && y < state.height) {
+        selectedTile = { x, y };
+        qcTileX.value = x;
+        qcTileY.value = y;
+        const z = zoneAt(x, y);
+        selectedTileBadge.textContent = `Selected (${x}, ${y}) • ${z.level}`;
+        selectedTileBadge.className = 'badge qc';
+        refreshStealthCheck();
+        renderMap();
+      }
+    });
+
     canvas.addEventListener('mouseleave', () => {
       hoverTile = null;
-      hoverInfoEl.textContent = 'Hover any tile, resource, NPC, loot pile, or inhabitant to inspect authoritative state.';
+      hoverInfoEl.textContent = 'Hover any tile to inspect; click a tile to target it in Admin QC.';
       renderMap();
     });
 

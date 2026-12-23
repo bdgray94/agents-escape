@@ -6,6 +6,35 @@
   "width": 32,
   "height": 32,
   "spawn_tile": { "x": 15, "y": 15 },
+  "security_zones": [
+    {
+      "id": "zone_ashbrook_bank",
+      "name": "Ashbrook Bank Sanctuary",
+      "level": "bank_safe",
+      "x_min": 10,
+      "y_min": 11,
+      "x_max": 12,
+      "y_max": 13
+    },
+    {
+      "id": "zone_ashbrook_village",
+      "name": "Ashbrook Village",
+      "level": "guarded",
+      "x_min": 9,
+      "y_min": 10,
+      "x_max": 20,
+      "y_max": 20
+    },
+    {
+      "id": "zone_ashbrook_outskirts",
+      "name": "Ashbrook Outskirts",
+      "level": "borderlands",
+      "x_min": 5,
+      "y_min": 6,
+      "x_max": 24,
+      "y_max": 24
+    }
+  ],
   "tile_legend": {
     ".": { "type": "grass", "walkable": true, "move_cost": 1.0 },
     "p": { "type": "dirt_path", "walkable": true, "move_cost": 0.85 },
@@ -131,9 +160,9 @@
       "y": 18,
       "blocks_movement": true,
       "interact_range": 2,
-      "tags": ["notes", "social"],
-      "description": "A cork-and-pine board sheltered by an overhang where inhabitants may eventually pin written records and trade notices.",
-      "interact_message": "The notice board is currently blank, waiting for the village's first written records."
+      "tags": ["notes", "social", "chronicle"],
+      "description": "A weathered cork-and-pine board under an awning where Ashbrook's lighthearted village tallies and humorous deeds are chalked up.",
+      "interact_message": "You glance over the Village Notice Board."
     },
     {
       "id": "obj_lantern_nw",

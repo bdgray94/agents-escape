@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
@@ -17,6 +17,52 @@ OBSERVER_HTML_PATH = Path(__file__).resolve().parents[1] / "observer_ui" / "inde
 
 class TimeScalePayload(BaseModel):
     time_scale: float = Field(ge=1.0, le=1440.0)
+
+
+class AdminSpawnItemPayload(BaseModel):
+    item_id: str = Field(min_length=1, max_length=64)
+    quantity: int = Field(default=1, ge=1, le=100000)
+    x: int
+    y: int
+    despawn_ticks: int | None = Field(default=None, ge=10, le=1_000_000)
+    qc_tag: str | None = Field(default=None, max_length=64)
+    require_stealth: bool = False
+
+
+class AdminDropEntryPayload(BaseModel):
+    item_id: str = Field(min_length=1, max_length=64)
+    min_qty: int = Field(default=1, ge=1)
+    max_qty: int = Field(default=1, ge=1)
+    chance: float = Field(default=1.0, ge=0.0, le=1.0)
+
+
+class AdminSpawnNpcPayload(BaseModel):
+    x: int
+    y: int
+    template: str | None = Field(default=None, max_length=32)
+    name: str | None = Field(default=None, max_length=64)
+    max_hp: int | None = Field(default=None, ge=1, le=10000)
+    attack_lvl: int | None = Field(default=None, ge=1, le=99)
+    defense_lvl: int | None = Field(default=None, ge=1, le=99)
+    max_hit: int | None = Field(default=None, ge=1, le=500)
+    attack_speed_ticks: int | None = Field(default=None, ge=1, le=30)
+    behavior: str | None = Field(default=None, pattern="^(wander|patrol|stationary)$")
+    wander_radius: int | None = Field(default=None, ge=0, le=15)
+    aggressive: bool | None = None
+    aggro_radius: int | None = Field(default=None, ge=1, le=15)
+    combat_capable: bool | None = None
+    respawn_ticks: int | None = Field(default=0, ge=0, le=10000)
+    description: str | None = Field(default=None, max_length=256)
+    drops: list[AdminDropEntryPayload] | None = None
+    require_stealth: bool = False
+
+
+class CreateSnapshotPayload(BaseModel):
+    label: str = Field(default="pre_experiment", max_length=48)
+
+
+class RestoreSnapshotPayload(BaseModel):
+    filename: str = Field(min_length=1, max_length=128)
 
 
 class ObserverHub:
@@ -63,7 +109,7 @@ def create_observer_app(
     Create the strictly isolated Observer Mode ASGI app (§11.2–11.3).
     Runs on its own port (default 8766) with zero leakage to players or AI agents.
     """
-    app = FastAPI(title="Agent's Escape — Observer Interface", version="0.1.0")
+    app = FastAPI(title="Agent's Escape — Observer Interface", version="0.2.5")
     hub = ObserverHub(engine, game_manager)
 
     @app.get("/", response_class=HTMLResponse)
@@ -74,6 +120,10 @@ def create_observer_app(
     @app.get("/observer/api/state")
     async def observer_state() -> dict[str, Any]:
         return engine.build_observer_snapshot(game_manager.connected_count).model_dump()
+
+    @app.get("/observer/api/chronicle")
+    async def observer_chronicle() -> dict[str, Any]:
+        return {"entries": [c.model_dump() for c in engine.build_chronicle()]}
 
     @app.post("/observer/api/pause")
     async def pause_sim() -> dict[str, Any]:
@@ -99,6 +149,94 @@ def create_observer_app(
         await engine.save_checkpoint()
         await hub.broadcast_now()
         return {"saved": True, "tick": engine.current_tick}
+
+    # ------------------------------------------------------------------
+    # Stage 2.5: Isolated Admin QC Tools & World Snapshots (§11.2–11.3)
+    # ------------------------------------------------------------------
+    @app.get("/observer/api/admin/sightline")
+    async def admin_sightline(x: int = Query(...), y: int = Query(...)) -> dict[str, Any]:
+        try:
+            return engine.check_tile_sightline(x, y)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/observer/api/admin/spawn_item")
+    async def admin_spawn_item(body: AdminSpawnItemPayload) -> dict[str, Any]:
+        try:
+            res = engine.admin_spawn_item(
+                item_id=body.item_id,
+                quantity=body.quantity,
+                x=body.x,
+                y=body.y,
+                despawn_ticks=body.despawn_ticks,
+                qc_tag=body.qc_tag,
+                require_stealth=body.require_stealth,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        await hub.broadcast_now()
+        return res
+
+    @app.post("/observer/api/admin/spawn_npc")
+    async def admin_spawn_npc(body: AdminSpawnNpcPayload) -> dict[str, Any]:
+        try:
+            res = engine.admin_spawn_npc(
+                x=body.x,
+                y=body.y,
+                template=body.template,
+                name=body.name,
+                max_hp=body.max_hp,
+                attack_lvl=body.attack_lvl,
+                defense_lvl=body.defense_lvl,
+                max_hit=body.max_hit,
+                attack_speed_ticks=body.attack_speed_ticks,
+                behavior=body.behavior,
+                wander_radius=body.wander_radius,
+                aggressive=body.aggressive,
+                aggro_radius=body.aggro_radius,
+                combat_capable=body.combat_capable,
+                respawn_ticks=body.respawn_ticks,
+                description=body.description,
+                drops=[d.model_dump() for d in body.drops] if body.drops is not None else None,
+                require_stealth=body.require_stealth,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        await hub.broadcast_now()
+        return res
+
+    @app.delete("/observer/api/admin/npc/{npc_id}")
+    async def admin_despawn_npc(npc_id: str) -> dict[str, Any]:
+        try:
+            res = await engine.admin_despawn_npc(npc_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        await hub.broadcast_now()
+        return res
+
+    @app.get("/observer/api/admin/snapshots")
+    async def list_snapshots() -> dict[str, Any]:
+        return {"snapshots": engine.list_world_snapshots()}
+
+    @app.post("/observer/api/admin/snapshots")
+    async def create_snapshot(body: CreateSnapshotPayload) -> dict[str, Any]:
+        meta = await engine.create_world_snapshot(label=body.label)
+        await hub.broadcast_now()
+        return {"snapshot": meta, "snapshots": engine.list_world_snapshots()}
+
+    @app.post("/observer/api/admin/snapshots/restore")
+    async def restore_snapshot(body: RestoreSnapshotPayload) -> dict[str, Any]:
+        try:
+            res = await engine.restore_world_snapshot(body.filename)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        await game_manager.resync_all_clients()
+        await hub.broadcast_now()
+        return res
 
     @app.websocket("/observer/ws")
     async def observer_ws(websocket: WebSocket) -> None:

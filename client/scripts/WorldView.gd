@@ -18,6 +18,7 @@ const TILE_SIZE: float = 40.0
 var map_width: int = 0
 var map_height: int = 0
 var terrain_rows: Array = []
+var security_zones: Array = []
 var objects_by_coord: Dictionary = {}
 var objects_by_id: Dictionary = {}
 var objects_list: Array = []
@@ -43,6 +44,7 @@ func load_world_init(payload: Dictionary) -> void:
 	map_height = int(payload.get("height", 0))
 	tick_duration_sec = maxf(0.05, float(payload.get("tick_duration_ms", 600)) / 1000.0)
 	terrain_rows = payload.get("terrain_rows", [])
+	security_zones = payload.get("security_zones", [])
 
 	var world_time: Dictionary = payload.get("world_time", {})
 	_day_phase = str(world_time.get("phase", "day"))
@@ -100,6 +102,7 @@ func _apply_entities(entity_list: Array, snap: bool) -> void:
 			"hp": int(raw_ent.get("hp", 10)),
 			"max_hp": int(raw_ent.get("max_hp", 10)),
 			"in_combat": bool(raw_ent.get("in_combat", false)),
+			"is_outlaw": bool(raw_ent.get("is_outlaw", false)),
 			"activity": str(raw_ent.get("activity", "idle")),
 			"path_remaining": raw_ent.get("path_remaining", []),
 		}
@@ -261,6 +264,18 @@ func _draw() -> void:
 			else:
 				draw_rect(rect, Color(0, 0, 0, 0.06), false, 1.0)
 
+	# 1b. Subtle golden sanctuary trim on bank_safe floor
+	for zone in security_zones:
+		if str(zone.get("level", "")) == "bank_safe":
+			var zrect := Rect2(
+				int(zone["x_min"]) * TILE_SIZE,
+				int(zone["y_min"]) * TILE_SIZE,
+				(int(zone["x_max"]) - int(zone["x_min"]) + 1) * TILE_SIZE,
+				(int(zone["y_max"]) - int(zone["y_min"]) + 1) * TILE_SIZE
+			)
+			draw_rect(zrect, Color(0.98, 0.82, 0.28, 0.08), true)
+			draw_rect(zrect, Color(0.98, 0.82, 0.28, 0.45), false, 2.0)
+
 	# 2. World objects (active or depleted)
 	for obj in objects_list:
 		_draw_world_object(obj)
@@ -312,14 +327,15 @@ func _draw() -> void:
 		var is_self: bool = (str(ent["id"]) == self_entity_id)
 		var role: String = str(ent["visual_role"])
 		var in_combat: bool = bool(ent["in_combat"])
+		var is_outlaw: bool = bool(ent.get("is_outlaw", false))
 
 		draw_circle(pos + Vector2(0, 6), 11.5, Color(0, 0, 0, 0.34))
 		var body_color := _role_color(role, is_self)
 		var body_radius := 12.5 if role == "inhabitant" else 11.0
 		draw_circle(pos, body_radius, body_color)
 
-		var outline_color := Color(0.98, 0.32, 0.30) if in_combat else Color(0.96, 0.97, 1.0, 0.88)
-		draw_arc(pos, body_radius, 0.0, TAU, 24, outline_color, 2.4 if in_combat else 1.8)
+		var outline_color := Color(0.96, 0.22, 0.22) if is_outlaw else (Color(0.98, 0.48, 0.24) if in_combat else Color(0.96, 0.97, 1.0, 0.88))
+		draw_arc(pos, body_radius, 0.0, TAU, 24, outline_color, 2.8 if (in_combat or is_outlaw) else 1.8)
 
 		var facing_vec := _facing_to_vec(str(ent["facing"]))
 		draw_circle(pos + facing_vec * 7.0, 2.8, Color(0.98, 0.92, 0.72))
@@ -336,11 +352,12 @@ func _draw() -> void:
 			draw_rect(Rect2(bx, by, bw * clampf(float(hp) / float(max_hp), 0.0, 1.0), 4.5), Color(0.20, 0.86, 0.38, 0.95), true)
 			label_y = pos.y - 26.0
 
-		var label := str(ent["name"])
+		var label := ("%s [Outlaw]" % str(ent["name"])) if is_outlaw else str(ent["name"])
 		var text_size := font.get_string_size(label, HORIZONTAL_ALIGNMENT_CENTER, -1, 12)
 		var label_pos := Vector2(pos.x - text_size.x * 0.5, label_y)
+		var label_col := Color(1.0, 0.62, 0.62) if is_outlaw else Color(0.98, 0.95, 0.85)
 		draw_string(font, label_pos + Vector2(1, 1), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0, 0, 0, 0.85))
-		draw_string(font, label_pos, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.98, 0.95, 0.85))
+		draw_string(font, label_pos, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, label_col)
 
 	# 7. Subtle day/night ambient tint
 	var world_rect := Rect2(0, 0, map_width * TILE_SIZE, map_height * TILE_SIZE)
@@ -411,6 +428,13 @@ func _draw_world_object(obj: Dictionary) -> void:
 			draw_rect(Rect2(center.x - 12, center.y - 9, 24, 18), Color(0.50, 0.32, 0.16), true)
 			draw_rect(Rect2(center.x - 12, center.y - 9, 24, 18), Color(0.92, 0.74, 0.24), false, 2.0)
 			draw_rect(Rect2(center.x - 3, center.y - 3, 6, 6), Color(0.96, 0.82, 0.32), true)
+		"notice_board":
+			draw_rect(Rect2(center.x - 13, center.y - 10, 26, 16), Color(0.42, 0.26, 0.14), true)
+			draw_rect(Rect2(center.x - 10, center.y - 7, 20, 10), Color(0.72, 0.56, 0.36), true)
+			draw_rect(Rect2(center.x - 8, center.y - 5, 6, 6), Color(0.98, 0.95, 0.84), true)
+			draw_rect(Rect2(center.x + 1, center.y - 6, 7, 5), Color(0.96, 0.90, 0.72), true)
+			draw_rect(Rect2(center.x - 10, center.y + 6, 4, 8), Color(0.36, 0.22, 0.11), true)
+			draw_rect(Rect2(center.x + 6, center.y + 6, 4, 8), Color(0.36, 0.22, 0.11), true)
 		"anvil":
 			draw_rect(Rect2(center.x - 11, center.y - 6, 22, 12), Color(0.32, 0.36, 0.42), true)
 			draw_rect(Rect2(center.x - 6, center.y + 4, 12, 6), Color(0.24, 0.27, 0.31), true)

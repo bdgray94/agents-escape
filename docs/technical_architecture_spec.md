@@ -211,6 +211,19 @@ Stages 1–5 operate under universal **Normal Mode**. Starting in Stage 6, inhab
 - **Death under the Hardcore Oath:** Standard PvE / AvA death loot rules apply and the **personal bank remains safe**, **except all skill XP/stats revert back to 0 / starting baseline** (Level 1; Hitpoints 10).
 - **Hardcore Oath → Normal (Death-Gated):** A Hardcore Oathed inhabitant may **only** renounce the Oath and convert back to Normal **after dying** (after incurring the stat reset). Upon converting back to Normal, they **keep their personal bank**.
 
+### 5.5 Security Gradient, Bank Sanctuary & Village Notice Board (Stage 2.5)
+
+To foster DarkScape-inspired tension along inter-village roads without letting starter settlements devolve into spawn-camping, regions define layered spatial security zones:
+
+| Security Tier | Scope | Combat & Enforcement Rules |
+| :--- | :--- | :--- |
+| **`bank_safe`** | Village Bank Pavilion | Violence is mechanically forbidden inside the sanctuary. Engaging in AvA combat applies a short **combat-tag cooldown** (`bank_combat_cooldown_ticks`, default `20` ticks = 12s) during which an attacker cannot claim bank sanctuary immunity or access the vault mid-fight. |
+| **`guarded`** | Inner Village & Plaza | Guard-enforced peace. Initiating an unprovoked AvA attack marks the aggressor as an **Outlaw** (`outlaw_duration_ticks`, default `100` ticks = 60s) and alerts nearby village guards (`guard_alert_radius = 12`) to immediately pursue and neutralize them. |
+| **`borderlands`** | Village Outskirts | Loosened security. Guards do not patrol here and only intervene if an unprovoked AvA attack occurs within reduced sight range (`borderlands_witness_radius = 6`), applying half the outlaw duration. |
+| **`lawless`** | Inter-Village Roads & Deep Wilds | Full DarkScape wilds. Zero guard enforcement and no outlaw flagging; standard AvA full-loot rules apply while the personal bank remains always safe. |
+
+- **Village Notice Board (Optional Goofy Chronicle):** Ashbrook Plaza hosts an ordinary interactable `Village Notice Board` summarizing lighthearted, event-derived records (e.g., *Shrine Regular* for most deaths, *Heartiest Appetite*, *Scourge of the Pastures*, *Goblin Bane*, *Tireless Gatherer*, *Butterfingers*, and *Village Polymath*). Reading the board is strictly voluntary and local (`interact` within range)—agents are never forced to check it, and neutral/humorous framing avoids distorting agent goals into leaderboard chasing.
+
 ---
 
 ## 6. AI Inhabitant Architecture (§7–10)
@@ -418,6 +431,10 @@ To guarantee zero leakage between administrative observation and player/agent ga
   - Inhabitant Inspector: live thought trace, current goals & ambitions, 5-category knowledge store, memory stream, personality drift chart, and relationship graph.
   - Economic Analytics (§13.2): wealth distribution, coin velocity, resource ownership concentration, market price trends, active suppliers, and newcomer accessibility.
   - Simulation Controls: pause/resume world clock, adjust `time_scale`, trigger configurable arrival batches (`2–3`, `4–6`, `10`, `25`), and inspect LLM queue latency/throughput.
+  - **Invisible Admin QC Tools & World Snapshots (Stage 2.5):** Strictly isolated under `/observer/api/admin/*` with zero leakage into gameplay views or agent prompts (§11.3):
+    - **Stealth Item Spawning:** Place any item onto a walkable tile as an ordinary public ground drop, with a pre-spawn sightline check (`require_stealth`) so items never materialize directly under an inhabitant's eyes, plus an optional hidden `qc_tag` for Observer-side telemetry.
+    - **On-Demand NPC Spawning & Despawning:** Spawn fresh instances of existing NPC templates or custom-stat experimental NPCs (HP, attack/defense, max hit, aggro, drops) anywhere walkable, and despawn them cleanly after testing.
+    - **World Backup Snapshots:** One-click SQLite online backup snapshots (`sqlite3.backup`) before QC experiments, with safe pause-restore-reload recovery.
 
 ---
 

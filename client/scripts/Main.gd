@@ -88,6 +88,8 @@ func _on_tick_delta(payload: Dictionary) -> void:
 			hud.append_log(summary, "#facc15")
 		elif etype == "npc_defeated" or etype == "inhabitant_defeated":
 			hud.append_log(summary, "#f87171")
+		elif etype == "outlaw_flagged":
+			hud.append_log(summary, "#fb923c")
 
 
 func _refresh_self_coords(entities: Array) -> void:

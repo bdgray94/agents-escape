@@ -92,9 +92,28 @@ class GameConnectionManager:
     async def _on_tick(self, _tick: int, tick_events: list[WorldEventView]) -> None:
         dead: list[str] = []
         for entity_id, ws in list(self._sockets.items()):
+            if entity_id not in self.engine.entities:
+                dead.append(entity_id)
+                continue
             delta = self.engine.build_tick_delta(entity_id, tick_events)
             try:
                 await ws.send_text(delta.model_dump_json())
+            except Exception:
+                dead.append(entity_id)
+        for entity_id in dead:
+            self.disconnect(entity_id)
+
+    async def resync_all_clients(self) -> None:
+        """Push fresh world_init payloads to connected gameplay clients after a snapshot restore."""
+        dead: list[str] = []
+        for entity_id, ws in list(self._sockets.items()):
+            if entity_id not in self.engine.entities:
+                dead.append(entity_id)
+                continue
+            self.engine.set_entity_connected(entity_id, True)
+            init_payload = self.engine.build_world_init(entity_id)
+            try:
+                await ws.send_text(init_payload.model_dump_json())
             except Exception:
                 dead.append(entity_id)
         for entity_id in dead:

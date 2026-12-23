@@ -7,10 +7,11 @@ venv/
 *.egg-info/
 .pytest_cache/
 
-# Runtime SQLite databases & logs
+# Runtime SQLite databases, snapshots & logs
 server/data/*.db
 server/data/*.db-wal
 server/data/*.db-shm
+server/data/snapshots/
 *.log
 
 # Godot 4
