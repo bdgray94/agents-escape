@@ -2,6 +2,28 @@
 setlocal
 title Agent's Escape - World Server (Local)
 
+cd /d "%~dp0"
+
+:: Auto-update from GitHub before starting (set AE_SKIP_UPDATE=1 to skip)
+set "OLD_HEAD="
+set "NEW_HEAD="
+if not "%AE_SKIP_UPDATE%"=="1" (
+    if exist ".git" (
+        where git >nul 2>nul
+        if not errorlevel 1 (
+            echo [Update] Checking GitHub for latest updates...
+            for /f "delims=" %%H in ('git rev-parse HEAD 2^>nul') do set "OLD_HEAD=%%H"
+            git pull --ff-only
+            if errorlevel 1 (
+                echo [Update] Warning: git pull failed ^(offline or local edits^). Starting with current files.
+            ) else (
+                for /f "delims=" %%H in ('git rev-parse HEAD 2^>nul') do set "NEW_HEAD=%%H"
+            )
+            echo.
+        )
+    )
+)
+
 cd /d "%~dp0server"
 
 :: Locate Python (prefer py -3, fallback to python)
@@ -33,6 +55,14 @@ if not exist ".venv\Scripts\python.exe" (
         echo [ERROR] Failed to install dependencies.
         pause
         exit /b 1
+    )
+) else (
+    if not "%OLD_HEAD%"=="" if not "%NEW_HEAD%"=="" if not "%OLD_HEAD%"=="%NEW_HEAD%" (
+        git -C "%~dp0" diff --name-only "%OLD_HEAD%" "%NEW_HEAD%" | findstr /i "server/requirements.txt" >nul
+        if not errorlevel 1 (
+            echo [Update] requirements.txt changed - updating server dependencies...
+            ".venv\Scripts\python.exe" -m pip install -r requirements.txt -q
+        )
     )
 )
 

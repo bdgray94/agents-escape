@@ -2,6 +2,21 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$SCRIPT_DIR"
+
+OLD_HEAD=""
+NEW_HEAD=""
+if [ "${AE_SKIP_UPDATE:-0}" != "1" ] && [ -d ".git" ] && command -v git >/dev/null 2>&1; then
+  echo "[Update] Checking GitHub for latest updates..."
+  OLD_HEAD="$(git rev-parse HEAD 2>/dev/null || true)"
+  if git pull --ff-only; then
+    NEW_HEAD="$(git rev-parse HEAD 2>/dev/null || true)"
+  else
+    echo "[Update] Warning: git pull failed (offline or local edits). Starting with current files."
+  fi
+  echo ""
+fi
+
 cd "$SCRIPT_DIR/server"
 
 if ! command -v python3 >/dev/null 2>&1; then
@@ -16,6 +31,11 @@ if [ ! -x ".venv/bin/python" ]; then
   echo "[Setup] Installing server dependencies..."
   .venv/bin/python -m pip install --upgrade pip -q
   .venv/bin/python -m pip install -r requirements.txt
+elif [ -n "$OLD_HEAD" ] && [ -n "$NEW_HEAD" ] && [ "$OLD_HEAD" != "$NEW_HEAD" ]; then
+  if git -C "$SCRIPT_DIR" diff --name-only "$OLD_HEAD" "$NEW_HEAD" | grep -q "server/requirements.txt"; then
+    echo "[Update] requirements.txt changed — updating server dependencies..."
+    .venv/bin/python -m pip install -r requirements.txt -q
+  fi
 fi
 
 HOST_DISPLAY="${AE_HOST:-127.0.0.1}"

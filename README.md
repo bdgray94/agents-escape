@@ -29,7 +29,7 @@ A persistent, independently operating 2D top-down fantasy world built around aut
 
 ### One-Click Launch (Recommended)
 
-No terminal commands needed—just double-click the launcher in the repository root (or create a Desktop shortcut to it). On first run, it automatically creates `.venv` and installs all Python dependencies:
+No terminal commands needed—just double-click the launcher in the repository root (or create a Desktop shortcut to it). Each launch automatically runs `git pull --ff-only` to grab the latest updates (skipping gracefully if offline, or disable with `AE_SKIP_UPDATE=1`), creates `.venv` on first run, and syncs Python dependencies when `requirements.txt` changes:
 
 - **Windows 11:** Double-click `Start_Server.bat` (or `Start_Server_LAN.bat` to allow your Pixel / other LAN devices to connect).
 - **macOS (MacBook Air M4):** Double-click `Start_Server.command` (or `Start_Server_LAN.command` for LAN/Pixel access; automatically uses `caffeinate -s` to prevent idle sleep).
