@@ -245,13 +245,37 @@ class EpistemicContextBuilder:
             f"Your personal inclinations are: {inclinations}. "
             "Act naturally from your own first-person perspective based solely on what you see, hear, and remember. "
             "You choose your own goals—working skills, exploring, conversing, trading favors, or keeping to yourself. "
-            "Respond strictly as a JSON object with keys: thought, speech (or null), whisper_target_id (or null), "
-            "whisper_message (or null), action, action_params, goal_update (or null), memory_note (or null), social_impression (or null). "
+            "When speaking aloud to someone specific, set speech_target_id to their id and use their name. "
+            "Pay close attention to recent_heard: if addressed_to_you is false or overheard is true, they were talking to someone else—do not assume they meant you, and stay focused on your own tasks. "
+            "When someone does speak to you, you may reply briefly while also choosing a real action (like gather or move_to), and let casual exchanges end naturally after one or two lines instead of endlessly replying back and forth. "
+            "Respond strictly as a JSON object with keys: thought, speech (or null), speech_target_id (or null), "
+            "whisper_target_id (or null), whisper_message (or null), action, action_params, goal_update (or null), memory_note (or null), social_impression (or null). "
             "Valid actions: move_to, gather, attack, flee, eat, equip, pickup, interact, rest, bank_deposit, give_item, say, whisper, stop, idle."
         )
 
     @staticmethod
     def _build_decision_user_prompt(context: dict[str, Any]) -> str:
+        formatted_heard = []
+        for s in context["recent_heard_speech"]:
+            if s.get("channel") == "whisper":
+                to_label = "you (whisper)"
+            elif s.get("addressed_to_you"):
+                to_label = "you"
+            elif s.get("addressed_to_name"):
+                to_label = str(s["addressed_to_name"])
+            else:
+                to_label = "everyone nearby"
+            formatted_heard.append(
+                {
+                    "from_id": s.get("speaker_id"),
+                    "from": s.get("speaker_name"),
+                    "to": to_label,
+                    "addressed_to_you": bool(s.get("addressed_to_you", False)),
+                    "overheard": bool(s.get("overheard", False)),
+                    "expects_reply": bool(s.get("expects_reply", False)),
+                    "message": s.get("message", ""),
+                }
+            )
         compact = {
             "time": context["world_time"],
             "reason": context["wake_reason"],
@@ -262,7 +286,7 @@ class EpistemicContextBuilder:
             "nearby_people_and_creatures": context["visible_entities"][:10],
             "nearby_objects": context["visible_objects"][:12],
             "nearby_items_on_ground": context["visible_loot"][:8],
-            "recent_heard": context["recent_heard_speech"],
+            "recent_heard": formatted_heard,
             "relationships_nearby": context["relationships_nearby"],
         }
         return "Current local surroundings and memories:\n" + json.dumps(compact, separators=(",", ":"))

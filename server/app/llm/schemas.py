@@ -35,6 +35,7 @@ class AgentDecisionOutput(BaseModel):
 
     thought: str = Field(default="", max_length=400)
     speech: str | None = Field(default=None, max_length=240)
+    speech_target_id: str | None = Field(default=None, max_length=128)
     whisper_target_id: str | None = Field(default=None, max_length=128)
     whisper_message: str | None = Field(default=None, max_length=240)
     action: DecisionAction = "idle"

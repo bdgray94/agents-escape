@@ -24,6 +24,9 @@ P1_TASK_BOUNDARY = 1
 P2_OPPORTUNISTIC = 2
 P3_REFLECTION = 3
 
+CONVERSATION_WINDOW_TICKS = 45
+CONVERSATION_COOLDOWN_TICKS = 90
+
 INHABITANT_NAME_POOL: tuple[str, ...] = (
     "Alden",
     "Maren",
@@ -86,7 +89,7 @@ class AgentManager:
 
         self.profiles: dict[str, dict[str, Any]] = {}
         self._recent_speech_by_agent: dict[str, deque[dict[str, Any]]] = {}
-        self._last_greet_pair_tick: dict[tuple[str, str], int] = {}
+        self._pair_conversations: dict[tuple[str, str], dict[str, Any]] = {}
 
         # 4-tier priority queue with per-agent deduplication
         self._heap: list[tuple[int, int, str, str]] = []
@@ -127,7 +130,7 @@ class AgentManager:
         """Reload all AI inhabitant profiles cleanly from SQLite (used on boot & snapshot restore)."""
         self.profiles = await self.engine.db.load_agent_profiles()
         self._recent_speech_by_agent.clear()
-        self._last_greet_pair_tick.clear()
+        self._pair_conversations.clear()
         self._heap.clear()
         self._pending_priority.clear()
         for eid in list(self.profiles.keys()):
@@ -427,6 +430,44 @@ class AgentManager:
                     valence=0.1,
                 )
 
+    def _record_pair_utterance(
+        self, speaker_id: str, listener_id: str, current_tick: int, message: str
+    ) -> tuple[bool, int]:
+        """
+        Track turn count & cooldown between two inhabitants so conversations flow naturally
+        (1–2 exchanges) instead of trapping agents in an infinite reply ping-pong loop.
+        """
+        pair_key = (min(speaker_id, listener_id), max(speaker_id, listener_id))
+        state = self._pair_conversations.setdefault(
+            pair_key, {"turns": 0, "last_tick": -999, "cooldown_until": -999}
+        )
+        elapsed = current_tick - int(state["last_tick"])
+        if elapsed > CONVERSATION_WINDOW_TICKS:
+            state["turns"] = 0
+
+        is_question = "?" in message
+        # If pair is in cooldown, only a fresh direct question after a pause may reopen briefly
+        if current_tick < int(state["cooldown_until"]):
+            if not (is_question and elapsed >= 10 and int(state["turns"]) < 4):
+                state["last_tick"] = current_tick
+                return False, int(state["turns"])
+
+        state["turns"] = int(state["turns"]) + 1
+        state["last_tick"] = current_tick
+        turns = int(state["turns"])
+
+        if turns == 1:
+            return True, turns
+        if turns == 2:
+            if is_question:
+                return True, turns
+            state["cooldown_until"] = current_tick + CONVERSATION_COOLDOWN_TICKS
+            return False, turns
+
+        # 3+ utterances in one burst: conclude conversation cleanly and apply cooldown
+        state["cooldown_until"] = current_tick + CONVERSATION_COOLDOWN_TICKS
+        return False, turns
+
     async def _on_tick(self, current_tick: int, tick_events: list[WorldEventView]) -> None:
         # 1. Route ONLY local sensory events into each AI inhabitant's perception
         for ev in tick_events:
@@ -437,7 +478,11 @@ class AgentManager:
             if ev.event_type == "speech_said" and ev.x is not None and ev.y is not None:
                 speaker_id = str(ev.payload.get("speaker_id", ""))
                 speaker_name = str(ev.payload.get("speaker_name", "Someone"))
+                addressed_to_id = ev.payload.get("addressed_to_id")
+                addressed_to_name = ev.payload.get("addressed_to_name")
                 message = str(ev.payload.get("message", ""))
+
+                nearby_listeners: list[tuple[int, str, SimEntity]] = []
                 for aid in list(self.profiles.keys()):
                     if aid == speaker_id:
                         continue
@@ -446,21 +491,75 @@ class AgentManager:
                         continue
                     dist = self.engine.world_map.chebyshev_distance(agent.x, agent.y, ev.x, ev.y)
                     if dist <= SPEECH_HEAR_RANGE:
-                        buf = self._recent_speech_by_agent.setdefault(aid, deque(maxlen=6))
-                        buf.append(
-                            {
-                                "tick": current_tick,
-                                "channel": "say",
-                                "speaker_id": speaker_id,
-                                "speaker_name": speaker_name,
-                                "message": message,
-                            }
+                        nearby_listeners.append((dist, aid, agent))
+
+                # For unaddressed general remarks, pick at most one close, non-busy, off-cooldown listener
+                general_responder_id: str | None = None
+                if addressed_to_id is None and nearby_listeners:
+                    candidates = []
+                    for dist, aid, agent in nearby_listeners:
+                        if dist > 6:
+                            continue
+                        pair_key = (min(speaker_id, aid), max(speaker_id, aid))
+                        pstate = self._pair_conversations.get(pair_key)
+                        if pstate is not None and (
+                            current_tick < int(pstate.get("cooldown_until", -999))
+                            or current_tick - int(pstate.get("last_tick", -999)) < CONVERSATION_WINDOW_TICKS
+                        ):
+                            continue
+                        idle_rank = 0 if agent.activity == "idle" else 1
+                        candidates.append((idle_rank, dist, aid))
+                    if candidates:
+                        candidates.sort()
+                        general_responder_id = candidates[0][2]
+
+                for dist, aid, agent in nearby_listeners:
+                    addressed_to_you = addressed_to_id == aid
+                    overheard = addressed_to_id is not None and addressed_to_id != aid
+
+                    expects_reply = False
+                    turns = 0
+                    if addressed_to_you:
+                        expects_reply, turns = self._record_pair_utterance(
+                            speaker_id, aid, current_tick, message
                         )
+                    elif addressed_to_id is None and aid == general_responder_id:
+                        expects_reply, turns = self._record_pair_utterance(
+                            speaker_id, aid, current_tick, message
+                        )
+
+                    buf = self._recent_speech_by_agent.setdefault(aid, deque(maxlen=6))
+                    buf.append(
+                        {
+                            "tick": current_tick,
+                            "channel": "say",
+                            "speaker_id": speaker_id,
+                            "speaker_name": speaker_name,
+                            "addressed_to_id": addressed_to_id,
+                            "addressed_to_name": addressed_to_name,
+                            "addressed_to_you": addressed_to_you,
+                            "overheard": overheard,
+                            "expects_reply": expects_reply,
+                            "conversation_turns": turns,
+                            "message": message,
+                        }
+                    )
+
+                    if overheard:
+                        # Passive awareness only — bystanders do NOT wake or assume it was for them
                         await self.memory.add_memory(
                             agent_id=aid,
                             sim_tick=current_tick,
-                            summary=f'Heard {speaker_name} say: "{message}"',
-                            importance=0.55,
+                            summary=f'Overheard {speaker_name} say to {addressed_to_name}: "{message}"',
+                            importance=0.30,
+                            valence=0.0,
+                        )
+                    elif addressed_to_you:
+                        await self.memory.add_memory(
+                            agent_id=aid,
+                            sim_tick=current_tick,
+                            summary=f'{speaker_name} said to me: "{message}"',
+                            importance=0.60,
                             valence=0.05,
                         )
                         await self.memory.update_relationship(
@@ -469,13 +568,28 @@ class AgentManager:
                             target_name=speaker_name,
                             current_tick=current_tick,
                             familiarity_delta=0.05,
-                            note=f'Said: "{message[:80]}"',
+                            note=f'Said to me: "{message[:80]}"',
                         )
-                        # Cooldown per speaker-listener pair to prevent infinite echo loops
-                        pair = (aid, speaker_id)
-                        if current_tick - self._last_greet_pair_tick.get(pair, -999) >= 12:
-                            self._last_greet_pair_tick[pair] = current_tick
+                        if expects_reply:
                             self.schedule_wake(aid, P0_INTERRUPT, f"heard_speech:{speaker_name}")
+                    else:
+                        await self.memory.add_memory(
+                            agent_id=aid,
+                            sim_tick=current_tick,
+                            summary=f'Heard {speaker_name} say nearby: "{message}"',
+                            importance=0.40,
+                            valence=0.02,
+                        )
+                        if expects_reply:
+                            await self.memory.update_relationship(
+                                agent_id=aid,
+                                target_entity_id=speaker_id,
+                                target_name=speaker_name,
+                                current_tick=current_tick,
+                                familiarity_delta=0.03,
+                                note=f'Said nearby: "{message[:80]}"',
+                            )
+                            self.schedule_wake(aid, P2_OPPORTUNISTIC, f"heard_general_speech:{speaker_name}")
 
             elif ev.event_type == "speech_whispered":
                 speaker_id = str(ev.payload.get("speaker_id", ""))
@@ -483,6 +597,9 @@ class AgentManager:
                 target_id = str(ev.payload.get("target_id", ""))
                 message = str(ev.payload.get("message", ""))
                 if target_id in self.profiles:
+                    expects_reply, turns = self._record_pair_utterance(
+                        speaker_id, target_id, current_tick, message
+                    )
                     buf = self._recent_speech_by_agent.setdefault(target_id, deque(maxlen=6))
                     buf.append(
                         {
@@ -490,6 +607,14 @@ class AgentManager:
                             "channel": "whisper",
                             "speaker_id": speaker_id,
                             "speaker_name": speaker_name,
+                            "addressed_to_id": target_id,
+                            "addressed_to_name": self.engine.entities[target_id].name
+                            if target_id in self.engine.entities
+                            else None,
+                            "addressed_to_you": True,
+                            "overheard": False,
+                            "expects_reply": expects_reply,
+                            "conversation_turns": turns,
                             "message": message,
                         }
                     )
@@ -509,7 +634,8 @@ class AgentManager:
                         trust_delta=0.03,
                         note=f'Whispered: "{message[:80]}"',
                     )
-                    self.schedule_wake(target_id, P0_INTERRUPT, f"heard_whisper:{speaker_name}")
+                    if expects_reply:
+                        self.schedule_wake(target_id, P0_INTERRUPT, f"heard_whisper:{speaker_name}")
 
             elif ev.event_type == "item_given":
                 giver_id = str(ev.payload.get("giver_id", ""))
@@ -630,7 +756,11 @@ class AgentManager:
         if agent is None or prof is None or not agent.is_alive:
             raise KeyError(f"AI inhabitant '{agent_id}' is not active.")
 
-        recent_speech = list(self._recent_speech_by_agent.get(agent_id, ()))
+        recent_speech = [
+            s
+            for s in self._recent_speech_by_agent.get(agent_id, ())
+            if self.engine.current_tick - int(s.get("tick", 0)) <= 20
+        ]
         self._recent_speech_by_agent.pop(agent_id, None)
 
         # Record discovered spatial facts for nearby landmarks/resources (stale-trackable §6.3)
@@ -697,12 +827,15 @@ class AgentManager:
         # Execute validated speech & action strictly through the Shared Action Interface (§4.2)
         results: list[dict[str, Any]] = []
         if decision.speech and decision.action != "say":
+            say_params: dict[str, Any] = {"message": decision.speech}
+            if decision.speech_target_id:
+                say_params["target_id"] = decision.speech_target_id
             say_res = self.engine.submit_action(
                 agent_id,
                 ActionRequest(
                     request_id=f"ag_say_{uuid.uuid4().hex[:8]}",
                     action="say",
-                    params={"message": decision.speech},
+                    params=say_params,
                 ),
             )
             results.append(say_res.model_dump())
@@ -722,12 +855,15 @@ class AgentManager:
             results.append(wh_res.model_dump())
 
         if decision.action != "idle":
+            act_params = dict(decision.action_params)
+            if decision.action == "say" and decision.speech_target_id and "target_id" not in act_params:
+                act_params["target_id"] = decision.speech_target_id
             act_res = self.engine.submit_action(
                 agent_id,
                 ActionRequest(
                     request_id=f"ag_act_{uuid.uuid4().hex[:8]}",
                     action=decision.action,  # type: ignore[arg-type]
-                    params=dict(decision.action_params),
+                    params=act_params,
                 ),
             )
             results.append(act_res.model_dump())

@@ -281,3 +281,77 @@ async def test_stealth_qc_item_discovery_observer_inspector_and_snapshot_rollbac
     finally:
         await mgr.stop()
         await engine.shutdown()
+
+
+async def test_speech_addressee_awareness_and_no_reply_loop(
+    world_and_agents: tuple[WorldEngine, AgentManager],
+) -> None:
+    """
+    Regression test:
+    1. When Alden addresses Maren, bystander Rowan knows it was overheard (NOT addressed to Rowan)
+       and is NOT woken to reply.
+    2. When Maren replies to Alden, Maren also takes a real task action (not stuck idle),
+       and Alden does NOT enter an infinite ping-pong reply loop.
+    """
+    engine, mgr = world_and_agents
+    batch = await mgr.spawn_arrival_batch(count=3, names=["Alden", "Maren", "Rowan"], spawn_xy=(15, 15))
+    alden_id = batch["agents"][0]["id"]
+    maren_id = batch["agents"][1]["id"]
+    rowan_id = batch["agents"][2]["id"]
+
+    # Clear initial arrival wakes so we can assert exact speech-triggered wakes
+    mgr._heap.clear()
+    mgr._pending_priority.clear()
+
+    # 1. Alden greets Maren by name (without explicit target_id -> engine infers addressee!)
+    res = engine.submit_action(
+        alden_id,
+        ActionRequest(request_id="greet_maren", action="say", params={"message": "Hello Maren—having any luck out there?"}),
+    )
+    assert res.status == "completed"
+    assert res.details["addressed_to_id"] == maren_id
+    assert res.details["addressed_to_name"] == "Maren"
+
+    await engine.step_tick()
+
+    # Maren SHOULD be woken at P0; bystander Rowan must NOT be woken!
+    assert maren_id in mgr._pending_priority
+    assert rowan_id not in mgr._pending_priority
+
+    # Rowan's passive buffer marks the speech as overheard and NOT addressed to Rowan
+    rowan_heard = list(mgr._recent_speech_by_agent.get(rowan_id, ()))
+    assert len(rowan_heard) == 1
+    assert rowan_heard[0]["overheard"] is True
+    assert rowan_heard[0]["addressed_to_you"] is False
+    assert rowan_heard[0]["expects_reply"] is False
+
+    # Even if Rowan decides on their own, Rowan does NOT reply to Alden's remark to Maren
+    mgr.profiles[rowan_id]["traits"]["solitude_sociability"] = -0.3  # suppress unrelated spontaneous greet
+    rowan_dec = await mgr.step_agent_decision(rowan_id, reason="idle_task_complete")
+    assert rowan_dec["decision"]["speech"] is None
+    assert rowan_dec["decision"]["action"] != "idle"
+
+    # 2. Maren replies to Alden AND starts a real task (not stuck idle!)
+    mgr._heap.clear()
+    mgr._pending_priority.clear()
+    maren_dec = await mgr.step_agent_decision(maren_id, reason="heard_speech:Alden")
+    assert maren_dec["decision"]["speech"] is not None
+    assert maren_dec["decision"]["speech_target_id"] == alden_id
+    assert "Alden" in maren_dec["decision"]["speech"]
+    assert maren_dec["decision"]["action"] != "idle"
+
+    # Tick delivers Maren's closing reply to Alden -> Alden must NOT be P0-woken into a ping-pong loop!
+    await engine.step_tick()
+    assert mgr._pending_priority.get(alden_id) != 0
+    assert rowan_id not in mgr._pending_priority
+    alden_heard = list(mgr._recent_speech_by_agent.get(alden_id, ()))
+    assert len(alden_heard) == 1
+    assert alden_heard[0]["addressed_to_you"] is True
+    assert alden_heard[0]["expects_reply"] is False
+
+    # When Alden takes their normal task-boundary decision, Alden does NOT reply again and starts a real task
+    mgr.profiles[alden_id]["traits"]["solitude_sociability"] = -0.3
+    alden_dec = await mgr.step_agent_decision(alden_id, reason="idle_task_complete")
+    assert alden_dec["decision"]["speech"] is None
+    assert alden_dec["decision"]["action"] != "idle"
+

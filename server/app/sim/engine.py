@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import re
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
@@ -1953,6 +1954,39 @@ class WorldEngine:
     # ------------------------------------------------------------------
     # Stage 3: Local Social & Survival Actions (say, whisper, rest, give_item)
     # ------------------------------------------------------------------
+    def _resolve_speech_addressee(
+        self, actor: SimEntity, text: str, explicit_target_id: str | None
+    ) -> SimEntity | None:
+        if explicit_target_id:
+            target = self.entities.get(explicit_target_id)
+            if (
+                target is not None
+                and target.id != actor.id
+                and target.is_alive
+                and self.world_map.chebyshev_distance(actor.x, actor.y, target.x, target.y)
+                <= SPEECH_HEAR_RANGE
+            ):
+                return target
+
+        # Infer addressee when the utterance uniquely names a nearby inhabitant
+        nearby = [
+            other
+            for other in self.entities.values()
+            if other.id != actor.id
+            and other.is_alive
+            and other.is_inhabitant
+            and self.world_map.chebyshev_distance(actor.x, actor.y, other.x, other.y)
+            <= SPEECH_HEAR_RANGE
+        ]
+        nearby.sort(key=lambda e: len(e.name), reverse=True)
+        matched: list[SimEntity] = []
+        for other in nearby:
+            if other.name and re.search(rf"\b{re.escape(other.name)}\b", text, re.IGNORECASE):
+                matched.append(other)
+        if len(matched) == 1:
+            return matched[0]
+        return None
+
     def _handle_say(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
         raw_msg = str(req.params.get("message", "")).strip()
         if not raw_msg:
@@ -1965,15 +1999,31 @@ class WorldEngine:
                 message="You must say something non-empty.",
             )
         text = raw_msg[:240]
+        raw_target = req.params.get("target_id") or req.params.get("addressed_to_id")
+        explicit_tid = str(raw_target).strip() if raw_target else None
+        addressee = self._resolve_speech_addressee(actor, text, explicit_tid)
+        addressed_to_id = addressee.id if addressee is not None else None
+        addressed_to_name = addressee.name if addressee is not None else None
+        if addressee is not None:
+            actor.facing = _compute_facing(
+                addressee.x - actor.x, addressee.y - actor.y, actor.facing
+            )
+        summary = (
+            f'{actor.name} (to {addressed_to_name}): "{text}"'
+            if addressed_to_name
+            else f'{actor.name}: "{text}"'
+        )
         self._record_event(
             event_type="speech_said",
             actor_id=actor.id,
             x=actor.x,
             y=actor.y,
-            summary=f'{actor.name}: "{text}"',
+            summary=summary,
             payload={
                 "speaker_id": actor.id,
                 "speaker_name": actor.name,
+                "addressed_to_id": addressed_to_id,
+                "addressed_to_name": addressed_to_name,
                 "message": text,
                 "hear_range": SPEECH_HEAR_RANGE,
             },
@@ -1983,8 +2033,16 @@ class WorldEngine:
             actor_id=actor.id,
             tick_resolved=self.current_tick,
             status="completed",
-            message=f'You say: "{text}"',
-            details={"message": text},
+            message=(
+                f'You say to {addressed_to_name}: "{text}"'
+                if addressed_to_name
+                else f'You say: "{text}"'
+            ),
+            details={
+                "message": text,
+                "addressed_to_id": addressed_to_id,
+                "addressed_to_name": addressed_to_name,
+            },
         )
 
     def _handle_whisper(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
