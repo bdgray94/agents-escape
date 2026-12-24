@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export AE_SUPERVISED=1
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
@@ -49,8 +50,22 @@ echo "============================================================"
 echo ""
 
 # Prevent idle sleep on macOS while the world simulation is running
+SERVER_EXIT=0
 if command -v caffeinate >/dev/null 2>&1; then
-  caffeinate -s .venv/bin/python run_server.py
+  caffeinate -s .venv/bin/python run_server.py || SERVER_EXIT=$?
 else
-  .venv/bin/python run_server.py
+  .venv/bin/python run_server.py || SERVER_EXIT=$?
 fi
+
+if [ "$SERVER_EXIT" -eq 42 ]; then
+  echo ""
+  echo "============================================================"
+  echo "  [Reboot] Update & Reboot requested from Observer UI."
+  echo "  Pulling latest changes from GitHub and restarting..."
+  echo "============================================================"
+  echo ""
+  sleep 1
+  exec "$SCRIPT_DIR/Start_Server.command" "$@"
+fi
+
+exit "$SERVER_EXIT"

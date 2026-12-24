@@ -1,7 +1,9 @@
 @echo off
 setlocal
 title Agent's Escape - World Server (Local)
+set "AE_SUPERVISED=1"
 
+:run_loop
 cd /d "%~dp0"
 
 :: Auto-update from GitHub before starting (set AE_SKIP_UPDATE=1 to skip)
@@ -79,7 +81,19 @@ echo ============================================================
 echo.
 
 ".venv\Scripts\python.exe" run_server.py
+set "SERVER_EXIT=%ERRORLEVEL%"
+
+if "%SERVER_EXIT%"=="42" (
+    echo.
+    echo ============================================================
+    echo   [Reboot] Update ^& Reboot requested from Observer UI.
+    echo   Pulling latest changes from GitHub and restarting...
+    echo ============================================================
+    echo.
+    timeout /t 1 /nobreak >nul
+    goto :run_loop
+)
 
 echo.
-echo Server stopped.
+echo Server stopped ^(exit code %SERVER_EXIT%^).
 pause

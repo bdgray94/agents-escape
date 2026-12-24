@@ -611,6 +611,43 @@
     .search-input { width: 100%; font-size: 11.5px; padding: 5px 8px; background: var(--surface-deep); }
     .divider { height: 1px; background: var(--border); margin: 2px 0; }
 
+    .reboot-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      background: rgba(9, 12, 17, 0.86);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .reboot-overlay.active { display: flex; }
+    .reboot-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px 24px;
+      max-width: 440px;
+      width: 100%;
+      box-shadow: 0 20px 48px rgba(0, 0, 0, 0.65);
+      text-align: center;
+    }
+    .reboot-spinner {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 3px solid var(--border);
+      border-top-color: var(--accent);
+      margin: 0 auto 12px;
+      animation: ae-spin 0.9s linear infinite;
+    }
+    @keyframes ae-spin { to { transform: rotate(360deg); } }
+    .reboot-card h3 { font-size: 15px; color: var(--accent); margin-bottom: 6px; }
+    .reboot-card p { font-size: 12.5px; color: var(--text-dim); line-height: 1.45; margin-bottom: 10px; }
+    .reboot-meta { font-family: var(--mono); font-size: 11px; color: var(--text-muted); margin-bottom: 12px; }
+    .reboot-actions { display: flex; gap: 8px; justify-content: center; }
+
     @media (max-width: 1280px) {
       main { grid-template-columns: minmax(0, 1fr) 435px; }
     }
@@ -627,6 +664,7 @@
       <h1>AGENT'S ESCAPE — OBSERVER</h1>
       <span id="statusBadge" class="badge">CONNECTING</span>
       <span class="badge info" title="Observer data and admin tools never leak into inhabitant knowledge (§11.3)">ISOLATED CHANNEL</span>
+      <span id="serverVersionBadge" class="badge" style="display:none;font-family:var(--mono);" title="Running Git branch &amp; commit"></span>
     </div>
     <div class="metrics">
       <div class="metric"><span>World Clock</span><strong id="worldTime">—</strong></div>
@@ -645,8 +683,22 @@
         <option value="240">240× (6m/day)</option>
       </select>
       <button id="checkpointBtn">Checkpoint</button>
+      <button id="rebootServerBtn" class="danger" title="Save pre-reboot snapshot &amp; checkpoint, git pull latest updates, and restart server">Update &amp; Reboot</button>
     </div>
   </header>
+
+  <div id="rebootOverlay" class="reboot-overlay" role="dialog" aria-modal="true" aria-labelledby="rebootTitle">
+    <div class="reboot-card">
+      <div id="rebootSpinner" class="reboot-spinner"></div>
+      <h3 id="rebootTitle">Updating &amp; Rebooting Server</h3>
+      <p id="rebootMessage">Saving checkpoint, pulling latest changes from GitHub, and restarting the world server...</p>
+      <div id="rebootMeta" class="reboot-meta">Elapsed: 0s</div>
+      <div id="rebootActions" class="reboot-actions" style="display:none;">
+        <button id="rebootReloadBtn" class="primary">Reload Page</button>
+        <button id="rebootDismissBtn">Dismiss</button>
+      </div>
+    </div>
+  </div>
 
   <main>
     <section class="map-stage">
@@ -3798,6 +3850,141 @@
     });
 
     // ------------------------------------------------------------------
+    // Remote Update & Reboot Server
+    // ------------------------------------------------------------------
+    let serverStatusInfo = null;
+    let rebootPollTimer = null;
+    let rebootElapsedTimer = null;
+
+    async function loadServerStatus() {
+      try {
+        const res = await fetch('/observer/api/server/status', { cache: 'no-store' });
+        if (!res.ok) return;
+        serverStatusInfo = await res.json();
+        const badge = $('serverVersionBadge');
+        if (badge && serverStatusInfo.git_commit) {
+          const branch = serverStatusInfo.git_branch || 'git';
+          badge.textContent = `${branch}@${serverStatusInfo.git_commit}`;
+          badge.style.display = 'inline-flex';
+          badge.title = serverStatusInfo.supervised
+            ? `Running ${branch}@${serverStatusInfo.git_commit} (launcher reboot loop active)`
+            : `Running ${branch}@${serverStatusInfo.git_commit} (not launched via Start_Server launcher)`;
+        }
+        const rebootBtn = $('rebootServerBtn');
+        if (rebootBtn && serverStatusInfo.can_reboot === false) {
+          rebootBtn.disabled = true;
+          rebootBtn.title = 'Server reboot is disabled in this runtime mode.';
+        }
+      } catch (_err) {
+        // Ignore transient status fetch errors
+      }
+    }
+
+    function stopRebootTimers() {
+      if (rebootPollTimer) { clearInterval(rebootPollTimer); rebootPollTimer = null; }
+      if (rebootElapsedTimer) { clearInterval(rebootElapsedTimer); rebootElapsedTimer = null; }
+    }
+
+    $('rebootReloadBtn').addEventListener('click', () => {
+      location.reload();
+    });
+    $('rebootDismissBtn').addEventListener('click', () => {
+      stopRebootTimers();
+      $('rebootOverlay').classList.remove('active');
+      $('rebootServerBtn').disabled = false;
+    });
+
+    $('rebootServerBtn').addEventListener('click', async () => {
+      await loadServerStatus();
+      const supervised = Boolean(serverStatusInfo && serverStatusInfo.supervised);
+      const confirmMsg = supervised
+        ? 'Save a pre-reboot snapshot & SQLite checkpoint, pull the latest updates from GitHub, and restart the server?\n\nConnected clients will briefly disconnect and this page will reload automatically once the server is back online.'
+        : 'Warning: This server was not started via Start_Server.bat / Start_Server.command (launcher loop not detected).\n\nContinuing will save a snapshot & checkpoint and shut down the server, but it may NOT restart automatically. Continue anyway?';
+      if (!confirm(confirmMsg)) return;
+
+      const btn = $('rebootServerBtn');
+      btn.disabled = true;
+
+      const overlay = $('rebootOverlay');
+      const spinner = $('rebootSpinner');
+      const titleEl = $('rebootTitle');
+      const msgEl = $('rebootMessage');
+      const metaEl = $('rebootMeta');
+      const actionsEl = $('rebootActions');
+
+      spinner.style.display = 'block';
+      actionsEl.style.display = 'none';
+      titleEl.textContent = 'Updating & Rebooting Server';
+      msgEl.textContent = 'Saving pre-reboot snapshot and SQLite checkpoint...';
+      metaEl.textContent = 'Elapsed: 0s';
+      overlay.classList.add('active');
+
+      const startedAt = Date.now();
+      let oldBootId = serverStatusInfo ? serverStatusInfo.boot_id : null;
+
+      try {
+        const res = await fetch('/observer/api/server/reboot', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ auto_snapshot: true }),
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.detail || `HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        if (data.boot_id) oldBootId = data.boot_id;
+        msgEl.textContent = data.supervised
+          ? 'Server shutting down cleanly, running git pull, and restarting...'
+          : 'Server shutting down cleanly. Waiting for it to come back online...';
+      } catch (err) {
+        spinner.style.display = 'none';
+        titleEl.textContent = 'Reboot Request Failed';
+        msgEl.textContent = String(err.message || err);
+        actionsEl.style.display = 'flex';
+        return;
+      }
+
+      stopRebootTimers();
+      rebootElapsedTimer = setInterval(() => {
+        const secs = Math.floor((Date.now() - startedAt) / 1000);
+        metaEl.textContent = `Elapsed: ${secs}s`;
+      }, 500);
+
+      let sawOffline = false;
+      rebootPollTimer = setInterval(async () => {
+        const secs = Math.floor((Date.now() - startedAt) / 1000);
+        if (secs >= 90) {
+          stopRebootTimers();
+          spinner.style.display = 'none';
+          titleEl.textContent = 'Still Waiting on Server';
+          msgEl.textContent = 'The server has not come back online after 90s. Check the host console window for git pull or startup errors, then click Reload.';
+          actionsEl.style.display = 'flex';
+          return;
+        }
+        try {
+          const res = await fetch(`/observer/api/server/status?_=${Date.now()}`, { cache: 'no-store' });
+          if (!res.ok) {
+            sawOffline = true;
+            return;
+          }
+          const st = await res.json();
+          const isNewBoot = oldBootId ? (st.boot_id && st.boot_id !== oldBootId) : sawOffline;
+          if (st.ok && !st.rebooting && isNewBoot) {
+            stopRebootTimers();
+            const ver = st.git_commit ? ` (${st.git_branch || 'git'}@${st.git_commit})` : '';
+            titleEl.textContent = 'Server Online!';
+            msgEl.textContent = `Reboot complete${ver}. Reloading Observer UI...`;
+            setTimeout(() => location.reload(), 450);
+          }
+        } catch (_err) {
+          sawOffline = true;
+          msgEl.textContent = 'Pulling latest updates from GitHub and starting server...';
+        }
+      }, 1500);
+    });
+
+    // ------------------------------------------------------------------
     // AI Minds Panel & Inspector
     // ------------------------------------------------------------------
     window.loadAgentsPanel = async () => {
@@ -4180,6 +4367,7 @@
     }
 
     toggleAssetGatherVisibility();
+    loadServerStatus();
     connectWS();
   </script>
 </body>

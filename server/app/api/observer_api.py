@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -8,6 +12,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from app.api.game_ws import GameConnectionManager
+from app.config import PROJECT_ROOT
 from app.protocol import WorldEventView
 from app.sim.engine import WorldEngine
 
@@ -18,8 +23,42 @@ if TYPE_CHECKING:
 OBSERVER_HTML_PATH = Path(__file__).resolve().parents[1] / "observer_ui" / "index.html"
 
 
+def _read_git_version() -> dict[str, str | None]:
+    """Read short commit hash and branch name for Observer display (best-effort)."""
+    commit: str | None = None
+    branch: str | None = None
+    try:
+        commit_res = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(PROJECT_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        if commit_res.returncode == 0:
+            commit = commit_res.stdout.strip() or None
+        branch_res = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=str(PROJECT_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        if branch_res.returncode == 0:
+            branch = branch_res.stdout.strip() or None
+    except Exception:
+        pass
+    return {"git_commit": commit, "git_branch": branch}
+
+
 class TimeScalePayload(BaseModel):
     time_scale: float = Field(ge=1.0, le=1440.0)
+
+
+class ServerRebootPayload(BaseModel):
+    auto_snapshot: bool = True
 
 
 class AdminSpawnItemPayload(BaseModel):
@@ -290,6 +329,8 @@ def create_observer_app(
     engine: WorldEngine,
     game_manager: GameConnectionManager,
     agent_manager: AgentManager | None = None,
+    on_reboot_requested: Callable[[], Awaitable[None] | None] | None = None,
+    boot_id: str | None = None,
 ) -> FastAPI:
     """
     Create the strictly isolated Observer Mode ASGI app (§11.2–11.3).
@@ -297,6 +338,9 @@ def create_observer_app(
     """
     app = FastAPI(title="Agent's Escape — Observer Interface", version="0.3.0")
     hub = ObserverHub(engine, game_manager)
+    resolved_boot_id = boot_id or uuid.uuid4().hex[:12]
+    git_info = _read_git_version()
+    reboot_state = {"in_progress": False}
 
     @app.get("/", response_class=HTMLResponse)
     @app.get("/observer", response_class=HTMLResponse)
@@ -751,6 +795,59 @@ def create_observer_app(
         await game_manager.resync_all_clients()
         await hub.broadcast_now()
         return res
+
+    @app.get("/observer/api/server/status")
+    async def server_status() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "boot_id": resolved_boot_id,
+            "supervised": os.getenv("AE_SUPERVISED") == "1",
+            "can_reboot": on_reboot_requested is not None,
+            "rebooting": reboot_state["in_progress"],
+            "git_commit": git_info["git_commit"],
+            "git_branch": git_info["git_branch"],
+            "tick": engine.current_tick,
+        }
+
+    @app.post("/observer/api/server/reboot")
+    async def reboot_server(body: ServerRebootPayload | None = None) -> dict[str, Any]:
+        if on_reboot_requested is None:
+            raise HTTPException(
+                status_code=501,
+                detail="Server reboot is not enabled in this runtime mode.",
+            )
+        supervised = os.getenv("AE_SUPERVISED") == "1"
+        if reboot_state["in_progress"]:
+            return {
+                "status": "rebooting",
+                "already_in_progress": True,
+                "boot_id": resolved_boot_id,
+                "supervised": supervised,
+            }
+
+        reboot_state["in_progress"] = True
+        opts = body or ServerRebootPayload()
+        snapshot_meta: dict[str, Any] | None = None
+        if opts.auto_snapshot:
+            try:
+                snapshot_meta = await engine.create_world_snapshot(label="pre_reboot")
+            except Exception:
+                snapshot_meta = None
+        await engine.save_checkpoint()
+
+        cb_res = on_reboot_requested()
+        if cb_res is not None and hasattr(cb_res, "__await__"):
+            await cb_res
+
+        return {
+            "status": "rebooting",
+            "already_in_progress": False,
+            "boot_id": resolved_boot_id,
+            "supervised": supervised,
+            "snapshot": snapshot_meta,
+            "git_commit": git_info["git_commit"],
+            "git_branch": git_info["git_branch"],
+        }
 
     @app.websocket("/observer/ws")
     async def observer_ws(websocket: WebSocket) -> None:

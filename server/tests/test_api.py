@@ -72,5 +72,63 @@ async def test_game_ws_and_isolated_observer_api(tmp_path: Path) -> None:
             ]
             == 60.0
         )
+
+        # Strict isolation: reboot & status endpoints must not exist on Game app
+        assert game_client.get("/observer/api/server/status").status_code == 404
+        assert game_client.post("/observer/api/server/reboot").status_code == 404
+
+        # Without reboot handler attached, status reports can_reboot=False and reboot returns 501
+        st = observer_client.get("/observer/api/server/status").json()
+        assert st["ok"] is True
+        assert st["can_reboot"] is False
+        assert observer_client.post("/observer/api/server/reboot").status_code == 501
+    finally:
+        await engine.shutdown()
+
+
+async def test_observer_remote_reboot_triggers_snapshot_and_callback(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AE_SUPERVISED", "1")
+    cfg = ServerConfig(map_path=DEFAULT_MAP_PATH, db_path=tmp_path / "reboot_world.db")
+    world_map = WorldMap.from_json_file(cfg.map_path)
+    engine = WorldEngine(cfg, world_map, WorldDatabase(cfg.db_path))
+    await engine.initialize()
+
+    reboot_calls: list[bool] = []
+    game_mgr = GameConnectionManager(engine)
+    observer_app = create_observer_app(
+        engine,
+        game_mgr,
+        on_reboot_requested=lambda: reboot_calls.append(True),
+        boot_id="boot_test_123",
+    )
+
+    try:
+        client = TestClient(observer_app)
+
+        st = client.get("/observer/api/server/status").json()
+        assert st["ok"] is True
+        assert st["boot_id"] == "boot_test_123"
+        assert st["supervised"] is True
+        assert st["can_reboot"] is True
+        assert st["rebooting"] is False
+
+        resp = client.post("/observer/api/server/reboot", json={"auto_snapshot": True})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "rebooting"
+        assert body["already_in_progress"] is False
+        assert body["boot_id"] == "boot_test_123"
+        assert body["supervised"] is True
+        assert body["snapshot"] is not None
+        assert len(reboot_calls) == 1
+
+        # Second call is idempotent and does not re-trigger the callback
+        resp2 = client.post("/observer/api/server/reboot")
+        assert resp2.status_code == 200
+        assert resp2.json()["already_in_progress"] is True
+        assert len(reboot_calls) == 1
+
+        # Status now reflects rebooting=True
+        assert client.get("/observer/api/server/status").json()["rebooting"] is True
     finally:
         await engine.shutdown()

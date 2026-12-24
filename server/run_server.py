@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 
 from app.main import run_servers
 
 
 def main() -> None:
     try:
-        asyncio.run(run_servers())
+        exit_code = asyncio.run(run_servers())
     except KeyboardInterrupt:
-        pass
+        return
+    if exit_code:
+        sys.exit(exit_code)
 
 
 if __name__ == "__main__":
