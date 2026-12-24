@@ -34,6 +34,14 @@ async def test_game_ws_and_isolated_observer_api(tmp_path: Path) -> None:
         assert "/game/ws" in play_resp.text
         assert "/observer/api/" not in play_resp.text
         assert game_client.get("/").status_code == 200
+        manifest_resp = game_client.get("/play/manifest.webmanifest")
+        assert manifest_resp.status_code == 200
+        assert manifest_resp.json()["display"] == "standalone"
+        sw_resp = game_client.get("/play/sw.js")
+        assert sw_resp.status_code == 200
+        assert sw_resp.headers.get("service-worker-allowed") == "/"
+        assert game_client.get("/play/icon-192.png").status_code == 200
+        assert game_client.get("/play/icon-512.png").status_code == 200
 
         # Observer dashboard and admin endpoints work on Observer app
         assert observer_client.get("/observer").status_code == 200

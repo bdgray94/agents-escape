@@ -7,6 +7,10 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Agent's Escape" />
+  <link rel="manifest" href="/play/manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/play/icon-192.png" />
+  <link rel="apple-touch-icon" href="/play/icon-192.png" />
   <title>Agent's Escape — Play</title>
   <style>
     :root {
@@ -1633,6 +1637,10 @@
       }
 
       requestAnimationFrame(drawFrame);
+    }
+
+    if ('serviceWorker' in navigator && window.isSecureContext) {
+      navigator.serviceWorker.register('/play/sw.js', { scope: '/' }).catch(() => {});
     }
 
     connect();

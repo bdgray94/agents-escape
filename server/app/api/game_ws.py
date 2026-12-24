@@ -5,13 +5,14 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import ValidationError
 
 from app.protocol import ActionRequest, ActionResult, ChunkDataPayload, WorldEventView
 from app.sim.engine import WorldEngine
 
-PLAY_HTML_PATH = Path(__file__).resolve().parents[1] / "play_ui" / "index.html"
+PLAY_UI_DIR = Path(__file__).resolve().parents[1] / "play_ui"
+PLAY_HTML_PATH = PLAY_UI_DIR / "index.html"
 
 
 class GameConnectionManager:
@@ -151,6 +152,29 @@ def create_game_app(engine: WorldEngine, manager: GameConnectionManager) -> Fast
     @app.get("/play", response_class=HTMLResponse)
     async def play_client() -> HTMLResponse:
         return HTMLResponse(PLAY_HTML_PATH.read_text(encoding="utf-8"))
+
+    @app.get("/play/manifest.webmanifest")
+    async def play_manifest() -> Response:
+        return Response(
+            content=(PLAY_UI_DIR / "manifest.webmanifest").read_text(encoding="utf-8"),
+            media_type="application/manifest+json",
+        )
+
+    @app.get("/play/sw.js")
+    async def play_sw() -> Response:
+        return Response(
+            content=(PLAY_UI_DIR / "sw.js").read_text(encoding="utf-8"),
+            media_type="application/javascript",
+            headers={"Service-Worker-Allowed": "/"},
+        )
+
+    @app.get("/play/icon-192.png")
+    async def play_icon_192() -> FileResponse:
+        return FileResponse(PLAY_UI_DIR / "icon-192.png", media_type="image/png")
+
+    @app.get("/play/icon-512.png")
+    async def play_icon_512() -> FileResponse:
+        return FileResponse(PLAY_UI_DIR / "icon-512.png", media_type="image/png")
 
     @app.get("/health")
     async def health() -> dict[str, Any]:

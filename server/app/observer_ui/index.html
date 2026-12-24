@@ -196,6 +196,9 @@
       cursor: crosshair;
       max-width: 100%;
       max-height: calc(100vh - 154px);
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
     }
     .hover-bar {
       margin-top: 8px;
@@ -652,9 +655,31 @@
       main { grid-template-columns: minmax(0, 1fr) 435px; }
     }
     @media (max-width: 960px) {
-      body { height: auto; overflow: auto; }
+      body { height: auto; overflow-x: hidden; overflow-y: auto; }
+      header { padding: 8px 10px; gap: 8px; }
+      .brand h1 { font-size: 13px; }
+      .metrics { gap: 10px; flex-wrap: wrap; }
+      .metric strong { font-size: 11.5px; }
+      .controls { width: 100%; justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
+      .controls button, .controls select { padding: 6px 10px; font-size: 12px; min-height: 34px; }
       main { grid-template-columns: 1fr; }
+      .map-stage { padding: 8px 8px 10px; overflow: hidden; }
+      .map-toolbar { gap: 6px 8px; margin-bottom: 6px; font-size: 11.5px; }
+      .map-toolbar button.small { min-width: 34px; min-height: 34px; padding: 4px 10px; font-size: 13px; }
+      canvas {
+        width: 100%;
+        height: auto;
+        max-height: 54vh;
+        aspect-ratio: 1 / 1;
+      }
+      .hover-bar { font-size: 11px; margin-top: 6px; }
+      .legend { gap: 6px 8px; font-size: 10.5px; }
       aside { border-left: none; border-top: 1px solid var(--border); min-height: 75vh; }
+      .tab-btn { padding: 10px 4px; font-size: 12px; }
+      .sub-btn { padding: 7px 9px; font-size: 11.5px; }
+    }
+    @media (max-width: 600px) {
+      .brand .badge.info { display: none; }
     }
   </style>
 </head>
@@ -3544,6 +3569,21 @@
     $('showZonesToggle').addEventListener('change', renderMap);
     $('showSightToggle').addEventListener('change', renderMap);
 
+    function selectMapTile(x, y) {
+      if (!state || x < 0 || x >= state.width || y < 0 || y >= state.height) return;
+      selectedTile = { x, y };
+      hoverTile = { x, y };
+      qcTileX.value = x;
+      qcTileY.value = y;
+      const z = zoneAt(x, y);
+      $('selectedTileBadge').textContent = `Target (${x}, ${y}) • ${z.level}`;
+      $('selectedTileBadge').className = 'badge info';
+      updateHoverText();
+      refreshStealthCheck();
+      updateSelectedTileObjectUI();
+      renderMap();
+    }
+
     canvas.addEventListener('wheel', (ev) => {
       if (!state) return;
       ev.preventDefault();
@@ -3552,24 +3592,71 @@
       setZoomCentered(camZoom * factor, x + 0.5, y + 0.5);
     }, { passive: false });
 
-    canvas.addEventListener('mousedown', (ev) => {
-      if (!state || ev.button !== 0) return;
-      isDraggingMap = true;
-      didDragMap = false;
-      dragStartPx = { x: ev.clientX, y: ev.clientY };
-      dragStartCam = { x: camX, y: camY };
-    });
+    const mapPointers = new Map();
+    let pinchStartDist = 0;
+    let pinchStartZoom = 1.0;
+    let pinchFocusTile = null;
+    let didPinchMap = false;
 
-    window.addEventListener('mouseup', () => {
-      isDraggingMap = false;
-    });
-
-    canvas.addEventListener('mousemove', (ev) => {
+    canvas.addEventListener('pointerdown', (ev) => {
       if (!state) return;
-      if (isDraggingMap) {
+      if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+      try { canvas.setPointerCapture(ev.pointerId); } catch (_) {}
+      mapPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+
+      if (mapPointers.size === 1) {
+        isDraggingMap = true;
+        didDragMap = false;
+        didPinchMap = false;
+        dragStartPx = { x: ev.clientX, y: ev.clientY };
+        dragStartCam = { x: camX, y: camY };
+      } else if (mapPointers.size === 2) {
+        isDraggingMap = false;
+        didDragMap = true;
+        didPinchMap = true;
+        const pts = Array.from(mapPointers.values());
+        pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        pinchStartZoom = camZoom;
+        const midX = (pts[0].x + pts[1].x) / 2;
+        const midY = (pts[0].y + pts[1].y) / 2;
+        const rect = canvas.getBoundingClientRect();
+        const px = ((midX - rect.left) / rect.width) * canvas.width;
+        const py = ((midY - rect.top) / rect.height) * canvas.height;
+        const tilePx = getTilePx();
+        pinchFocusTile = { x: camX + px / tilePx, y: camY + py / tilePx };
+      }
+    });
+
+    canvas.addEventListener('pointermove', (ev) => {
+      if (!state) return;
+      if (mapPointers.has(ev.pointerId)) {
+        mapPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      }
+
+      if (mapPointers.size === 2 && pinchStartDist > 8 && pinchFocusTile) {
+        const pts = Array.from(mapPointers.values());
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        const midX = (pts[0].x + pts[1].x) / 2;
+        const midY = (pts[0].y + pts[1].y) / 2;
+        const maxZ = Math.max(4, state.width / 16);
+        camZoom = Math.max(1.0, Math.min(maxZ, pinchStartZoom * (dist / pinchStartDist)));
+        const rect = canvas.getBoundingClientRect();
+        const relX = (midX - rect.left) / Math.max(1, rect.width);
+        const relY = (midY - rect.top) / Math.max(1, rect.height);
+        const newViewW = state.width / camZoom;
+        const newViewH = state.height / camZoom;
+        camX = pinchFocusTile.x - relX * newViewW;
+        camY = pinchFocusTile.y - relY * newViewH;
+        clampCamera();
+        renderMap();
+        return;
+      }
+
+      if (mapPointers.size === 1 && isDraggingMap) {
         const dx = ev.clientX - dragStartPx.x;
         const dy = ev.clientY - dragStartPx.y;
-        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+        const threshold = ev.pointerType === 'touch' ? 7 : 4;
+        if (Math.abs(dx) > threshold || Math.abs(dy) > threshold) {
           didDragMap = true;
         }
         if (didDragMap) {
@@ -3582,36 +3669,48 @@
           return;
         }
       }
-      const { x, y } = screenToTile(ev);
-      if (x >= 0 && x < state.width && y >= 0 && y < state.height) {
-        hoverTile = { x, y };
-        updateHoverText();
-        renderMap();
+
+      if (ev.pointerType === 'mouse' && mapPointers.size === 0) {
+        const { x, y } = screenToTile(ev);
+        if (x >= 0 && x < state.width && y >= 0 && y < state.height) {
+          hoverTile = { x, y };
+          updateHoverText();
+          renderMap();
+        }
       }
     });
 
-    canvas.addEventListener('click', (ev) => {
-      if (!state || didDragMap) {
+    function finishMapPointer(ev) {
+      const wasTracked = mapPointers.has(ev.pointerId);
+      const wasSingle = mapPointers.size === 1;
+      mapPointers.delete(ev.pointerId);
+
+      if (wasTracked && wasSingle && !didDragMap && !didPinchMap) {
+        const { x, y } = screenToTile(ev);
+        selectMapTile(x, y);
+      }
+
+      if (mapPointers.size === 1) {
+        // Smooth handoff if one finger lifts after a 2-finger pinch
+        const [rem] = mapPointers.values();
+        isDraggingMap = true;
+        didDragMap = true;
+        dragStartPx = { x: rem.x, y: rem.y };
+        dragStartCam = { x: camX, y: camY };
+      } else if (mapPointers.size === 0) {
+        isDraggingMap = false;
         didDragMap = false;
-        return;
+        didPinchMap = false;
+        pinchFocusTile = null;
       }
-      const { x, y } = screenToTile(ev);
-      if (x >= 0 && x < state.width && y >= 0 && y < state.height) {
-        selectedTile = { x, y };
-        qcTileX.value = x;
-        qcTileY.value = y;
-        const z = zoneAt(x, y);
-        $('selectedTileBadge').textContent = `Target (${x}, ${y}) • ${z.level}`;
-        $('selectedTileBadge').className = 'badge info';
-        refreshStealthCheck();
-        updateSelectedTileObjectUI();
-        renderMap();
-      }
-    });
+    }
+
+    canvas.addEventListener('pointerup', finishMapPointer);
+    canvas.addEventListener('pointercancel', finishMapPointer);
 
     canvas.addEventListener('mouseleave', () => {
       hoverTile = null;
-      $('hoverInfo').textContent = 'Scroll to zoom, drag to pan, click any tile to target it in Admin QC.';
+      $('hoverInfo').textContent = 'Drag to pan, pinch or scroll to zoom, tap any tile to target it in Admin QC.';
       renderMap();
     });
 
