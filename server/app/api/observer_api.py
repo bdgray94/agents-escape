@@ -163,6 +163,29 @@ class AdminUpsertAssetPayload(BaseModel):
     seed_drop_chance: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
+class AdminUpsertBlueprintPayload(BaseModel):
+    blueprint_id: str = Field(min_length=2, max_length=48)
+    name: str = Field(min_length=1, max_length=64)
+    req_level: int = Field(default=1, ge=1, le=99)
+    width: int = Field(default=1, ge=1, le=6)
+    height: int = Field(default=1, ge=1, le=6)
+    blocks_movement: bool = True
+    requires_hammer: bool = True
+    materials: dict[str, int] = Field(default_factory=dict)
+    work_ticks: int = Field(default=3, ge=1, le=200)
+    xp_per_work: int = Field(default=25, ge=0, le=10000)
+    completion_xp: int = Field(default=80, ge=0, le=50000)
+    max_hp: int = Field(default=80, ge=10, le=10000)
+    storage_slots: int = Field(default=0, ge=0, le=56)
+    rest_bonus: int = Field(default=0, ge=0, le=20)
+    is_home: bool = False
+    owner_passable: bool = False
+    min_builders: int = Field(default=1, ge=1, le=20)
+    allowed_zones: list[str] = Field(default_factory=lambda: ["guarded", "borderlands", "lawless"])
+    color: str = Field(default="#a16207", max_length=16)
+    description: str = Field(default="", max_length=240)
+
+
 class AdminUpsertItemPayload(BaseModel):
     item_id: str = Field(min_length=2, max_length=48)
     name: str = Field(min_length=1, max_length=64)
@@ -504,6 +527,29 @@ def create_observer_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         await game_manager.resync_all_clients()
+        await hub.broadcast_now()
+        return res
+
+    @app.get("/observer/api/admin/blueprints")
+    async def admin_list_blueprints() -> dict[str, Any]:
+        return {"blueprints": engine.blueprint_registry.raw_blueprints}
+
+    @app.post("/observer/api/admin/blueprints")
+    async def admin_upsert_blueprint(body: AdminUpsertBlueprintPayload) -> dict[str, Any]:
+        try:
+            info = body.model_dump(exclude={"blueprint_id"})
+            res = await engine.admin_upsert_structure_blueprint(body.blueprint_id, info)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await hub.broadcast_now()
+        return res
+
+    @app.delete("/observer/api/admin/blueprints/{bp_id}")
+    async def admin_delete_blueprint(bp_id: str) -> dict[str, Any]:
+        try:
+            res = await engine.admin_delete_structure_blueprint(bp_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         await hub.broadcast_now()
         return res
 

@@ -800,6 +800,7 @@
           <button class="sub-btn active" data-admin-tab="place">Place</button>
           <button class="sub-btn" data-admin-tab="items">Items</button>
           <button class="sub-btn" data-admin-tab="assets">Assets</button>
+          <button class="sub-btn" data-admin-tab="blueprints">Blueprints</button>
           <button class="sub-btn" data-admin-tab="npcs">NPCs</button>
           <button class="sub-btn" data-admin-tab="shops">Shops</button>
           <button class="sub-btn" data-admin-tab="sprites">Sprites</button>
@@ -924,6 +925,7 @@
                   <option value="armor">armor</option>
                   <option value="food">food</option>
                   <option value="resource">resource</option>
+                  <option value="material">material (Construction/Smithing)</option>
                   <option value="seed">seed (Farming)</option>
                   <option value="misc">misc</option>
                 </select>
@@ -972,6 +974,8 @@
                   <option value="axe">axe</option>
                   <option value="pickaxe">pickaxe</option>
                   <option value="fishing_net">fishing_net</option>
+                  <option value="saw">saw (Construction)</option>
+                  <option value="hammer">hammer (Construction/Smithing)</option>
                 </select>
               </div>
               <div class="form-field">
@@ -984,6 +988,9 @@
                   <option value="mining">mining</option>
                   <option value="fishing">fishing</option>
                   <option value="farming">farming</option>
+                  <option value="construction">construction</option>
+                  <option value="smithing">smithing</option>
+                  <option value="crafting">crafting</option>
                 </select>
               </div>
               <div class="form-field">
@@ -1449,6 +1456,101 @@
               <span class="panel-box-title">Current Shop Inventory <span id="shopStockCount" class="badge">0</span></span>
             </div>
             <div id="shopStockList" class="list" style="max-height:360px;"></div>
+          </div>
+        </div>
+
+        <!-- ADMIN SUB-TAB: CONSTRUCTION BLUEPRINT FORGE (Stage 4C) -->
+        <div id="admin-blueprints" class="sub-pane">
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Construction Blueprint Forge</span>
+              <span class="badge info">Stage 4C</span>
+            </div>
+            <div class="form-grid" style="margin-bottom:6px;">
+              <div class="form-field">
+                <label>Blueprint ID</label>
+                <input id="bpId" type="text" placeholder="stone_tower" />
+              </div>
+              <div class="form-field">
+                <label>Display Name</label>
+                <input id="bpName" type="text" placeholder="Stone Tower" />
+              </div>
+            </div>
+            <div class="form-grid-3" style="margin-bottom:6px;">
+              <div class="form-field">
+                <label>Req Level</label>
+                <input id="bpReqLvl" type="number" min="1" max="99" value="1" />
+              </div>
+              <div class="form-field">
+                <label>Width (tiles)</label>
+                <input id="bpWidth" type="number" min="1" max="6" value="1" />
+              </div>
+              <div class="form-field">
+                <label>Height (tiles)</label>
+                <input id="bpHeight" type="number" min="1" max="6" value="1" />
+              </div>
+              <div class="form-field">
+                <label>Max HP</label>
+                <input id="bpMaxHp" type="number" min="10" max="10000" value="80" />
+              </div>
+              <div class="form-field">
+                <label>Work Ticks</label>
+                <input id="bpWorkTicks" type="number" min="1" max="200" value="3" />
+              </div>
+              <div class="form-field">
+                <label>Color</label>
+                <input id="bpColor" type="color" value="#a16207" />
+              </div>
+              <div class="form-field">
+                <label>XP / Work</label>
+                <input id="bpXpWork" type="number" min="0" max="10000" value="25" />
+              </div>
+              <div class="form-field">
+                <label>Complete XP</label>
+                <input id="bpXpComplete" type="number" min="0" max="50000" value="80" />
+              </div>
+              <div class="form-field">
+                <label>Storage Slots</label>
+                <input id="bpStorage" type="number" min="0" max="56" value="0" />
+              </div>
+              <div class="form-field">
+                <label>Rest Bonus</label>
+                <input id="bpRestBonus" type="number" min="0" max="20" value="0" />
+              </div>
+              <div class="form-field">
+                <label>Min Builders</label>
+                <input id="bpMinBuilders" type="number" min="1" max="20" value="1" />
+              </div>
+              <div class="form-field">
+                <label>Allowed Zones</label>
+                <input id="bpZones" type="text" value="guarded, borderlands, lawless" />
+              </div>
+            </div>
+            <div class="form-field" style="margin-bottom:6px;">
+              <label>Materials (comma-separated item_id:qty, e.g. plank:6, bronze_nails:10)</label>
+              <input id="bpMaterials" type="text" value="plank:4, bronze_nails:6" />
+            </div>
+            <div class="form-field" style="margin-bottom:6px;">
+              <label>Description</label>
+              <input id="bpDesc" type="text" placeholder="A sturdy timber structure..." />
+            </div>
+            <div class="form-row" style="gap:10px;flex-wrap:wrap;margin-bottom:8px;font-size:11px;">
+              <label><input id="bpReqHammer" type="checkbox" checked /> Requires Hammer</label>
+              <label><input id="bpBlocks" type="checkbox" checked /> Blocks Movement</label>
+              <label><input id="bpIsHome" type="checkbox" /> Home Respawn</label>
+              <label><input id="bpOwnerPassable" type="checkbox" /> Owner Passable Door</label>
+            </div>
+            <div class="form-row" style="justify-content:flex-end;gap:6px;">
+              <button id="bpClearBtn">New / Clear</button>
+              <button id="bpSaveBtn" class="primary">Save Blueprint</button>
+            </div>
+            <div id="bpStatus" class="status-msg">Create or customize Construction blueprints live.</div>
+          </div>
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Structure Blueprints <span id="bpCount" class="badge">0</span></span>
+            </div>
+            <div id="bpList" class="list" style="max-height:340px;"></div>
           </div>
         </div>
 
@@ -1955,6 +2057,51 @@
         );
         const col = obj.color || OBJ_COLORS[obj.kind] || '#d9a441';
         const minR = Math.max(1.6, tilePx * 0.36);
+
+        if (obj.structure_state === 'site') {
+          const sx = (obj.x - camX) * tilePx + 1;
+          const sy = (obj.y - camY) * tilePx + 1;
+          const sw = ow * tilePx - 2;
+          const sh = oh * tilePx - 2;
+          ctx.fillStyle = 'rgba(217, 155, 65, 0.25)';
+          ctx.fillRect(sx, sy, sw, sh);
+          ctx.save();
+          ctx.strokeStyle = '#f59e0b';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([3, 2]);
+          ctx.strokeRect(sx, sy, sw, sh);
+          ctx.restore();
+          const prog = Math.min(1, Math.max(0, (obj.work_done || 0) / Math.max(1, obj.work_required || 1)));
+          ctx.fillStyle = 'rgba(0,0,0,0.75)';
+          ctx.fillRect(sx + 1, sy + sh - 4, sw - 2, 3);
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillRect(sx + 1, sy + sh - 4, (sw - 2) * prog, 3);
+          continue;
+        }
+        if (obj.structure_state === 'complete') {
+          const sx = (obj.x - camX) * tilePx + 1;
+          const sy = (obj.y - camY) * tilePx + 1;
+          const sw = ow * tilePx - 2;
+          const sh = oh * tilePx - 2;
+          const objSprite = spriteForObject(obj);
+          if (objSprite && tilePx >= 5) {
+            ctx.drawImage(objSprite, sx, sy, sw, sh);
+          } else {
+            ctx.fillStyle = col;
+            ctx.fillRect(sx, sy, sw, sh);
+            ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(sx, sy, sw, sh);
+          }
+          if (obj.structure_max_hp && obj.structure_hp < obj.structure_max_hp) {
+            const hpPct = Math.max(0, Math.min(1, obj.structure_hp / obj.structure_max_hp));
+            ctx.fillStyle = 'rgba(0,0,0,0.75)';
+            ctx.fillRect(sx, sy - 4, sw, 3);
+            ctx.fillStyle = '#4ade80';
+            ctx.fillRect(sx, sy - 4, sw * hpPct, 3);
+          }
+          continue;
+        }
 
         if (!obj.available) {
           ctx.fillStyle = cat === 'tree' ? '#5c4028' : '#4b5563';
@@ -3838,6 +3985,139 @@
     };
 
     // ------------------------------------------------------------------
+    // Stage 4C: Construction Blueprint Forge UI
+    // ------------------------------------------------------------------
+    function parseBlueprintMaterials(raw) {
+      const out = {};
+      for (const part of String(raw || '').split(',')) {
+        const trimmed = part.trim();
+        if (!trimmed) continue;
+        const [k, v] = trimmed.split(':').map(s => s.trim());
+        if (k) out[k.toLowerCase()] = Math.max(1, parseInt(v || '1', 10) || 1);
+      }
+      return out;
+    }
+
+    function formatBlueprintMaterials(mats) {
+      return Object.entries(mats || {}).map(([k, v]) => `${k}:${v}`).join(', ');
+    }
+
+    function clearBlueprintForm() {
+      $('bpId').value = '';
+      $('bpName').value = '';
+      $('bpReqLvl').value = '1';
+      $('bpWidth').value = '1';
+      $('bpHeight').value = '1';
+      $('bpMaxHp').value = '80';
+      $('bpWorkTicks').value = '3';
+      $('bpXpWork').value = '25';
+      $('bpXpComplete').value = '80';
+      $('bpStorage').value = '0';
+      $('bpRestBonus').value = '0';
+      $('bpMinBuilders').value = '1';
+      $('bpZones').value = 'guarded, borderlands, lawless';
+      $('bpMaterials').value = 'plank:4, bronze_nails:6';
+      $('bpDesc').value = '';
+      $('bpColor').value = '#a16207';
+      $('bpReqHammer').checked = true;
+      $('bpBlocks').checked = true;
+      $('bpIsHome').checked = false;
+      $('bpOwnerPassable').checked = false;
+    }
+
+    window.editBlueprint = (bpId) => {
+      const bp = (state?.structure_catalog || {})[bpId];
+      if (!bp) return;
+      $('bpId').value = bp.id || bpId;
+      $('bpName').value = bp.name || '';
+      $('bpReqLvl').value = String(bp.req_level ?? 1);
+      $('bpWidth').value = String(bp.width ?? 1);
+      $('bpHeight').value = String(bp.height ?? 1);
+      $('bpMaxHp').value = String(bp.max_hp ?? 80);
+      $('bpWorkTicks').value = String(bp.work_ticks ?? 3);
+      $('bpXpWork').value = String(bp.xp_per_work ?? 25);
+      $('bpXpComplete').value = String(bp.completion_xp ?? 80);
+      $('bpStorage').value = String(bp.storage_slots ?? 0);
+      $('bpRestBonus').value = String(bp.rest_bonus ?? 0);
+      $('bpMinBuilders').value = String(bp.min_builders ?? 1);
+      $('bpZones').value = (bp.allowed_zones || ['guarded', 'borderlands', 'lawless']).join(', ');
+      $('bpMaterials').value = formatBlueprintMaterials(bp.materials || {});
+      $('bpDesc').value = bp.description || '';
+      $('bpColor').value = bp.color || '#a16207';
+      $('bpReqHammer').checked = bp.requires_hammer !== false;
+      $('bpBlocks').checked = bp.blocks_movement !== false;
+      $('bpIsHome').checked = !!bp.is_home;
+      $('bpOwnerPassable').checked = !!bp.owner_passable;
+    };
+
+    window.deleteBlueprint = async (bpId) => {
+      if (!confirm(`Delete blueprint "${bpId}"?`)) return;
+      const res = await fetch(`/observer/api/admin/blueprints/${encodeURIComponent(bpId)}`, { method: 'DELETE' });
+      const data = await res.json();
+      $('bpStatus').textContent = res.ok ? `Removed blueprint "${bpId}".` : (data.detail || 'Delete failed.');
+    };
+
+    if ($('bpClearBtn')) $('bpClearBtn').addEventListener('click', clearBlueprintForm);
+    if ($('bpSaveBtn')) {
+      $('bpSaveBtn').addEventListener('click', async () => {
+        const body = {
+          blueprint_id: $('bpId').value.trim().toLowerCase(),
+          name: $('bpName').value.trim(),
+          req_level: parseInt($('bpReqLvl').value, 10) || 1,
+          width: parseInt($('bpWidth').value, 10) || 1,
+          height: parseInt($('bpHeight').value, 10) || 1,
+          max_hp: parseInt($('bpMaxHp').value, 10) || 80,
+          work_ticks: parseInt($('bpWorkTicks').value, 10) || 3,
+          xp_per_work: parseInt($('bpXpWork').value, 10) || 25,
+          completion_xp: parseInt($('bpXpComplete').value, 10) || 80,
+          storage_slots: parseInt($('bpStorage').value, 10) || 0,
+          rest_bonus: parseInt($('bpRestBonus').value, 10) || 0,
+          min_builders: parseInt($('bpMinBuilders').value, 10) || 1,
+          allowed_zones: $('bpZones').value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
+          materials: parseBlueprintMaterials($('bpMaterials').value),
+          description: $('bpDesc').value.trim(),
+          color: $('bpColor').value || '#a16207',
+          requires_hammer: $('bpReqHammer').checked,
+          blocks_movement: $('bpBlocks').checked,
+          is_home: $('bpIsHome').checked,
+          owner_passable: $('bpOwnerPassable').checked,
+        };
+        const res = await fetch('/observer/api/admin/blueprints', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        $('bpStatus').textContent = res.ok
+          ? `Saved blueprint "${data.blueprint?.name || body.blueprint_id}" (${body.width}x${body.height}, L${body.req_level}).`
+          : (data.detail || 'Failed to save blueprint.');
+      });
+    }
+
+    function syncBlueprintForge() {
+      const cat = state?.structure_catalog || {};
+      const entries = Object.values(cat).sort((a, b) => (a.req_level || 1) - (b.req_level || 1));
+      if ($('bpCount')) $('bpCount').textContent = String(entries.length);
+      if ($('bpList')) {
+        $('bpList').innerHTML = entries.map(bp => `
+          <div class="card" style="padding:6px 8px;">
+            <div class="row" style="justify-content:space-between;align-items:center;">
+              <div>
+                <span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${bp.color || '#a16207'};margin-right:5px;"></span>
+                <strong>${escapeHtml(bp.name)}</strong> <span class="badge">L${bp.req_level}</span> <span class="badge">${bp.width}×${bp.height}</span>
+              </div>
+              <div class="row" style="gap:4px;">
+                <button class="tiny" onclick="editBlueprint('${bp.id}')">Edit</button>
+                <button class="tiny danger" onclick="deleteBlueprint('${bp.id}')">Del</button>
+              </div>
+            </div>
+            <div class="card-sub">HP ${bp.max_hp} · ${bp.work_ticks}t · Mats: ${escapeHtml(formatBlueprintMaterials(bp.materials))}${bp.storage_slots ? ` · ${bp.storage_slots} slots` : ''}${bp.is_home ? ' · Home' : ''}</div>
+          </div>
+        `).join('') || '<div class="card"><div class="card-sub">No blueprints defined.</div></div>';
+      }
+    }
+
+    // ------------------------------------------------------------------
     // WebSocket Live Connection
     // ------------------------------------------------------------------
     function connectWS() {
@@ -3849,6 +4129,7 @@
         renderMap();
         renderPanels();
         syncStage4b5Panels();
+        syncBlueprintForge();
         updateHoverText();
       };
       ws.onclose = () => {

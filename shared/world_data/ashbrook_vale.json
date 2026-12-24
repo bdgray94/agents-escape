@@ -165,6 +165,18 @@
       "interact_message": "You glance over the Village Notice Board."
     },
     {
+      "id": "obj_sawmill_bench",
+      "kind": "sawmill_bench",
+      "name": "Ashbrook Sawmill Bench",
+      "x": 13,
+      "y": 18,
+      "blocks_movement": true,
+      "interact_range": 1,
+      "tags": ["construction", "sawmill"],
+      "description": "A sturdy timber sawing horse for milling logs into planks.",
+      "interact_message": "Use 'saw_plank' with a saw and logs to mill planks for Construction."
+    },
+    {
       "id": "obj_lantern_nw",
       "kind": "lantern",
       "name": "Plaza Lantern",

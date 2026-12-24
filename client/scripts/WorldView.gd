@@ -377,6 +377,10 @@ func apply_tick_delta(payload: Dictionary) -> void:
 			obj["name"] = str(delta_obj["name"])
 			if delta_obj.get("planted_stage") != null:
 				obj["planted_stage"] = str(delta_obj["planted_stage"])
+			if delta_obj.get("structure_state") != null:
+				obj["structure_state"] = str(delta_obj["structure_state"])
+			if delta_obj.get("structure_hp") != null:
+				obj["structure_hp"] = int(delta_obj["structure_hp"])
 
 	loot_list = payload.get("ground_loot", [])
 	_apply_entities(payload.get("entities", []), false)
@@ -746,6 +750,38 @@ func _draw_world_object(obj: Dictionary) -> void:
 	var custom_hex := str(obj.get("color", ""))
 	var available := bool(obj.get("available", true))
 	var planted_stage := str(obj.get("planted_stage", "")) if obj.get("planted_stage") != null else ""
+	var struct_state := str(obj.get("structure_state", "")) if obj.get("structure_state") != null else ""
+
+	if struct_state == "site":
+		var srect := Rect2(tx * TILE_SIZE + 1.0, ty * TILE_SIZE + 1.0, ow * TILE_SIZE - 2.0, oh * TILE_SIZE - 2.0)
+		draw_rect(srect, Color(0.76, 0.54, 0.24, 0.28), true)
+		draw_rect(srect, Color(0.88, 0.68, 0.30, 0.90), false, 1.2)
+		draw_line(srect.position, srect.position + srect.size, Color(0.88, 0.68, 0.30, 0.55), 0.9)
+		var wd := float(obj.get("work_done", 0))
+		var wr := maxf(1.0, float(obj.get("work_required", 1)))
+		var prog := clampf(wd / wr, 0.0, 1.0)
+		var bar_w := srect.size.x - 2.0
+		draw_rect(Rect2(srect.position.x + 1.0, srect.position.y + srect.size.y - 3.5, bar_w, 2.5), Color(0.1, 0.1, 0.12, 0.8), true)
+		draw_rect(Rect2(srect.position.x + 1.0, srect.position.y + srect.size.y - 3.5, bar_w * prog, 2.5), Color(0.95, 0.72, 0.20), true)
+		return
+
+	if struct_state == "complete":
+		var crect := Rect2(tx * TILE_SIZE + 0.5, ty * TILE_SIZE + 0.5, ow * TILE_SIZE - 1.0, oh * TILE_SIZE - 1.0)
+		if _sprite_assets.has(kind.to_lower()):
+			draw_texture_rect(_sprite_assets[kind.to_lower()], crect, false)
+		else:
+			var base_col := Color(custom_hex) if custom_hex.begins_with("#") else Color(0.62, 0.42, 0.18)
+			draw_rect(crect, base_col.darkened(0.25), true)
+			var roof := Rect2(crect.position + Vector2(1.5, 1.5), crect.size - Vector2(3.0, 3.0))
+			draw_rect(roof, base_col, true)
+			draw_rect(crect, base_col.lightened(0.25), false, 1.0)
+		var shp := int(obj.get("structure_hp", 0))
+		var smax := int(obj.get("structure_max_hp", 0))
+		if smax > 0 and shp < smax:
+			var hp_ratio := clampf(float(shp) / float(smax), 0.0, 1.0)
+			draw_rect(Rect2(crect.position.x + 1.0, crect.position.y - 3.0, crect.size.x - 2.0, 2.0), Color(0.1, 0.1, 0.12, 0.8), true)
+			draw_rect(Rect2(crect.position.x + 1.0, crect.position.y - 3.0, (crect.size.x - 2.0) * hp_ratio, 2.0), Color(0.30, 0.85, 0.42), true)
+		return
 
 	if planted_stage in ["seedling", "sapling", "young"]:
 		if planted_stage == "seedling":

@@ -104,6 +104,15 @@ BASE_STRUCTURE_ASSETS: dict[str, dict[str, Any]] = {
         "description": "A sturdy merchant trading counter.",
         "interact_message": "Goods and ledger sheets line the polished timber counter.",
     },
+    "sawmill_bench": {
+        "name": "Sawmill Bench",
+        "asset_category": "structure",
+        "color": "#b45309",
+        "blocks_movement": True,
+        "interact_range": 1,
+        "description": "A sturdy timber bench for sawing logs into planks.",
+        "interact_message": "Use 'saw_plank' with a saw and logs to mill planks.",
+    },
 }
 
 BASE_RESOURCE_META: dict[str, dict[str, Any]] = {
@@ -646,3 +655,144 @@ def load_npc_spawns(path: Path) -> list[NpcSpawnDef]:
             )
         )
     return out
+
+
+@dataclass(frozen=True)
+class StructureBlueprintDef:
+    id: str
+    name: str
+    req_level: int = 1
+    width: int = 1
+    height: int = 1
+    blocks_movement: bool = True
+    requires_hammer: bool = True
+    materials: tuple[tuple[str, int], ...] = ()
+    work_ticks: int = 3
+    xp_per_work: int = 20
+    completion_xp: int = 60
+    max_hp: int = 80
+    storage_slots: int = 0
+    rest_bonus: int = 0
+    is_home: bool = False
+    owner_passable: bool = False
+    min_builders: int = 1
+    allowed_zones: tuple[str, ...] = ("guarded", "borderlands", "lawless")
+    color: str = "#a16207"
+    description: str = ""
+
+    def materials_dict(self) -> dict[str, int]:
+        return {k: v for k, v in self.materials}
+
+    def to_dict(self, *, is_custom: bool = False) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "req_level": self.req_level,
+            "width": self.width,
+            "height": self.height,
+            "blocks_movement": self.blocks_movement,
+            "requires_hammer": self.requires_hammer,
+            "materials": self.materials_dict(),
+            "work_ticks": self.work_ticks,
+            "xp_per_work": self.xp_per_work,
+            "completion_xp": self.completion_xp,
+            "max_hp": self.max_hp,
+            "storage_slots": self.storage_slots,
+            "rest_bonus": self.rest_bonus,
+            "is_home": self.is_home,
+            "owner_passable": self.owner_passable,
+            "min_builders": self.min_builders,
+            "allowed_zones": list(self.allowed_zones),
+            "color": self.color,
+            "description": self.description,
+            "is_custom": is_custom,
+        }
+
+
+class StructureBlueprintRegistry:
+    """Editable catalog of Construction blueprints loaded from structures.json + Admin QC overrides."""
+
+    def __init__(
+        self,
+        blueprints: dict[str, StructureBlueprintDef],
+        raw_blueprints: dict[str, dict[str, Any]],
+    ) -> None:
+        self.blueprints = blueprints
+        self.raw_blueprints = raw_blueprints
+        self._base_blueprints: dict[str, StructureBlueprintDef] = dict(blueprints)
+        self._base_raw_blueprints: dict[str, dict[str, Any]] = {
+            k: dict(v) for k, v in raw_blueprints.items()
+        }
+
+    @classmethod
+    def _build_def(cls, bp_id: str, info: dict[str, Any]) -> StructureBlueprintDef:
+        raw_mats = info.get("materials") or {}
+        mats: list[tuple[str, int]] = []
+        if isinstance(raw_mats, dict):
+            for k, v in raw_mats.items():
+                qty = max(1, int(v))
+                mats.append((str(k).strip().lower(), qty))
+        zones_raw = info.get("allowed_zones") or ["guarded", "borderlands", "lawless"]
+        allowed_zones = tuple(str(z).strip().lower() for z in zones_raw if str(z).strip())
+        return StructureBlueprintDef(
+            id=bp_id,
+            name=str(info.get("name") or bp_id.replace("_", " ").title()).strip(),
+            req_level=max(1, min(99, int(info.get("req_level", 1)))),
+            width=max(1, min(6, int(info.get("width", 1)))),
+            height=max(1, min(6, int(info.get("height", 1)))),
+            blocks_movement=bool(info.get("blocks_movement", True)),
+            requires_hammer=bool(info.get("requires_hammer", True)),
+            materials=tuple(mats),
+            work_ticks=max(1, min(200, int(info.get("work_ticks", 3)))),
+            xp_per_work=max(0, int(info.get("xp_per_work", 20))),
+            completion_xp=max(0, int(info.get("completion_xp", 60))),
+            max_hp=max(10, min(10000, int(info.get("max_hp", 80)))),
+            storage_slots=max(0, min(56, int(info.get("storage_slots", 0)))),
+            rest_bonus=max(0, min(20, int(info.get("rest_bonus", 0)))),
+            is_home=bool(info.get("is_home", False)),
+            owner_passable=bool(info.get("owner_passable", False)),
+            min_builders=max(1, min(20, int(info.get("min_builders", 1)))),
+            allowed_zones=allowed_zones or ("guarded", "borderlands", "lawless"),
+            color=str(info.get("color") or "#a16207").strip() or "#a16207",
+            description=str(info.get("description", "")).strip(),
+        )
+
+    @classmethod
+    def from_json_file(cls, path: Path) -> StructureBlueprintRegistry:
+        if not path.exists():
+            return cls({}, {})
+        data = json.loads(path.read_text(encoding="utf-8"))
+        blueprints: dict[str, StructureBlueprintDef] = {}
+        raw_blueprints: dict[str, dict[str, Any]] = {}
+        for bp_id, info in data.get("structures", {}).items():
+            cid = str(bp_id).strip().lower()
+            bp = cls._build_def(cid, info)
+            blueprints[cid] = bp
+            raw_blueprints[cid] = bp.to_dict(is_custom=False)
+        return cls(blueprints, raw_blueprints)
+
+    def get(self, bp_id: str) -> StructureBlueprintDef | None:
+        return self.blueprints.get(bp_id.strip().lower())
+
+    def is_base(self, bp_id: str) -> bool:
+        return bp_id in self._base_blueprints
+
+    def upsert(self, bp_id: str, info: dict[str, Any]) -> StructureBlueprintDef:
+        cid = bp_id.strip().lower()
+        bp = self._build_def(cid, info)
+        self.blueprints[cid] = bp
+        self.raw_blueprints[cid] = bp.to_dict(is_custom=not self.is_base(cid))
+        return bp
+
+    def remove(self, bp_id: str) -> bool:
+        cid = bp_id.strip().lower()
+        if cid not in self.blueprints:
+            return False
+        self.blueprints.pop(cid, None)
+        self.raw_blueprints.pop(cid, None)
+        return True
+
+    def reset_to_base(self) -> None:
+        self.blueprints = dict(self._base_blueprints)
+        self.raw_blueprints = {k: dict(v) for k, v in self._base_raw_blueprints.items()}
+

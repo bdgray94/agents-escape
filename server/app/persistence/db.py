@@ -257,6 +257,41 @@ CREATE TABLE IF NOT EXISTS notice_board_motd (
     author TEXT NOT NULL DEFAULT 'Town Crier',
     updated_tick INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS structures (
+    id TEXT PRIMARY KEY,
+    blueprint_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    co_owners_json TEXT NOT NULL DEFAULT '[]',
+    tile_x INTEGER NOT NULL,
+    tile_y INTEGER NOT NULL,
+    width INTEGER NOT NULL DEFAULT 1,
+    height INTEGER NOT NULL DEFAULT 1,
+    state TEXT NOT NULL DEFAULT 'site',
+    hp INTEGER NOT NULL DEFAULT 10,
+    max_hp INTEGER NOT NULL DEFAULT 80,
+    work_done INTEGER NOT NULL DEFAULT 0,
+    work_required INTEGER NOT NULL DEFAULT 3,
+    materials_delivered_json TEXT NOT NULL DEFAULT '{}',
+    contributors_json TEXT NOT NULL DEFAULT '{}',
+    created_tick INTEGER NOT NULL DEFAULT 0,
+    last_worked_tick INTEGER NOT NULL DEFAULT 0,
+    decay_at_tick INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS structure_storage (
+    structure_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    quantity INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (structure_id, item_id),
+    FOREIGN KEY (structure_id) REFERENCES structures(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS custom_structures (
+    id TEXT PRIMARY KEY,
+    blueprint_json TEXT NOT NULL,
+    removed INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -350,6 +385,29 @@ class PersistedPlantedTree:
     health_checked: bool = False
     remaining_yield: int = 0
     max_yield: int = 0
+
+
+@dataclass
+class PersistedStructure:
+    id: str
+    blueprint_id: str
+    owner_id: str
+    co_owners: list[str]
+    tile_x: int
+    tile_y: int
+    width: int
+    height: int
+    state: str
+    hp: int
+    max_hp: int
+    work_done: int
+    work_required: int
+    materials_delivered: dict[str, int]
+    contributors: dict[str, int]
+    created_tick: int
+    last_worked_tick: int
+    decay_at_tick: int
+    storage: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -561,6 +619,10 @@ class WorldDatabase:
             (ox, oy),
         )
         await self.conn.execute(
+            "UPDATE structures SET tile_x = tile_x + ?, tile_y = tile_y + ?",
+            (ox, oy),
+        )
+        await self.conn.execute(
             """
             UPDATE world_meta
             SET map_width = ?, map_height = ?, coord_offset_x = ?, coord_offset_y = ?
@@ -684,6 +746,42 @@ class WorldDatabase:
             for row in rows
         ]
 
+    async def load_structures(self) -> list[PersistedStructure]:
+        cursor = await self.conn.execute("SELECT * FROM structures")
+        rows = await cursor.fetchall()
+        st_cur = await self.conn.execute("SELECT structure_id, item_id, quantity FROM structure_storage")
+        storage_map: dict[str, dict[str, int]] = {}
+        for sr in await st_cur.fetchall():
+            storage_map.setdefault(str(sr["structure_id"]), {})[str(sr["item_id"])] = int(sr["quantity"])
+        return [
+            PersistedStructure(
+                id=str(row["id"]),
+                blueprint_id=str(row["blueprint_id"]),
+                owner_id=str(row["owner_id"]),
+                co_owners=list(json.loads(row["co_owners_json"] or "[]")),
+                tile_x=int(row["tile_x"]),
+                tile_y=int(row["tile_y"]),
+                width=int(row["width"]),
+                height=int(row["height"]),
+                state=str(row["state"]),
+                hp=int(row["hp"]),
+                max_hp=int(row["max_hp"]),
+                work_done=int(row["work_done"]),
+                work_required=int(row["work_required"]),
+                materials_delivered={
+                    str(k): int(v) for k, v in json.loads(row["materials_delivered_json"] or "{}").items()
+                },
+                contributors={
+                    str(k): int(v) for k, v in json.loads(row["contributors_json"] or "{}").items()
+                },
+                created_tick=int(row["created_tick"]),
+                last_worked_tick=int(row["last_worked_tick"]),
+                decay_at_tick=int(row["decay_at_tick"]),
+                storage=storage_map.get(str(row["id"]), {}),
+            )
+            for row in rows
+        ]
+
     async def delete_entity(self, entity_id: str) -> None:
         await self.conn.execute("DELETE FROM entities WHERE id = ?", (entity_id,))
         await self.conn.commit()
@@ -721,6 +819,7 @@ class WorldDatabase:
         ground_loot: list[PersistedGroundLoot] | None = None,
         stats: list[PersistedStat] | None = None,
         planted_trees: list[PersistedPlantedTree] | None = None,
+        structures: list[PersistedStructure] | None = None,
     ) -> list[PersistedEvent]:
         """Atomically persist world clock, entities, skills, stats, items/bank, resources, loot, and events."""
         now_utc = datetime.now(timezone.utc).isoformat()
@@ -891,6 +990,51 @@ class WorldDatabase:
                         pt.max_yield,
                     ),
                 )
+
+        if structures is not None:
+            await self.conn.execute("DELETE FROM structure_storage")
+            await self.conn.execute("DELETE FROM structures")
+            for st in structures:
+                await self.conn.execute(
+                    """
+                    INSERT INTO structures (
+                        id, blueprint_id, owner_id, co_owners_json,
+                        tile_x, tile_y, width, height, state, hp, max_hp,
+                        work_done, work_required, materials_delivered_json,
+                        contributors_json, created_tick, last_worked_tick, decay_at_tick
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        st.id,
+                        st.blueprint_id,
+                        st.owner_id,
+                        json.dumps(st.co_owners),
+                        st.tile_x,
+                        st.tile_y,
+                        st.width,
+                        st.height,
+                        st.state,
+                        st.hp,
+                        st.max_hp,
+                        st.work_done,
+                        st.work_required,
+                        json.dumps(st.materials_delivered),
+                        json.dumps(st.contributors),
+                        st.created_tick,
+                        st.last_worked_tick,
+                        st.decay_at_tick,
+                    ),
+                )
+                for iid, qty in st.storage.items():
+                    if qty > 0:
+                        await self.conn.execute(
+                            """
+                            INSERT INTO structure_storage (structure_id, item_id, quantity)
+                            VALUES (?, ?, ?)
+                            """,
+                            (st.id, iid, qty),
+                        )
 
         saved_events: list[PersistedEvent] = []
         for ev in pending_events:
@@ -1610,5 +1754,39 @@ class WorldDatabase:
             "author": str(row["author"]),
             "updated_tick": int(row["updated_tick"]),
         }
+
+    # ------------------------------------------------------------------
+    # Stage 4C: Custom Construction Structure Blueprints (Admin QC)
+    # ------------------------------------------------------------------
+    async def upsert_custom_structure(
+        self, bp_id: str, blueprint_info: dict[str, Any], removed: bool = False
+    ) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO custom_structures (id, blueprint_json, removed)
+            VALUES (?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                blueprint_json = excluded.blueprint_json,
+                removed = excluded.removed
+            """,
+            (bp_id, json.dumps(blueprint_info), 1 if removed else 0),
+        )
+        await self.conn.commit()
+
+    async def delete_custom_structure(self, bp_id: str) -> None:
+        await self.conn.execute("DELETE FROM custom_structures WHERE id = ?", (bp_id,))
+        await self.conn.commit()
+
+    async def load_custom_structures(self) -> list[dict[str, Any]]:
+        cursor = await self.conn.execute("SELECT * FROM custom_structures")
+        rows = await cursor.fetchall()
+        return [
+            {
+                "id": str(r["id"]),
+                "blueprint": json.loads(r["blueprint_json"] or "{}"),
+                "removed": bool(r["removed"]),
+            }
+            for r in rows
+        ]
 
 

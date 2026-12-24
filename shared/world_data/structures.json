@@ -1,0 +1,148 @@
+{
+  "structures": {
+    "campfire": {
+      "name": "Campfire",
+      "req_level": 1,
+      "width": 1,
+      "height": 1,
+      "blocks_movement": true,
+      "requires_hammer": false,
+      "materials": {
+        "logs": 3
+      },
+      "work_ticks": 2,
+      "xp_per_work": 18,
+      "completion_xp": 40,
+      "max_hp": 30,
+      "storage_slots": 0,
+      "rest_bonus": 1,
+      "is_home": false,
+      "owner_passable": false,
+      "min_builders": 1,
+      "allowed_zones": ["guarded", "borderlands", "lawless"],
+      "color": "#f97316",
+      "description": "A crackling campfire for cooking and resting warmly in the wilds."
+    },
+    "wooden_fence": {
+      "name": "Wooden Fence",
+      "req_level": 5,
+      "width": 1,
+      "height": 1,
+      "blocks_movement": true,
+      "requires_hammer": true,
+      "materials": {
+        "plank": 2,
+        "bronze_nails": 2
+      },
+      "work_ticks": 2,
+      "xp_per_work": 22,
+      "completion_xp": 55,
+      "max_hp": 60,
+      "storage_slots": 0,
+      "rest_bonus": 0,
+      "is_home": false,
+      "owner_passable": false,
+      "min_builders": 1,
+      "allowed_zones": ["guarded", "borderlands", "lawless"],
+      "color": "#92400e",
+      "description": "A sturdy timber fence segment that blocks passage."
+    },
+    "storage_crate": {
+      "name": "Storage Crate",
+      "req_level": 10,
+      "width": 1,
+      "height": 1,
+      "blocks_movement": true,
+      "requires_hammer": true,
+      "materials": {
+        "plank": 4,
+        "bronze_nails": 6
+      },
+      "work_ticks": 3,
+      "xp_per_work": 30,
+      "completion_xp": 90,
+      "max_hp": 80,
+      "storage_slots": 14,
+      "rest_bonus": 0,
+      "is_home": false,
+      "owner_passable": false,
+      "min_builders": 1,
+      "allowed_zones": ["guarded", "borderlands", "lawless"],
+      "color": "#b45309",
+      "description": "A reinforced crate holding up to 14 item stacks. Raidable in lawless territory."
+    },
+    "small_hut": {
+      "name": "Small Hut",
+      "req_level": 15,
+      "width": 2,
+      "height": 2,
+      "blocks_movement": true,
+      "requires_hammer": true,
+      "materials": {
+        "plank": 12,
+        "bronze_nails": 20
+      },
+      "work_ticks": 6,
+      "xp_per_work": 45,
+      "completion_xp": 220,
+      "max_hp": 160,
+      "storage_slots": 0,
+      "rest_bonus": 2,
+      "is_home": true,
+      "owner_passable": true,
+      "min_builders": 1,
+      "allowed_zones": ["guarded", "borderlands", "lawless"],
+      "color": "#a16207",
+      "description": "A cozy 2x2 timber hut providing a home respawn anchor and faster rest."
+    },
+    "workbench": {
+      "name": "Carpenter's Workbench",
+      "req_level": 20,
+      "width": 1,
+      "height": 1,
+      "blocks_movement": true,
+      "requires_hammer": true,
+      "materials": {
+        "plank": 6,
+        "bronze_nails": 10
+      },
+      "work_ticks": 4,
+      "xp_per_work": 52,
+      "completion_xp": 260,
+      "max_hp": 90,
+      "storage_slots": 0,
+      "rest_bonus": 0,
+      "is_home": false,
+      "owner_passable": false,
+      "min_builders": 1,
+      "allowed_zones": ["guarded", "borderlands", "lawless"],
+      "color": "#d97706",
+      "description": "A field workbench for sawing planks and crafting away from Ashbrook Village."
+    },
+    "cottage": {
+      "name": "Timber Cottage",
+      "req_level": 35,
+      "width": 3,
+      "height": 3,
+      "blocks_movement": true,
+      "requires_hammer": true,
+      "materials": {
+        "plank": 30,
+        "bronze_nails": 40,
+        "copper_bar": 10
+      },
+      "work_ticks": 10,
+      "xp_per_work": 85,
+      "completion_xp": 650,
+      "max_hp": 320,
+      "storage_slots": 28,
+      "rest_bonus": 4,
+      "is_home": true,
+      "owner_passable": true,
+      "min_builders": 1,
+      "allowed_zones": ["borderlands", "lawless"],
+      "color": "#78350f",
+      "description": "A spacious 3x3 cottage with owner-only entry, 28 storage slots, and strong rest recovery."
+    }
+  }
+}

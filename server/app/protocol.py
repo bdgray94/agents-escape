@@ -30,6 +30,13 @@ ActionName = Literal[
     "check_tree",
     "buy",
     "sell",
+    "saw_plank",
+    "smith",
+    "place_blueprint",
+    "build",
+    "repair",
+    "store",
+    "retrieve",
 ]
 EntityKind = Literal["player", "ai_inhabitant", "npc"]
 VisualRole = str
@@ -259,6 +266,12 @@ class WorldObjectView(BaseModel):
     owner_id: str | None = None
     remaining_yield: int | None = None
     health_checked: bool | None = None
+    blueprint_id: str | None = None
+    structure_state: str | None = None  # 'site' | 'complete'
+    structure_hp: int | None = None
+    structure_max_hp: int | None = None
+    work_done: int | None = None
+    work_required: int | None = None
 
 
 class ObjectStateDelta(BaseModel):
@@ -266,6 +279,8 @@ class ObjectStateDelta(BaseModel):
     name: str
     available: bool
     planted_stage: str | None = None
+    structure_state: str | None = None
+    structure_hp: int | None = None
     removed: bool = False
 
 
@@ -372,6 +387,7 @@ class ObserverSnapshotPayload(BaseModel):
     npc_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
     npc_templates: list[str] = Field(default_factory=list)
     sprite_catalog: dict[str, Any] = Field(default_factory=dict)
+    structure_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
     shops: dict[str, Any] = Field(default_factory=dict)
     notice_motd: dict[str, Any] = Field(default_factory=dict)
     objects: list[WorldObjectView]

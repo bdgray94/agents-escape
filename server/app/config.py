@@ -11,6 +11,7 @@ DEFAULT_REGION_DIR = WORLD_DATA_DIR / "regions" / "ashbrook_vale"
 DEFAULT_ITEMS_PATH = WORLD_DATA_DIR / "items.json"
 DEFAULT_RESOURCES_PATH = WORLD_DATA_DIR / "resources.json"
 DEFAULT_NPCS_PATH = WORLD_DATA_DIR / "npcs.json"
+DEFAULT_STRUCTURES_PATH = WORLD_DATA_DIR / "structures.json"
 DEFAULT_DB_PATH = PROJECT_ROOT / "server" / "data" / "world.db"
 
 
@@ -172,6 +173,9 @@ class ServerConfig(BaseModel):
     )
     npcs_path: Path = Field(
         default_factory=lambda: Path(os.getenv("AE_NPCS_PATH", str(DEFAULT_NPCS_PATH)))
+    )
+    structures_path: Path = Field(
+        default_factory=lambda: Path(os.getenv("AE_STRUCTURES_PATH", str(DEFAULT_STRUCTURES_PATH)))
     )
     db_path: Path = Field(
         default_factory=lambda: Path(os.getenv("AE_DB_PATH", str(DEFAULT_DB_PATH)))

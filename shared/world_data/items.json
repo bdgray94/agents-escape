@@ -190,6 +190,63 @@
       "planted_yield_min": 8,
       "planted_yield_max": 12,
       "description": "A sturdy oak acorn. Requires Farming 15 to plant; matures into a dense temporary oak tree."
+    },
+    "saw": {
+      "name": "Carpenter's Saw",
+      "category": "tool",
+      "stackable": false,
+      "tool_tags": ["saw"],
+      "tool_tier": 1,
+      "req_skill": "construction",
+      "req_level": 1,
+      "value": 30,
+      "description": "A toothed hand saw for milling logs into planks at a sawmill bench or workbench."
+    },
+    "hammer": {
+      "name": "Builder's Hammer",
+      "category": "tool",
+      "stackable": false,
+      "tool_tags": ["hammer"],
+      "tool_tier": 1,
+      "req_skill": "construction",
+      "req_level": 1,
+      "value": 25,
+      "description": "A balanced iron-headed hammer used for smithing nails and constructing buildings."
+    },
+    "plank": {
+      "name": "Pine Plank",
+      "category": "material",
+      "stackable": true,
+      "value": 12,
+      "description": "A smoothly milled pine timber plank used in Construction."
+    },
+    "oak_plank": {
+      "name": "Oak Plank",
+      "category": "material",
+      "stackable": true,
+      "value": 24,
+      "description": "A dense milled oak plank suited for sturdy buildings and fortifications."
+    },
+    "copper_bar": {
+      "name": "Copper Bar",
+      "category": "material",
+      "stackable": true,
+      "value": 20,
+      "description": "A smelted bar of warm copper ready for smithing or construction fittings."
+    },
+    "bronze_bar": {
+      "name": "Bronze Bar",
+      "category": "material",
+      "stackable": true,
+      "value": 35,
+      "description": "A smelted alloy of copper and tin used to forge tools, weapons, and bronze nails."
+    },
+    "bronze_nails": {
+      "name": "Bronze Nails",
+      "category": "material",
+      "stackable": true,
+      "value": 3,
+      "description": "Sturdy bronze nails hammered at an anvil for joining planks."
     }
   }
 }

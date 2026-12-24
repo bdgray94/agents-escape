@@ -19,6 +19,7 @@ from app.persistence.db import (
     PersistedResourceState,
     PersistedSkill,
     PersistedStat,
+    PersistedStructure,
     PersistedWorldMeta,
     WorldDatabase,
 )
@@ -60,6 +61,8 @@ from app.sim.world_data import (
     NpcTypeDef,
     NpcTypeRegistry,
     ResourceTypeDef,
+    StructureBlueprintDef,
+    StructureBlueprintRegistry,
     load_npc_spawns,
 )
 from app.sim.world_map import WorldMap, WorldObject
@@ -270,6 +273,71 @@ class PlantedTreeState:
             health_checked=self.health_checked,
             remaining_yield=self.remaining_yield,
             max_yield=self.max_yield,
+        )
+
+
+SITE_DECAY_TICKS = 12_000  # ~2 hours of untouched site decay before 50% refund
+
+
+@dataclass
+class StructureState:
+    id: str
+    blueprint_id: str
+    owner_id: str
+    co_owners: list[str]
+    x: int
+    y: int
+    width: int
+    height: int
+    state: str = "site"  # 'site' | 'complete'
+    hp: int = 10
+    max_hp: int = 80
+    work_done: int = 0
+    work_required: int = 3
+    materials_delivered: dict[str, int] = field(default_factory=dict)
+    contributors: dict[str, int] = field(default_factory=dict)
+    created_tick: int = 0
+    last_worked_tick: int = 0
+    decay_at_tick: int = 0
+    storage: dict[str, int] = field(default_factory=dict)
+
+    def is_owner_or_co_owner(self, entity_id: str) -> bool:
+        return entity_id == self.owner_id or entity_id in self.co_owners
+
+    def footprint_tiles(self) -> list[tuple[int, int]]:
+        return [
+            (self.x + dx, self.y + dy)
+            for dy in range(self.height)
+            for dx in range(self.width)
+        ]
+
+    def distance_to(self, tx: int, ty: int) -> int:
+        return min(
+            max(abs(tx - fx), abs(ty - fy))
+            for fx, fy in self.footprint_tiles()
+        )
+
+    def to_persisted(self) -> PersistedStructure:
+        return PersistedStructure(
+            id=self.id,
+            blueprint_id=self.blueprint_id,
+            owner_id=self.owner_id,
+            co_owners=list(self.co_owners),
+            tile_x=self.x,
+            tile_y=self.y,
+            width=self.width,
+            height=self.height,
+            state=self.state,
+            hp=self.hp,
+            max_hp=self.max_hp,
+            work_done=self.work_done,
+            work_required=self.work_required,
+            materials_delivered=dict(self.materials_delivered),
+            contributors=dict(self.contributors),
+            created_tick=self.created_tick,
+            last_worked_tick=self.last_worked_tick,
+            decay_at_tick=self.decay_at_tick,
+            storage=dict(self.storage),
         )
 
 
@@ -687,6 +755,7 @@ class WorldEngine:
 
         self.items = ItemRegistry.from_json_file(config.items_path)
         self.asset_types = AssetTypeRegistry.from_json_file(config.resources_path)
+        self.blueprint_registry = StructureBlueprintRegistry.from_json_file(config.structures_path)
         self.resource_types: dict[str, ResourceTypeDef] = self.asset_types.resource_types_dict()
         raw_npc_spawns: list[NpcSpawnDef] = load_npc_spawns(config.npcs_path)
         ox, oy = world_map.legacy_offset
@@ -736,6 +805,7 @@ class WorldEngine:
         self.entities: dict[str, SimEntity] = {}
         self.resource_states: dict[str, ResourceNodeState] = {}
         self.planted_trees: dict[str, PlantedTreeState] = {}
+        self.structures: dict[str, StructureState] = {}
         self.sprite_catalog: dict[str, Any] = {"assets": {}, "npcs": {}, "agent_skins": []}
         self.shops: dict[str, dict[str, Any]] = {}
         self.notice_motd: dict[str, Any] = {"message": "", "author": "Town Crier", "updated_tick": 0}
@@ -804,6 +874,7 @@ class WorldEngine:
         """Load full world state from the currently open SQLite database into memory."""
         self.entities.clear()
         self.planted_trees.clear()
+        self.structures.clear()
         self.ground_loot.clear()
         self.inhabitant_stats.clear()
         self.qc_tracked_items.clear()
@@ -815,11 +886,12 @@ class WorldEngine:
         self._dirty_object_ids.clear()
         self._removed_object_ids.clear()
 
-        # Reset and replay persisted custom items, asset types, NPC types, and world objects
+        # Reset and replay persisted custom items, asset types, NPC types, blueprints, and world objects
         self.world_map.reset_to_base_objects()
         self.items.reset_to_base_items()
         self.asset_types.reset_to_base_assets()
         self.npc_types.reset_to_base_npc_types()
+        self.blueprint_registry.reset_to_base()
 
         for item_row in await self.db.load_custom_items():
             if item_row["removed"]:
@@ -839,6 +911,12 @@ class WorldEngine:
                 self.npc_types.remove_npc_type(npc_type_row["id"])
             else:
                 self.npc_types.upsert_npc_type(npc_type_row["id"], npc_type_row["npc_type"])
+
+        for bp_row in await self.db.load_custom_structures():
+            if bp_row["removed"]:
+                self.blueprint_registry.remove(bp_row["id"])
+            else:
+                self.blueprint_registry.upsert(bp_row["id"], bp_row["blueprint"])
 
         # Stage 4B.5: Load persisted sprite assignments, shop stock, and Notice Board MOTD
         self.sprite_catalog = {"assets": {}, "npcs": {}, "agent_skins": []}
@@ -877,6 +955,9 @@ class WorldEngine:
                 ("bronze_axe", 25, 10, 5, 5),
                 ("bronze_pickaxe", 25, 10, 5, 5),
                 ("small_fishing_net", 15, 6, 5, 5),
+                ("saw", 30, 12, 5, 5),
+                ("hammer", 25, 10, 5, 5),
+                ("bronze_nails", 2, 1, 100, 100),
                 ("bread", 14, 6, 12, 12),
                 ("pine_seed", 28, 12, 6, 6),
             ]
@@ -962,6 +1043,33 @@ class WorldEngine:
                     interact_message=f"You examine the {pt.display_name(base_name).lower()}.",
                 )
             )
+
+        for st_row in await self.db.load_structures():
+            if not self.world_map.in_bounds(st_row.tile_x, st_row.tile_y):
+                continue
+            st = StructureState(
+                id=st_row.id,
+                blueprint_id=st_row.blueprint_id,
+                owner_id=st_row.owner_id,
+                co_owners=list(st_row.co_owners),
+                x=st_row.tile_x,
+                y=st_row.tile_y,
+                width=st_row.width,
+                height=st_row.height,
+                state=st_row.state,
+                hp=st_row.hp,
+                max_hp=st_row.max_hp,
+                work_done=st_row.work_done,
+                work_required=st_row.work_required,
+                materials_delivered=dict(st_row.materials_delivered),
+                contributors=dict(st_row.contributors),
+                created_tick=st_row.created_tick,
+                last_worked_tick=st_row.last_worked_tick,
+                decay_at_tick=st_row.decay_at_tick,
+                storage=dict(st_row.storage),
+            )
+            self.structures[st.id] = st
+            self._attach_structure_object(st)
 
         self.resource_states = {
             obj.id: ResourceNodeState(object_id=obj.id)
@@ -1239,6 +1347,13 @@ class WorldEngine:
             "check_tree": self._handle_check_tree,
             "buy": self._handle_buy,
             "sell": self._handle_sell,
+            "saw_plank": self._handle_saw_plank,
+            "smith": self._handle_smith,
+            "place_blueprint": self._handle_place_blueprint,
+            "build": self._handle_build,
+            "repair": self._handle_repair,
+            "store": self._handle_store,
+            "retrieve": self._handle_retrieve,
         }
         handler = handlers.get(req.action)
         if handler is None:
@@ -1287,7 +1402,7 @@ class WorldEngine:
                 message=f"Tile ({tx}, {ty}) is outside the world bounds.",
             )
 
-        if not self.world_map.is_walkable(tx, ty):
+        if not self.world_map.is_walkable(tx, ty, entity_id=actor.id):
             return ActionResult(
                 request_id=req.request_id,
                 actor_id=actor.id,
@@ -1297,7 +1412,7 @@ class WorldEngine:
                 message=f"Tile ({tx}, {ty}) cannot be walked onto.",
             )
 
-        path = find_path(self.world_map, (actor.x, actor.y), (tx, ty))
+        path = find_path(self.world_map, (actor.x, actor.y), (tx, ty), entity_id=actor.id)
         if path is None:
             return ActionResult(
                 request_id=req.request_id,
@@ -3526,6 +3641,878 @@ class WorldEngine:
             details={"shop_id": shop_id, "item_id": item_id, "quantity": qty, "total_payout": total_payout},
         )
 
+    # ------------------------------------------------------------------
+    # Stage 4C: Personal Construction & Smithing Mechanics
+    # ------------------------------------------------------------------
+    def _attach_structure_object(self, st: StructureState) -> WorldObject:
+        bp = self.blueprint_registry.get(st.blueprint_id)
+        base_name = bp.name if bp else st.blueprint_id.replace("_", " ").title()
+        if st.state == "site":
+            name = f"{base_name} (Site {st.work_done}/{st.work_required})"
+        else:
+            name = base_name
+        blocks = bp.blocks_movement if bp else True
+        passable_by: frozenset[str] = (
+            frozenset({st.owner_id, *st.co_owners})
+            if (st.state == "complete" and bp is not None and bp.owner_passable)
+            else frozenset()
+        )
+        desc = (
+            f"A construction site for a {base_name} ({st.work_done}/{st.work_required} work completed)."
+            if st.state == "site"
+            else (bp.description if bp and bp.description else f"A player-built {base_name}.")
+        )
+        obj = WorldObject(
+            id=st.id,
+            kind=st.blueprint_id,
+            name=name,
+            x=st.x,
+            y=st.y,
+            width=st.width,
+            height=st.height,
+            blocks_movement=blocks,
+            interact_range=1,
+            tags=["structure", f"blueprint:{st.blueprint_id}", f"owner:{st.owner_id}", f"state:{st.state}"],
+            description=desc,
+            interact_message=f"You inspect the {name}.",
+            passable_by=passable_by,
+        )
+        if st.id in self.world_map.objects:
+            self.world_map.remove_object(st.id)
+        self.world_map.add_object(obj)
+        return obj
+
+    def _is_near_object_kind(
+        self, actor: SimEntity, kinds: set[str], max_range: int = 2
+    ) -> WorldObject | None:
+        for obj in self.world_map.objects.values():
+            if obj.kind not in kinds:
+                continue
+            st = self.structures.get(obj.id)
+            if st is not None and st.state != "complete":
+                continue
+            min_d = min(
+                self.world_map.chebyshev_distance(actor.x, actor.y, fx, fy)
+                for fx, fy in obj.occupied_tiles()
+            )
+            if min_d <= max_range:
+                return obj
+        return None
+
+    def _best_rest_bonus_for(self, ent: SimEntity) -> int:
+        best = 0
+        for st in self.structures.values():
+            if st.state != "complete":
+                continue
+            bp = self.blueprint_registry.get(st.blueprint_id)
+            if bp is None or bp.rest_bonus <= 0:
+                continue
+            if bp.is_home and not st.is_owner_or_co_owner(ent.id):
+                continue
+            if st.distance_to(ent.x, ent.y) <= 3:
+                best = max(best, bp.rest_bonus)
+        return best
+
+    def _find_home_respawn_tile(self, victim: SimEntity) -> tuple[int, int] | None:
+        homes = [
+            st
+            for st in self.structures.values()
+            if st.state == "complete"
+            and st.is_owner_or_co_owner(victim.id)
+            and (self.blueprint_registry.get(st.blueprint_id) is not None)
+            and bool(self.blueprint_registry.get(st.blueprint_id).is_home)  # type: ignore[union-attr]
+        ]
+        if not homes:
+            return None
+        # Prefer the most recently built completed home
+        homes.sort(key=lambda s: s.created_tick, reverse=True)
+        for home in homes:
+            for fx, fy in home.footprint_tiles():
+                if self.world_map.is_walkable(fx, fy, entity_id=victim.id):
+                    return (fx, fy)
+            for dy in range(-1, home.height + 1):
+                for dx in range(-1, home.width + 1):
+                    tx, ty = home.x + dx, home.y + dy
+                    if self.world_map.in_bounds(tx, ty) and self.world_map.is_walkable(tx, ty, entity_id=victim.id):
+                        return (tx, ty)
+        return None
+
+    def _handle_saw_plank(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        bench = self._is_near_object_kind(actor, {"sawmill_bench", "workbench"}, max_range=2)
+        if bench is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NOT_NEAR_SAWMILL",
+                message="You must be near a sawmill bench or completed workbench to saw planks.",
+            )
+        if actor.inv.has_tool_tag(self.items, "saw") is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="MISSING_TOOL",
+                message="You need a saw to cut logs into planks.",
+            )
+        log_id = str(req.params.get("item_id", "logs")).strip().lower() or "logs"
+        recipes = {
+            "logs": ("plank", 10),
+            "oak_logs": ("oak_plank", 18),
+        }
+        if log_id not in recipes:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVALID_RECIPE",
+                message="You can saw 'logs' into planks or 'oak_logs' into oak planks.",
+            )
+        out_item_id, xp_each = recipes[log_id]
+        try:
+            qty = max(1, min(28, int(req.params.get("quantity", 1))))
+        except (TypeError, ValueError):
+            qty = 1
+        have = actor.inv.count_item(log_id)
+        if have < qty:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INSUFFICIENT_ITEMS",
+                message=f"You need {qty}x {log_id} to saw planks (you have {have}).",
+            )
+        actor.inv.remove_item(log_id, qty)
+        if not actor.inv.add_item(self.items, out_item_id, qty):
+            actor.inv.add_item(self.items, log_id, qty)
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVENTORY_FULL",
+                message="Your inventory is too full to hold planks.",
+            )
+        gained_xp, leveled_up, new_lvl = actor.skills.add_xp(
+            "construction", xp_each * qty, self.config.xp_rate_multiplier
+        )
+        out_def = self.items.get(out_item_id)
+        out_name = out_def.name if out_def else out_item_id
+        self._record_event(
+            event_type="plank_sawn",
+            actor_id=actor.id,
+            x=actor.x,
+            y=actor.y,
+            summary=f"{actor.name} sawed {qty}x {out_name} at {bench.name}.",
+            payload={"output_item": out_item_id, "quantity": qty, "xp_gained": gained_xp},
+        )
+        if leveled_up:
+            self._record_event(
+                event_type="skill_level_up",
+                actor_id=actor.id,
+                x=actor.x,
+                y=actor.y,
+                summary=f"{actor.name} reached Construction level {new_lvl}!",
+                payload={"skill": "construction", "level": new_lvl},
+            )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Sawed {qty}x {out_name} (+{gained_xp} Construction XP).",
+            details={"item_id": out_item_id, "quantity": qty, "xp_gained": gained_xp, "level": new_lvl},
+        )
+
+    def _handle_smith(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        recipe_id = str(req.params.get("recipe", req.params.get("item_id", ""))).strip().lower()
+        try:
+            qty = max(1, min(20, int(req.params.get("quantity", 1))))
+        except (TypeError, ValueError):
+            qty = 1
+
+        # (station_kind, requires_hammer, inputs_dict, out_item, out_qty, xp_each, req_lvl)
+        smith_recipes: dict[str, tuple[str, bool, dict[str, int], str, int, int, int]] = {
+            "copper_bar": ("furnace", False, {"copper_ore": 1}, "copper_bar", 1, 12, 1),
+            "bronze_bar": ("furnace", False, {"copper_ore": 1, "tin_ore": 1}, "bronze_bar", 1, 18, 1),
+            "bronze_nails": ("anvil", True, {"bronze_bar": 1}, "bronze_nails", 15, 20, 1),
+            "copper_nails": ("anvil", True, {"copper_bar": 1}, "bronze_nails", 10, 16, 1),
+            "hammer": ("anvil", True, {"bronze_bar": 1}, "hammer", 1, 25, 1),
+            "saw": ("anvil", True, {"bronze_bar": 1}, "saw", 1, 25, 1),
+        }
+        if recipe_id not in smith_recipes:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVALID_RECIPE",
+                message=f"Unknown smithing recipe '{recipe_id}'. Try copper_bar, bronze_bar, bronze_nails, hammer, or saw.",
+            )
+        station_kind, req_hammer, inputs, out_item, out_qty, xp_each, req_lvl = smith_recipes[recipe_id]
+        station = self._is_near_object_kind(actor, {station_kind}, max_range=2)
+        if station is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NOT_NEAR_STATION",
+                message=f"You must be near a {station_kind} to smith {recipe_id.replace('_', ' ')}.",
+            )
+        if actor.skills.level("smithing") < req_lvl:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="LEVEL_TOO_LOW",
+                message=f"Requires Smithing level {req_lvl}.",
+            )
+        if req_hammer and actor.inv.has_tool_tag(self.items, "hammer") is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="MISSING_TOOL",
+                message="You need a hammer to forge at the anvil.",
+            )
+        for mat_id, mat_need in inputs.items():
+            if actor.inv.count_item(mat_id) < mat_need * qty:
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="INSUFFICIENT_ITEMS",
+                    message=f"You need {mat_need * qty}x {mat_id} to smith {qty}x {recipe_id}.",
+                )
+        for mat_id, mat_need in inputs.items():
+            actor.inv.remove_item(mat_id, mat_need * qty)
+        total_out = out_qty * qty
+        actor.inv.add_item(self.items, out_item, total_out)
+        gained_xp, leveled_up, new_lvl = actor.skills.add_xp(
+            "smithing", xp_each * qty, self.config.xp_rate_multiplier
+        )
+        out_def = self.items.get(out_item)
+        out_name = out_def.name if out_def else out_item
+        self._record_event(
+            event_type="item_smithed",
+            actor_id=actor.id,
+            x=actor.x,
+            y=actor.y,
+            summary=f"{actor.name} smithed {total_out}x {out_name} at {station.name}.",
+            payload={"recipe": recipe_id, "output_item": out_item, "quantity": total_out, "xp_gained": gained_xp},
+        )
+        if leveled_up:
+            self._record_event(
+                event_type="skill_level_up",
+                actor_id=actor.id,
+                x=actor.x,
+                y=actor.y,
+                summary=f"{actor.name} reached Smithing level {new_lvl}!",
+                payload={"skill": "smithing", "level": new_lvl},
+            )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Smithed {total_out}x {out_name} (+{gained_xp} Smithing XP).",
+            details={"item_id": out_item, "quantity": total_out, "xp_gained": gained_xp, "level": new_lvl},
+        )
+
+    def _handle_place_blueprint(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        bp_id = str(req.params.get("blueprint_id", "")).strip().lower()
+        bp = self.blueprint_registry.get(bp_id)
+        if bp is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="UNKNOWN_BLUEPRINT",
+                message=f"Unknown structure blueprint '{bp_id}'.",
+            )
+        if actor.skills.level("construction") < bp.req_level:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="LEVEL_TOO_LOW",
+                message=f"Placing {bp.name} requires Construction level {bp.req_level}.",
+            )
+        try:
+            tx = int(req.params.get("x", actor.x + 1))
+            ty = int(req.params.get("y", actor.y))
+        except (TypeError, ValueError):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVALID_PARAMS",
+                message="place_blueprint requires integer 'x' and 'y' coordinates.",
+            )
+
+        footprint = [
+            (tx + dx, ty + dy)
+            for dy in range(bp.height)
+            for dx in range(bp.width)
+        ]
+        min_dist = min(self.world_map.chebyshev_distance(actor.x, actor.y, fx, fy) for fx, fy in footprint)
+        if min_dist > 3:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message="Move within 3 tiles of the plot to place a blueprint.",
+            )
+
+        zone = self.world_map.security_level_at(tx, ty)
+        if zone == "bank_safe" or zone not in bp.allowed_zones:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="ZONE_NOT_ALLOWED",
+                message=f"{bp.name} cannot be built in {zone} territory.",
+            )
+
+        # Zone structure caps per owner
+        zone_caps = {"guarded": 2, "borderlands": 4}
+        if zone in zone_caps:
+            owned_in_zone = sum(
+                1
+                for st in self.structures.values()
+                if st.owner_id == actor.id and self.world_map.security_level_at(st.x, st.y) == zone
+            )
+            if owned_in_zone >= zone_caps[zone]:
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="ZONE_STRUCTURE_CAP",
+                    message=f"You already have {owned_in_zone}/{zone_caps[zone]} structures in {zone} territory.",
+                )
+
+        # Verify every tile of the w×h footprint is in bounds, walkable, clear of objects/entities, and allowed zone
+        for fx, fy in footprint:
+            if not self.world_map.in_bounds(fx, fy):
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="OUT_OF_BOUNDS",
+                    message="Blueprint footprint extends outside the world bounds.",
+                )
+            fzone = self.world_map.security_level_at(fx, fy)
+            if fzone == "bank_safe" or fzone not in bp.allowed_zones:
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="ZONE_NOT_ALLOWED",
+                    message=f"Tile ({fx}, {fy}) is in restricted {fzone} territory.",
+                )
+            if not self.world_map.is_walkable(fx, fy):
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="TILE_BLOCKED",
+                    message=f"Tile ({fx}, {fy}) is blocked or unwalkable.",
+                )
+            if self.world_map.get_object_at(fx, fy) is not None:
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="TILE_OCCUPIED",
+                    message=f"Tile ({fx}, {fy}) already has an object on it.",
+                )
+            if any(e.is_alive and e.x == fx and e.y == fy for e in self.entities.values()):
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="TILE_OCCUPIED",
+                    message=f"Someone is standing on ({fx}, {fy}).",
+                )
+
+        st_id = f"struct_{bp.id}_{uuid.uuid4().hex[:8]}"
+        st = StructureState(
+            id=st_id,
+            blueprint_id=bp.id,
+            owner_id=actor.id,
+            co_owners=[],
+            x=tx,
+            y=ty,
+            width=bp.width,
+            height=bp.height,
+            state="site",
+            hp=max(10, bp.max_hp // 4),
+            max_hp=bp.max_hp,
+            work_done=0,
+            work_required=bp.work_ticks,
+            materials_delivered={},
+            contributors={actor.id: 0},
+            created_tick=self.current_tick,
+            last_worked_tick=self.current_tick,
+            decay_at_tick=self.current_tick + SITE_DECAY_TICKS,
+            storage={},
+        )
+        self.structures[st.id] = st
+        self._attach_structure_object(st)
+        self._dirty_object_ids.add(st.id)
+
+        self._record_event(
+            event_type="blueprint_placed",
+            actor_id=actor.id,
+            x=tx,
+            y=ty,
+            summary=f"{actor.name} staked out a {bp.name} construction site at ({tx}, {ty}).",
+            payload={"structure_id": st.id, "blueprint_id": bp.id, "width": bp.width, "height": bp.height},
+        )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Placed {bp.name} construction site at ({tx}, {ty}). Deliver materials and build!",
+            details={"structure_id": st.id, "blueprint_id": bp.id, "x": tx, "y": ty},
+        )
+
+    def _handle_build(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        target_id = str(req.params.get("target_id", req.params.get("structure_id", ""))).strip()
+        st = self.structures.get(target_id)
+        if st is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NOT_FOUND",
+                message="No construction site found with that ID.",
+            )
+        if st.state == "complete":
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="ALREADY_COMPLETE",
+                message="That structure is already complete.",
+            )
+        if st.distance_to(actor.x, actor.y) > 2:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message="Move within 2 tiles of the construction site to build.",
+            )
+        bp = self.blueprint_registry.get(st.blueprint_id)
+        if bp is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="UNKNOWN_BLUEPRINT",
+                message="Blueprint definition for this site is missing.",
+            )
+        if bp.requires_hammer and actor.inv.has_tool_tag(self.items, "hammer") is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="MISSING_TOOL",
+                message=f"You need a hammer to build {bp.name}.",
+            )
+
+        # Pull any remaining required materials from actor inventory into the site
+        delivered_now: dict[str, int] = {}
+        for mat_id, req_qty in bp.materials:
+            already = st.materials_delivered.get(mat_id, 0)
+            still_needed = max(0, req_qty - already)
+            if still_needed > 0:
+                have = actor.inv.count_item(mat_id)
+                take = min(still_needed, have)
+                if take > 0:
+                    actor.inv.remove_item(mat_id, take)
+                    st.materials_delivered[mat_id] = already + take
+                    delivered_now[mat_id] = take
+
+        missing_mats = {
+            mat_id: req_qty - st.materials_delivered.get(mat_id, 0)
+            for mat_id, req_qty in bp.materials
+            if st.materials_delivered.get(mat_id, 0) < req_qty
+        }
+        # Allow work progress once at least some materials are present (or none required),
+        # but completion requires 100% of materials delivered.
+        if not delivered_now and missing_mats and st.work_done >= max(0, st.work_required - 1):
+            missing_str = ", ".join(f"{v}x {k}" for k, v in missing_mats.items())
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="MISSING_MATERIALS",
+                message=f"Site still needs materials before completion: {missing_str}.",
+                details={"missing_materials": missing_mats},
+            )
+
+        st.work_done = min(st.work_required, st.work_done + 1)
+        st.contributors[actor.id] = st.contributors.get(actor.id, 0) + 1
+        st.last_worked_tick = self.current_tick
+        st.decay_at_tick = self.current_tick + SITE_DECAY_TICKS
+
+        gained_xp, leveled_up, new_lvl = actor.skills.add_xp(
+            "construction", bp.xp_per_work, self.config.xp_rate_multiplier
+        )
+
+        completed_now = (st.work_done >= st.work_required) and (not missing_mats)
+        if completed_now:
+            st.state = "complete"
+            st.hp = st.max_hp
+            comp_xp, comp_lvl_up, new_lvl = actor.skills.add_xp(
+                "construction", bp.completion_xp, self.config.xp_rate_multiplier
+            )
+            gained_xp += comp_xp
+            leveled_up = leveled_up or comp_lvl_up
+            if actor.is_inhabitant:
+                self._inc_stat(actor.id, "structures_built", 1)
+
+        self._attach_structure_object(st)
+        self._dirty_object_ids.add(st.id)
+
+        if completed_now:
+            self._record_event(
+                event_type="structure_completed",
+                actor_id=actor.id,
+                x=st.x,
+                y=st.y,
+                summary=f"{actor.name} completed building {bp.name} at ({st.x}, {st.y})!",
+                payload={"structure_id": st.id, "blueprint_id": bp.id, "xp_gained": gained_xp},
+            )
+        if leveled_up:
+            self._record_event(
+                event_type="skill_level_up",
+                actor_id=actor.id,
+                x=actor.x,
+                y=actor.y,
+                summary=f"{actor.name} reached Construction level {new_lvl}!",
+                payload={"skill": "construction", "level": new_lvl},
+            )
+
+        msg = (
+            f"Completed {bp.name}! (+{gained_xp} Construction XP)"
+            if completed_now
+            else f"Worked on {bp.name} ({st.work_done}/{st.work_required}, +{gained_xp} Construction XP)."
+        )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=msg,
+            details={
+                "structure_id": st.id,
+                "state": st.state,
+                "work_done": st.work_done,
+                "work_required": st.work_required,
+                "delivered": delivered_now,
+                "missing_materials": missing_mats,
+                "xp_gained": gained_xp,
+                "level": new_lvl,
+            },
+        )
+
+    def _handle_repair(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        target_id = str(req.params.get("target_id", req.params.get("structure_id", ""))).strip()
+        st = self.structures.get(target_id)
+        if st is None or st.state != "complete":
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NOT_FOUND",
+                message="No completed structure found with that ID.",
+            )
+        if not st.is_owner_or_co_owner(actor.id):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NOT_OWNER",
+                message="Only the owner or a co-owner can repair this structure.",
+            )
+        if st.distance_to(actor.x, actor.y) > 2:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message="Move closer to repair this structure.",
+            )
+        if st.hp >= st.max_hp:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="FULL_HP",
+                message="This structure is already in full repair.",
+            )
+        repair_mat = "logs" if st.blueprint_id == "campfire" else "plank"
+        if actor.inv.count_item(repair_mat) < 1:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INSUFFICIENT_ITEMS",
+                message=f"You need 1x {repair_mat} to repair this structure.",
+            )
+        actor.inv.remove_item(repair_mat, 1)
+        heal_amt = max(10, st.max_hp // 4)
+        st.hp = min(st.max_hp, st.hp + heal_amt)
+        self._dirty_object_ids.add(st.id)
+        gained_xp, leveled_up, new_lvl = actor.skills.add_xp(
+            "construction", 15, self.config.xp_rate_multiplier
+        )
+        if leveled_up:
+            self._record_event(
+                event_type="skill_level_up",
+                actor_id=actor.id,
+                x=actor.x,
+                y=actor.y,
+                summary=f"{actor.name} reached Construction level {new_lvl}!",
+                payload={"skill": "construction", "level": new_lvl},
+            )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Repaired structure to {st.hp}/{st.max_hp} HP (+{gained_xp} Construction XP).",
+            details={"structure_id": st.id, "hp": st.hp, "max_hp": st.max_hp, "xp_gained": gained_xp},
+        )
+
+    def _handle_store(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        target_id = str(req.params.get("target_id", req.params.get("structure_id", ""))).strip()
+        item_id = str(req.params.get("item_id", "")).strip().lower()
+        try:
+            qty = max(1, int(req.params.get("quantity", 1)))
+        except (TypeError, ValueError):
+            qty = 1
+        st = self.structures.get(target_id)
+        if st is None or st.state != "complete":
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NOT_FOUND",
+                message="No completed storage structure found with that ID.",
+            )
+        if not st.is_owner_or_co_owner(actor.id):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NOT_OWNER",
+                message="Only the owner or co-owners can access this structure's storage.",
+            )
+        if st.distance_to(actor.x, actor.y) > 2:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message="Move closer to store items here.",
+            )
+        bp = self.blueprint_registry.get(st.blueprint_id)
+        max_slots = bp.storage_slots if bp else 0
+        if max_slots <= 0:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NO_STORAGE",
+                message="This structure has no storage capacity.",
+            )
+        idef = self.items.get(item_id)
+        if idef is None or actor.inv.count_item(item_id) < qty:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INSUFFICIENT_ITEMS",
+                message=f"You do not have {qty}x '{item_id}' to store.",
+            )
+        if item_id not in st.storage and len(st.storage) >= max_slots:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="STORAGE_FULL",
+                message=f"Structure storage is full ({len(st.storage)}/{max_slots} slots).",
+            )
+        actor.inv.remove_item(item_id, qty)
+        actor.sync_coins()
+        st.storage[item_id] = st.storage.get(item_id, 0) + qty
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Stored {qty}x {idef.name}.",
+            details={"structure_id": st.id, "item_id": item_id, "quantity": qty, "stored_total": st.storage[item_id]},
+        )
+
+    def _handle_retrieve(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        target_id = str(req.params.get("target_id", req.params.get("structure_id", ""))).strip()
+        item_id = str(req.params.get("item_id", "")).strip().lower()
+        try:
+            qty = max(1, int(req.params.get("quantity", 1)))
+        except (TypeError, ValueError):
+            qty = 1
+        st = self.structures.get(target_id)
+        if st is None or st.state != "complete":
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NOT_FOUND",
+                message="No completed storage structure found with that ID.",
+            )
+        if not st.is_owner_or_co_owner(actor.id):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NOT_OWNER",
+                message="Only the owner or co-owners can retrieve from this structure.",
+            )
+        if st.distance_to(actor.x, actor.y) > 2:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message="Move closer to retrieve items.",
+            )
+        stored_qty = st.storage.get(item_id, 0)
+        if stored_qty < qty:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INSUFFICIENT_ITEMS",
+                message=f"Storage only holds {stored_qty}x '{item_id}'.",
+            )
+        if not actor.inv.add_item(self.items, item_id, qty):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVENTORY_FULL",
+                message="Your inventory does not have enough space.",
+            )
+        remaining = stored_qty - qty
+        if remaining <= 0:
+            st.storage.pop(item_id, None)
+        else:
+            st.storage[item_id] = remaining
+        actor.sync_coins()
+        idef = self.items.get(item_id)
+        iname = idef.name if idef else item_id
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Retrieved {qty}x {iname}.",
+            details={"structure_id": st.id, "item_id": item_id, "quantity": qty, "remaining": remaining},
+        )
+
+    async def admin_upsert_structure_blueprint(self, bp_id: str, info: dict[str, Any]) -> dict[str, Any]:
+        """Create or update a Construction structure blueprint (Admin QC Blueprint Forge)."""
+        slug = re.sub(r"[^a-z0-9_]+", "_", bp_id.strip().lower()).strip("_")
+        if len(slug) < 2 or len(slug) > 48:
+            raise ValueError("Blueprint ID must be 2–48 lowercase letters, digits, or underscores.")
+        name = str(info.get("name", "")).strip()
+        if not name:
+            raise ValueError("Blueprint display name is required.")
+        raw_mats = info.get("materials") or {}
+        if not isinstance(raw_mats, dict):
+            raise ValueError("Materials must be a mapping of item_id -> quantity.")
+        for mat_id in raw_mats:
+            mid = str(mat_id).strip().lower()
+            if self.items.get(mid) is None:
+                raise ValueError(f"Unknown material item '{mid}'. Create it in Item Forge first.")
+        bp = self.blueprint_registry.upsert(slug, info)
+        raw_saved = dict(self.blueprint_registry.raw_blueprints[slug])
+        await self.db.upsert_custom_structure(slug, raw_saved, removed=False)
+        self._record_event(
+            event_type="admin_upsert_blueprint",
+            actor_id=None,
+            summary=f"[Admin] Saved Construction blueprint '{bp.name}' ({slug}, {bp.width}x{bp.height}, L{bp.req_level}).",
+            payload={"blueprint_id": slug, "observer_only": True},
+        )
+        return {"saved": True, "id": slug, "blueprint": raw_saved}
+
+    async def admin_delete_structure_blueprint(self, bp_id: str) -> dict[str, Any]:
+        """Remove a Construction structure blueprint from the catalog."""
+        slug = bp_id.strip().lower()
+        existing = self.blueprint_registry.get(slug)
+        if existing is None:
+            raise KeyError(f"Blueprint '{slug}' not found.")
+        self.blueprint_registry.remove(slug)
+        if self.blueprint_registry.is_base(slug):
+            await self.db.upsert_custom_structure(slug, {"name": existing.name}, removed=True)
+        else:
+            await self.db.delete_custom_structure(slug)
+        self._record_event(
+            event_type="admin_delete_blueprint",
+            actor_id=None,
+            summary=f"[Admin] Removed Construction blueprint '{existing.name}' ({slug}).",
+            payload={"blueprint_id": slug, "observer_only": True},
+        )
+        return {"removed": True, "id": slug, "name": existing.name}
+
     async def admin_assign_sprite(
         self,
         target_kind: str,
@@ -3726,6 +4713,38 @@ class WorldEngine:
                         payload={"object_id": pt.id, "owner_id": pt.owner_id, "tree_kind": pt.tree_kind},
                     )
 
+        # Stage 4C: Decay untouched construction sites past decay_at_tick (50% material refund)
+        decayed_site_ids = [
+            sid
+            for sid, st in self.structures.items()
+            if st.state == "site" and st.decay_at_tick > 0 and self.current_tick >= st.decay_at_tick
+        ]
+        for sid in decayed_site_ids:
+            st = self.structures.pop(sid)
+            self.world_map.remove_object(sid)
+            self._removed_object_ids.add(sid)
+            for mat_id, qty in st.materials_delivered.items():
+                refund = qty // 2
+                if refund > 0:
+                    self._spawn_ground_loot(
+                        x=st.x,
+                        y=st.y,
+                        item_id=mat_id,
+                        quantity=refund,
+                        exclusive_entity_id=st.owner_id,
+                        public_at_tick=self.current_tick + self.config.loot_private_ticks,
+                        despawn_at_tick=self.current_tick + self.config.loot_despawn_ticks,
+                        source_kind="site_decay",
+                    )
+            self._record_event(
+                event_type="site_decayed",
+                actor_id=st.owner_id,
+                x=st.x,
+                y=st.y,
+                summary=f"An abandoned {st.blueprint_id.replace('_', ' ')} construction site at ({st.x}, {st.y}) collapsed.",
+                payload={"structure_id": sid, "blueprint_id": st.blueprint_id},
+            )
+
         expired_ids = [
             lid for lid, loot in self.ground_loot.items() if self.current_tick >= loot.despawn_at_tick
         ]
@@ -3858,7 +4877,7 @@ class WorldEngine:
 
             if ent.path:
                 nx, ny = ent.path[0]
-                if self.world_map.is_walkable(nx, ny):
+                if self.world_map.is_walkable(nx, ny, entity_id=ent.id):
                     ent.facing = _compute_facing(nx - ent.x, ny - ent.y, ent.facing)
                     ent.x, ent.y = nx, ny
                     ent.path.pop(0)
@@ -4084,11 +5103,14 @@ class WorldEngine:
             ent.gathering_next_tick = self.current_tick + res_def.cycle_ticks
 
     def _tick_combat(self) -> None:
-        # Passive out-of-combat HP regeneration (+2 while resting, +1 otherwise)
+        # Passive out-of-combat HP regeneration (+2 while resting + structure rest_bonus, +1 otherwise)
         if self.current_tick % self.config.hp_regen_interval_ticks == 0:
             for ent in self.entities.values():
                 if ent.is_alive and ent.combat_target_id is None and ent.hp < ent.max_hp:
-                    heal = 2 if ent.activity == "resting" else 1
+                    if ent.activity == "resting":
+                        heal = 2 + self._best_rest_bonus_for(ent)
+                    else:
+                        heal = 1
                     ent.hp = min(ent.max_hp, ent.hp + heal)
                     if ent.activity == "resting" and ent.hp >= ent.max_hp:
                         ent.activity = "idle"
@@ -4271,8 +5293,15 @@ class WorldEngine:
                 source_kind="ava_death" if is_ava else "pve_death",
             )
 
-        # Respawn safely at Shrine of the Oath; clear outlaw/combat tags so guards don't spawn-camp
-        rx, ry = SHRINE_RESPAWN_TILE
+        # Respawn safely at completed owned home if available, else Shrine of the Oath
+        home_tile = self._find_home_respawn_tile(victim)
+        if home_tile is not None:
+            rx, ry = home_tile
+            respawn_place = "their home"
+        else:
+            ox, oy = self.world_map.legacy_offset
+            rx, ry = (SHRINE_RESPAWN_TILE[0] + ox, SHRINE_RESPAWN_TILE[1] + oy)
+            respawn_place = "the Shrine of the Oath"
         victim.x, victim.y = rx, ry
         victim.prev_x, victim.prev_y = rx, ry
         victim.hp = victim.max_hp
@@ -4287,13 +5316,15 @@ class WorldEngine:
             x=death_x,
             y=death_y,
             summary=(
-                f"{victim.name} was defeated by {killer.name} ({mode_label}) and respawned at the Shrine of the Oath."
+                f"{victim.name} was defeated by {killer.name} ({mode_label}) and respawned at {respawn_place}."
             ),
             payload={
                 "victim_id": victim.id,
                 "killer_id": killer.id,
                 "death_kind": mode_label,
                 "dropped_count": len(dropped),
+                "respawn_x": rx,
+                "respawn_y": ry,
             },
         )
         self._pending_action_results.append(
@@ -4303,7 +5334,7 @@ class WorldEngine:
                 tick_resolved=self.current_tick,
                 status="completed",
                 message=(
-                    f"You fell to {killer.name} and awakened at the Shrine of the Oath. "
+                    f"You fell to {killer.name} and awakened at {respawn_place}. "
                     + (
                         "Your carried items and gear fell to your victor; your personal bank remains safe."
                         if is_ava
@@ -4359,6 +5390,7 @@ class WorldEngine:
             ("goblin_bane", "Goblin Bane", "goblins_defeated", lambda n: f"{n} goblins sent packing"),
             ("tireless_gatherer", "Tireless Gatherer", "items_gathered", lambda n: f"{n} resources hauled"),
             ("green_thumb", "Green Thumb", "trees_planted", lambda n: f"{n} trees planted across the realm"),
+            ("master_builder", "Master Builder", "structures_built", lambda n: f"{n} structures raised by hand"),
             ("butterfingers", "Butterfingers", "items_dropped", lambda n: f"{n} items dropped on the ground"),
         ]
 
@@ -5243,6 +6275,7 @@ class WorldEngine:
             ground_loot=all_loot,
             stats=all_stats,
             planted_trees=[pt.to_persisted() for pt in self.planted_trees.values()],
+            structures=[st.to_persisted() for st in self.structures.values()],
         )
         if saved:
             self._pending_db_events.clear()
@@ -5308,8 +6341,13 @@ class WorldEngine:
         rdef = self.resource_types.get(obj.kind)
         adef = self.asset_types.get(obj.kind)
         pt = self.planted_trees.get(obj_id)
+        st = self.structures.get(obj_id)
+        bp = self.blueprint_registry.get(st.blueprint_id) if st is not None else None
         if pt is not None:
             available = pt.stage == "mature" and pt.remaining_yield > 0
+            name = obj.name
+        elif st is not None:
+            available = st.state == "complete"
             name = obj.name
         else:
             available = not (rstate.depleted if rstate else False)
@@ -5328,14 +6366,20 @@ class WorldEngine:
             description=obj.description,
             available=available,
             resource_skill=rdef.skill if rdef else None,
-            asset_category=adef.asset_category if adef else None,
-            color=adef.color if adef else None,
-            req_level=rdef.req_level if rdef else None,
-            permanent=("temporary" not in obj.tags and pt is None),
+            asset_category="structure" if st is not None else (adef.asset_category if adef else None),
+            color=(bp.color if bp is not None else (adef.color if adef else None)),
+            req_level=rdef.req_level if rdef else (bp.req_level if bp else None),
+            permanent=("temporary" not in obj.tags and pt is None and st is None),
             planted_stage=pt.stage if pt is not None else None,
-            owner_id=pt.owner_id if pt is not None else None,
+            owner_id=(st.owner_id if st is not None else (pt.owner_id if pt is not None else None)),
             remaining_yield=pt.remaining_yield if pt is not None else None,
             health_checked=pt.health_checked if pt is not None else None,
+            blueprint_id=st.blueprint_id if st is not None else None,
+            structure_state=st.state if st is not None else None,
+            structure_hp=st.hp if st is not None else None,
+            structure_max_hp=st.max_hp if st is not None else None,
+            work_done=st.work_done if st is not None else None,
+            work_required=st.work_required if st is not None else None,
         )
 
     def build_chunk_payload(self, cx: int, cy: int) -> ChunkPayload | None:
@@ -5466,6 +6510,8 @@ class WorldEngine:
                     name=ov.name,
                     available=ov.available,
                     planted_stage=ov.planted_stage,
+                    structure_state=ov.structure_state,
+                    structure_hp=ov.structure_hp,
                 )
             )
         for oid in self._removed_object_ids:
@@ -5533,6 +6579,7 @@ class WorldEngine:
             sprite_catalog=self.sprite_catalog,
             shops=self.shops,
             notice_motd=self.notice_motd,
+            structure_catalog=self.blueprint_registry.raw_blueprints,
             objects=[self._object_view(oid) for oid in self.world_map.objects],
             entities=[
                 e.to_observer_view(self.current_tick, self.config.bank_combat_cooldown_ticks)
