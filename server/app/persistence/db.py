@@ -213,6 +213,22 @@ CREATE TABLE IF NOT EXISTS custom_npc_types (
     npc_type_json TEXT NOT NULL,
     removed INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS planted_trees (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    seed_item_id TEXT NOT NULL,
+    tree_kind TEXT NOT NULL,
+    growth_type TEXT NOT NULL DEFAULT 'tree',
+    tile_x INTEGER NOT NULL,
+    tile_y INTEGER NOT NULL,
+    planted_at_tick INTEGER NOT NULL,
+    mature_at_tick INTEGER NOT NULL,
+    stage TEXT NOT NULL DEFAULT 'seedling',
+    health_checked INTEGER NOT NULL DEFAULT 0,
+    remaining_yield INTEGER NOT NULL DEFAULT 0,
+    max_yield INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -289,6 +305,23 @@ class PersistedGroundLoot:
     despawn_at_tick: int
     source_kind: str = "drop"
     qc_tag: str | None = None
+
+
+@dataclass
+class PersistedPlantedTree:
+    id: str
+    owner_id: str
+    seed_item_id: str
+    tree_kind: str
+    growth_type: str
+    tile_x: int
+    tile_y: int
+    planted_at_tick: int
+    mature_at_tick: int
+    stage: str = "seedling"
+    health_checked: bool = False
+    remaining_yield: int = 0
+    max_yield: int = 0
 
 
 @dataclass
@@ -496,6 +529,10 @@ class WorldDatabase:
             (ox, oy),
         )
         await self.conn.execute(
+            "UPDATE planted_trees SET tile_x = tile_x + ?, tile_y = tile_y + ?",
+            (ox, oy),
+        )
+        await self.conn.execute(
             """
             UPDATE world_meta
             SET map_width = ?, map_height = ?, coord_offset_x = ?, coord_offset_y = ?
@@ -597,6 +634,28 @@ class WorldDatabase:
             for row in rows
         ]
 
+    async def load_planted_trees(self) -> list[PersistedPlantedTree]:
+        cursor = await self.conn.execute("SELECT * FROM planted_trees")
+        rows = await cursor.fetchall()
+        return [
+            PersistedPlantedTree(
+                id=str(row["id"]),
+                owner_id=str(row["owner_id"]),
+                seed_item_id=str(row["seed_item_id"]),
+                tree_kind=str(row["tree_kind"]),
+                growth_type=str(row["growth_type"]),
+                tile_x=int(row["tile_x"]),
+                tile_y=int(row["tile_y"]),
+                planted_at_tick=int(row["planted_at_tick"]),
+                mature_at_tick=int(row["mature_at_tick"]),
+                stage=str(row["stage"]),
+                health_checked=bool(row["health_checked"]),
+                remaining_yield=int(row["remaining_yield"]),
+                max_yield=int(row["max_yield"]),
+            )
+            for row in rows
+        ]
+
     async def delete_entity(self, entity_id: str) -> None:
         await self.conn.execute("DELETE FROM entities WHERE id = ?", (entity_id,))
         await self.conn.commit()
@@ -633,6 +692,7 @@ class WorldDatabase:
         resources: list[PersistedResourceState] | None = None,
         ground_loot: list[PersistedGroundLoot] | None = None,
         stats: list[PersistedStat] | None = None,
+        planted_trees: list[PersistedPlantedTree] | None = None,
     ) -> list[PersistedEvent]:
         """Atomically persist world clock, entities, skills, stats, items/bank, resources, loot, and events."""
         now_utc = datetime.now(timezone.utc).isoformat()
@@ -772,6 +832,35 @@ class WorldDatabase:
                         loot.despawn_at_tick,
                         loot.source_kind,
                         loot.qc_tag,
+                    ),
+                )
+
+        if planted_trees is not None:
+            await self.conn.execute("DELETE FROM planted_trees")
+            for pt in planted_trees:
+                await self.conn.execute(
+                    """
+                    INSERT INTO planted_trees (
+                        id, owner_id, seed_item_id, tree_kind, growth_type,
+                        tile_x, tile_y, planted_at_tick, mature_at_tick,
+                        stage, health_checked, remaining_yield, max_yield
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        pt.id,
+                        pt.owner_id,
+                        pt.seed_item_id,
+                        pt.tree_kind,
+                        pt.growth_type,
+                        pt.tile_x,
+                        pt.tile_y,
+                        pt.planted_at_tick,
+                        pt.mature_at_tick,
+                        pt.stage,
+                        int(pt.health_checked),
+                        pt.remaining_yield,
+                        pt.max_yield,
                     ),
                 )
 

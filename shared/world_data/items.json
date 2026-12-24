@@ -158,6 +158,38 @@
       "heal_hp": 5,
       "value": 12,
       "description": "A hearty loaf that restores 5 Hitpoints."
+    },
+    "pine_seed": {
+      "name": "Pine Tree Seed",
+      "category": "seed",
+      "stackable": true,
+      "req_skill": "farming",
+      "req_level": 1,
+      "value": 18,
+      "growth_type": "tree",
+      "grows_into_kind": "tree",
+      "growth_ticks": 1500,
+      "plant_xp": 15,
+      "check_health_xp": 180,
+      "planted_yield_min": 10,
+      "planted_yield_max": 16,
+      "description": "A rare winged pine cone seed. Can be planted on open grass or dirt to grow a temporary high-yield pine tree."
+    },
+    "oak_seed": {
+      "name": "Oak Acorn",
+      "category": "seed",
+      "stackable": true,
+      "req_skill": "farming",
+      "req_level": 15,
+      "value": 45,
+      "growth_type": "tree",
+      "grows_into_kind": "oak_tree",
+      "growth_ticks": 3000,
+      "plant_xp": 35,
+      "check_health_xp": 420,
+      "planted_yield_min": 8,
+      "planted_yield_max": 12,
+      "description": "A sturdy oak acorn. Requires Farming 15 to plant; matures into a dense temporary oak tree."
     }
   }
 }

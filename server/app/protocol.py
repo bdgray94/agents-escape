@@ -26,6 +26,8 @@ ActionName = Literal[
     "trade_offer",
     "trade_accept",
     "trade_decline",
+    "plant",
+    "check_tree",
 ]
 EntityKind = Literal["player", "ai_inhabitant", "npc"]
 VisualRole = str
@@ -251,12 +253,18 @@ class WorldObjectView(BaseModel):
     color: str | None = None
     req_level: int | None = None
     permanent: bool = True
+    planted_stage: str | None = None
+    owner_id: str | None = None
+    remaining_yield: int | None = None
+    health_checked: bool | None = None
 
 
 class ObjectStateDelta(BaseModel):
     id: str
     name: str
     available: bool
+    planted_stage: str | None = None
+    removed: bool = False
 
 
 class WorldEventView(BaseModel):

@@ -15,6 +15,7 @@ from app.persistence.db import (
     PersistedEvent,
     PersistedGroundLoot,
     PersistedItem,
+    PersistedPlantedTree,
     PersistedResourceState,
     PersistedSkill,
     PersistedStat,
@@ -49,7 +50,7 @@ from app.protocol import (
 from app.sim.combat import calculate_max_hit, resolve_melee_swing
 from app.sim.inventory import EQUIP_SLOTS, INVENTORY_CAPACITY, InventorySlot, InventoryState, ItemRegistry
 from app.sim.pathfinding import find_path, find_path_to_any
-from app.sim.skills import SkillBook
+from app.sim.skills import STARTER_SKILLS, SkillBook
 from app.sim.world_data import (
     AssetTypeDef,
     AssetTypeRegistry,
@@ -212,6 +213,64 @@ class ResourceNodeState:
     object_id: str
     depleted: bool = False
     respawn_at_tick: int = 0
+
+
+PLANTED_TREE_CHUNK_CAP: int = 12
+PLANTED_TREE_AGENT_CAP_MAX: int = 12
+
+
+@dataclass
+class PlantedTreeState:
+    id: str
+    owner_id: str
+    seed_item_id: str
+    tree_kind: str
+    growth_type: str
+    x: int
+    y: int
+    planted_at_tick: int
+    mature_at_tick: int
+    stage: str = "seedling"  # 'seedling' | 'sapling' | 'young' | 'mature'
+    health_checked: bool = False
+    remaining_yield: int = 10
+    max_yield: int = 10
+
+    def compute_stage(self, current_tick: int) -> str:
+        if current_tick >= self.mature_at_tick:
+            return "mature"
+        span = max(1, self.mature_at_tick - self.planted_at_tick)
+        progress = max(0.0, (current_tick - self.planted_at_tick) / span)
+        if progress < 0.33:
+            return "seedling"
+        if progress < 0.66:
+            return "sapling"
+        return "young"
+
+    def display_name(self, base_name: str) -> str:
+        if self.stage == "seedling":
+            return f"{base_name} Seedling"
+        if self.stage == "sapling":
+            return f"{base_name} Sapling"
+        if self.stage == "young":
+            return f"Young {base_name}"
+        return f"Planted {base_name}"
+
+    def to_persisted(self) -> PersistedPlantedTree:
+        return PersistedPlantedTree(
+            id=self.id,
+            owner_id=self.owner_id,
+            seed_item_id=self.seed_item_id,
+            tree_kind=self.tree_kind,
+            growth_type=self.growth_type,
+            tile_x=self.x,
+            tile_y=self.y,
+            planted_at_tick=self.planted_at_tick,
+            mature_at_tick=self.mature_at_tick,
+            stage=self.stage,
+            health_checked=self.health_checked,
+            remaining_yield=self.remaining_yield,
+            max_yield=self.max_yield,
+        )
 
 
 @dataclass
@@ -676,6 +735,7 @@ class WorldEngine:
         self.meta = PersistedWorldMeta(time_scale=config.time_scale)
         self.entities: dict[str, SimEntity] = {}
         self.resource_states: dict[str, ResourceNodeState] = {}
+        self.planted_trees: dict[str, PlantedTreeState] = {}
         self.ground_loot: dict[str, GroundLootItem] = {}
         self.inhabitant_stats: dict[str, dict[str, int]] = {}
         self.qc_tracked_items: dict[str, dict[str, Any]] = {}
@@ -686,6 +746,8 @@ class WorldEngine:
         self._tick_events: list[WorldEventView] = []
         self._pending_action_results: list[ActionResult] = []
         self._dirty_object_ids: set[str] = set()
+        self._removed_object_ids: set[str] = set()
+        self._world_planted_tree_cap: int = self._compute_world_tree_cap()
 
         self._tick_listeners: list[TickListener] = []
         self._action_result_listeners: list[ActionResultListener] = []
@@ -693,6 +755,15 @@ class WorldEngine:
         self._loop_task: asyncio.Task[None] | None = None
         self._running = False
         self._ticks_since_checkpoint = 0
+
+    def _compute_world_tree_cap(self) -> int:
+        """World-wide planted tree cap: 1 per 200 walkable tiles (minimum 12)."""
+        walkable = 0
+        walkable_bytes = {ord(code) for code, td in self.world_map.tile_legend.items() if td.walkable}
+        for chunk in self.world_map.chunk_store.chunks.values():
+            for wb in walkable_bytes:
+                walkable += chunk.tiles.count(wb)
+        return max(12, walkable // 200)
 
     def _on_chunk_dirty(self, _cx: int, _cy: int) -> None:
         self._terrain_version += 1
@@ -729,6 +800,7 @@ class WorldEngine:
     ) -> bool:
         """Load full world state from the currently open SQLite database into memory."""
         self.entities.clear()
+        self.planted_trees.clear()
         self.ground_loot.clear()
         self.inhabitant_stats.clear()
         self.qc_tracked_items.clear()
@@ -738,6 +810,7 @@ class WorldEngine:
         self._tick_events.clear()
         self._pending_action_results.clear()
         self._dirty_object_ids.clear()
+        self._removed_object_ids.clear()
 
         # Reset and replay persisted custom items, asset types, NPC types, and world objects
         self.world_map.reset_to_base_objects()
@@ -795,6 +868,43 @@ class WorldEngine:
                         interact_message=row["interact_message"],
                     )
                 )
+
+        for pt_row in await self.db.load_planted_trees():
+            if not self.world_map.in_bounds(pt_row.tile_x, pt_row.tile_y):
+                continue
+            pt = PlantedTreeState(
+                id=pt_row.id,
+                owner_id=pt_row.owner_id,
+                seed_item_id=pt_row.seed_item_id,
+                tree_kind=pt_row.tree_kind,
+                growth_type=pt_row.growth_type,
+                x=pt_row.tile_x,
+                y=pt_row.tile_y,
+                planted_at_tick=pt_row.planted_at_tick,
+                mature_at_tick=pt_row.mature_at_tick,
+                stage=pt_row.stage,
+                health_checked=pt_row.health_checked,
+                remaining_yield=pt_row.remaining_yield,
+                max_yield=pt_row.max_yield,
+            )
+            pt.stage = pt.compute_stage(self.meta.current_tick)
+            self.planted_trees[pt.id] = pt
+            adef = self.asset_types.get(pt.tree_kind)
+            base_name = adef.name if adef else pt.tree_kind.replace("_", " ").title()
+            self.world_map.add_object(
+                WorldObject(
+                    id=pt.id,
+                    kind=pt.tree_kind,
+                    name=pt.display_name(base_name),
+                    x=pt.x,
+                    y=pt.y,
+                    blocks_movement=True,
+                    interact_range=1,
+                    tags=["planted", "farming", f"owner:{pt.owner_id}", f"stage:{pt.stage}"],
+                    description=f"A {pt.stage} {base_name.lower()} planted by an inhabitant.",
+                    interact_message=f"You examine the {pt.display_name(base_name).lower()}.",
+                )
+            )
 
         self.resource_states = {
             obj.id: ResourceNodeState(object_id=obj.id)
@@ -1068,6 +1178,8 @@ class WorldEngine:
             "trade_offer": self._handle_trade_offer,
             "trade_accept": self._handle_trade_accept,
             "trade_decline": self._handle_trade_decline,
+            "plant": self._handle_plant,
+            "check_tree": self._handle_check_tree,
         }
         handler = handlers.get(req.action)
         if handler is None:
@@ -1476,6 +1588,50 @@ class WorldEngine:
         res_def = self.resource_types.get(obj.kind)
         if res_def is None:
             return None, "NOT_GATHERABLE", f"{obj.name} cannot be gathered."
+        pt = self.planted_trees.get(obj.id)
+        if pt is not None:
+            if pt.stage != "mature":
+                return (
+                    None,
+                    "TREE_NOT_MATURE",
+                    f"{obj.name} is still growing ({pt.stage}) and cannot be chopped yet.",
+                )
+            if actor.id != pt.owner_id:
+                zone_lvl = self.world_map.security_level_at(obj.x, obj.y)
+                if zone_lvl in ("bank_safe", "guarded", "borderlands"):
+                    # Guard witness check -> flag Outlaw if a guard sees attempted timber theft
+                    witness_radius = (
+                        self.config.guard_alert_radius
+                        if zone_lvl in ("bank_safe", "guarded")
+                        else self.config.borderlands_witness_radius
+                    )
+                    for guard in self.entities.values():
+                        if (
+                            guard.kind == "npc"
+                            and guard.is_alive
+                            and guard.npc_def is not None
+                            and guard.npc_def.template == "guard"
+                            and self.world_map.chebyshev_distance(guard.x, guard.y, actor.x, actor.y) <= witness_radius
+                        ):
+                            actor.outlaw_until_tick = self.current_tick + self.config.outlaw_duration_ticks
+                            if guard.combat_target_id is None:
+                                guard.path.clear()
+                                guard.combat_target_id = actor.id
+                                guard.activity = f"pursuing:{actor.name}"
+                            self._record_event(
+                                event_type="outlaw_flagged",
+                                actor_id=actor.id,
+                                x=actor.x,
+                                y=actor.y,
+                                summary=f"{guard.name} caught {actor.name} trying to steal someone else's planted tree and flagged them Outlaw!",
+                                payload={"guard_id": guard.id, "offender_id": actor.id, "reason": "tree_theft"},
+                            )
+                            break
+                    return (
+                        None,
+                        "NOT_TREE_OWNER",
+                        f"{obj.name} belongs to another inhabitant and is protected in {zone_lvl} territory.",
+                    )
         res_state = self.resource_states.get(obj.id)
         if res_state and res_state.depleted:
             return None, "RESOURCE_DEPLETED", f"{res_def.depleted_name} is currently depleted."
@@ -2795,6 +2951,347 @@ class WorldEngine:
         )
 
     # ------------------------------------------------------------------
+    # Stage 4B: Farming Skill (Planting Seeds, Growth & Check Health)
+    # ------------------------------------------------------------------
+    def _agent_planted_tree_cap(self, actor: SimEntity) -> int:
+        return min(PLANTED_TREE_AGENT_CAP_MAX, 3 + actor.skills.level("farming") // 10)
+
+    def _is_valid_plant_tile(self, x: int, y: int) -> tuple[bool, str, str]:
+        if not self.world_map.in_bounds(x, y):
+            return False, "OUT_OF_BOUNDS", f"Tile ({x}, {y}) is outside the world."
+        code = self.world_map.get_tile_code(x, y)
+        if code not in (".", "p"):
+            return False, "INVALID_SOIL", "Seeds can only be planted on open grass or dirt."
+        if self.world_map.security_level_at(x, y) == "bank_safe":
+            return False, "BANK_SANCTUARY_PROTECTED", "You cannot plant trees inside the Bank Sanctuary."
+        if self.world_map.get_object_at(x, y) is not None:
+            return False, "TILE_OCCUPIED", f"Tile ({x}, {y}) already has an object."
+        # Enforce minimum 2-tile spacing from any tree or blocking object
+        for nearby in self.world_map.objects_in_range(x, y, 1):
+            if nearby.blocks_movement or "tree" in nearby.kind or "planted" in nearby.tags:
+                return (
+                    False,
+                    "TOO_CLOSE_TO_OBJECT",
+                    "Planted trees need at least 2 tiles of clear space from other trees and obstacles.",
+                )
+        return True, "", ""
+
+    def _handle_plant(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        item_id = str(req.params.get("item_id", "")).strip().lower()
+        if not item_id:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVALID_PARAMS",
+                message="plant requires 'item_id' (e.g. 'pine_seed').",
+            )
+        idef = self.items.get(item_id)
+        if idef is None or idef.category != "seed" or not idef.grows_into_kind:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NOT_A_SEED",
+                message=f"'{item_id}' is not a plantable seed.",
+            )
+        if actor.inv.count_item(item_id) < 1:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="MISSING_SEED",
+                message=f"You do not have any {idef.name} to plant.",
+            )
+        farm_lvl = actor.skills.level("farming")
+        if farm_lvl < idef.req_level:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INSUFFICIENT_SKILL_LEVEL",
+                message=f"Requires Farming level {idef.req_level} to plant {idef.name}.",
+            )
+
+        # Resolve target tile (explicit x, y or nearest valid adjacent tile within 2)
+        if "x" in req.params and "y" in req.params:
+            try:
+                tx, ty = int(req.params["x"]), int(req.params["y"])
+            except (TypeError, ValueError):
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="INVALID_PARAMS",
+                    message="Planting coordinates x and y must be integers.",
+                )
+            if self.world_map.chebyshev_distance(actor.x, actor.y, tx, ty) > 2:
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="OUT_OF_RANGE",
+                    message=f"Move closer to ({tx}, {ty}) to plant a seed.",
+                )
+            ok, reason, msg = self._is_valid_plant_tile(tx, ty)
+            if not ok:
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code=reason,
+                    message=msg,
+                )
+        else:
+            found_tile: tuple[int, int] | None = None
+            for radius in (1, 2):
+                for dy in range(-radius, radius + 1):
+                    for dx in range(-radius, radius + 1):
+                        if dx == 0 and dy == 0:
+                            continue
+                        cx, cy = actor.x + dx, actor.y + dy
+                        ok, _, _ = self._is_valid_plant_tile(cx, cy)
+                        if ok:
+                            found_tile = (cx, cy)
+                            break
+                    if found_tile is not None:
+                        break
+                if found_tile is not None:
+                    break
+            if found_tile is None:
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="NO_VALID_PLANT_TILE",
+                    message="No open grass or dirt tile with enough spacing nearby to plant.",
+                )
+            tx, ty = found_tile
+
+        # Enforce all 3 finite planted-tree caps (world, chunk, per-agent)
+        if len(self.planted_trees) >= self._world_planted_tree_cap:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="WORLD_TREE_CAP_REACHED",
+                message=f"The world cannot support more than {self._world_planted_tree_cap} planted trees at once.",
+            )
+        cs = self.world_map.chunk_size
+        target_ck = (tx // cs, ty // cs)
+        chunk_count = sum(
+            1 for pt in self.planted_trees.values() if (pt.x // cs, pt.y // cs) == target_ck
+        )
+        if chunk_count >= PLANTED_TREE_CHUNK_CAP:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="CHUNK_TREE_CAP_REACHED",
+                message=f"This area already has {PLANTED_TREE_CHUNK_CAP} planted trees; plant further away.",
+            )
+        agent_cap = self._agent_planted_tree_cap(actor)
+        owned_count = sum(1 for pt in self.planted_trees.values() if pt.owner_id == actor.id)
+        if owned_count >= agent_cap:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="AGENT_TREE_CAP_REACHED",
+                message=f"You already tend {owned_count}/{agent_cap} planted trees (higher Farming raises your limit).",
+            )
+
+        # Consume seed and create planted tree
+        actor.inv.remove_item(item_id, 1)
+        tree_kind = idef.grows_into_kind
+        adef = self.asset_types.get(tree_kind)
+        base_name = adef.name if adef else tree_kind.replace("_", " ").title()
+        growth_ticks = max(1, idef.growth_ticks or 1500)
+        ymin = max(1, idef.planted_yield_min or 10)
+        ymax = max(ymin, idef.planted_yield_max or ymin)
+        bonus_logs = farm_lvl // 20
+        rolled_yield = self.rng.randint(ymin, ymax) + bonus_logs
+
+        pt_id = f"obj_planted_{tree_kind}_{uuid.uuid4().hex[:6]}"
+        pt = PlantedTreeState(
+            id=pt_id,
+            owner_id=actor.id,
+            seed_item_id=item_id,
+            tree_kind=tree_kind,
+            growth_type=idef.growth_type or "tree",
+            x=tx,
+            y=ty,
+            planted_at_tick=self.current_tick,
+            mature_at_tick=self.current_tick + growth_ticks,
+            stage="seedling",
+            health_checked=False,
+            remaining_yield=rolled_yield,
+            max_yield=rolled_yield,
+        )
+        self.planted_trees[pt.id] = pt
+        obj = WorldObject(
+            id=pt.id,
+            kind=pt.tree_kind,
+            name=pt.display_name(base_name),
+            x=tx,
+            y=ty,
+            blocks_movement=True,
+            interact_range=1,
+            tags=["planted", "farming", f"owner:{actor.id}", "stage:seedling"],
+            description=f"A {pt.stage} {base_name.lower()} planted by {actor.name}.",
+            interact_message=f"You examine the {pt.display_name(base_name).lower()}.",
+        )
+        self.world_map.add_object(obj)
+        if pt.tree_kind in self.resource_types:
+            self.resource_states[pt.id] = ResourceNodeState(object_id=pt.id)
+        self._dirty_object_ids.add(pt.id)
+
+        xp_base = max(5, idef.plant_xp or 15)
+        gained_xp, leveled_up, new_lvl = actor.skills.add_xp(
+            "farming", xp_base, self.config.xp_rate_multiplier
+        )
+        if actor.is_inhabitant:
+            self._inc_stat(actor.id, "trees_planted", 1)
+
+        self._record_event(
+            event_type="tree_planted",
+            actor_id=actor.id,
+            x=tx,
+            y=ty,
+            summary=f"{actor.name} planted a {idef.name} at ({tx}, {ty}).",
+            payload={
+                "object_id": pt.id,
+                "seed_item_id": item_id,
+                "tree_kind": tree_kind,
+                "mature_at_tick": pt.mature_at_tick,
+            },
+        )
+        if leveled_up:
+            self._record_event(
+                event_type="skill_level_up",
+                actor_id=actor.id,
+                x=actor.x,
+                y=actor.y,
+                summary=f"{actor.name} reached Farming level {new_lvl}!",
+                payload={"skill": "farming", "level": new_lvl},
+            )
+
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Planted {idef.name} at ({tx}, {ty}) (+{gained_xp} Farming XP).",
+            details={
+                "object_id": pt.id,
+                "x": tx,
+                "y": ty,
+                "stage": pt.stage,
+                "mature_at_tick": pt.mature_at_tick,
+                "xp_gained": gained_xp,
+                "level": new_lvl,
+            },
+        )
+
+    def _handle_check_tree(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        target_id = str(req.params.get("target_id", "")).strip()
+        pt = self.planted_trees.get(target_id)
+        if pt is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NOT_FOUND",
+                message="That is not a planted tree.",
+            )
+        if pt.owner_id != actor.id:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NOT_TREE_OWNER",
+                message="Only the planter can check this tree's health for Farming XP.",
+            )
+        if self.world_map.chebyshev_distance(actor.x, actor.y, pt.x, pt.y) > 2:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message="Move closer to check your tree's health.",
+            )
+        if pt.stage != "mature":
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TREE_NOT_MATURE",
+                message=f"Your tree is still a {pt.stage}; wait until it matures.",
+            )
+        if pt.health_checked:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="ALREADY_CHECKED",
+                message="You have already checked this tree's health.",
+            )
+
+        pt.health_checked = True
+        self._dirty_object_ids.add(pt.id)
+        seed_def = self.items.get(pt.seed_item_id)
+        xp_base = max(25, (seed_def.check_health_xp if seed_def else 0) or 180)
+        gained_xp, leveled_up, new_lvl = actor.skills.add_xp(
+            "farming", xp_base, self.config.xp_rate_multiplier
+        )
+        self._record_event(
+            event_type="tree_health_checked",
+            actor_id=actor.id,
+            x=pt.x,
+            y=pt.y,
+            summary=f"{actor.name} checked their mature tree's health (+{gained_xp} Farming XP).",
+            payload={"object_id": pt.id, "xp_gained": gained_xp},
+        )
+        if leveled_up:
+            self._record_event(
+                event_type="skill_level_up",
+                actor_id=actor.id,
+                x=actor.x,
+                y=actor.y,
+                summary=f"{actor.name} reached Farming level {new_lvl}!",
+                payload={"skill": "farming", "level": new_lvl},
+            )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Your tree is healthy and ready to chop! (+{gained_xp} Farming XP).",
+            details={
+                "object_id": pt.id,
+                "xp_gained": gained_xp,
+                "level": new_lvl,
+                "remaining_yield": pt.remaining_yield,
+            },
+        )
+
+    # ------------------------------------------------------------------
     # Authoritative 0.6s Tick Loop
     # ------------------------------------------------------------------
     async def step_tick(self) -> list[WorldEventView]:
@@ -2804,13 +3301,14 @@ class WorldEngine:
         # Preserve events emitted by submit_action() between ticks (e.g. say, whisper, give_item, trade)
         self._pending_action_results = []
         self._dirty_object_ids.clear()
+        self._removed_object_ids.clear()
 
         # 1. Advance independent world clock
         self.meta.current_tick += 1
         sim_minutes_delta = (self.config.tick_duration_ms / 60000.0) * self.meta.time_scale
         self.meta.world_time_minutes += sim_minutes_delta
 
-        # 2. Respawn depleted resources, expire old ground loot & stale trade offers
+        # 2. Respawn depleted resources, grow planted trees, expire old ground loot & stale trade offers
         self._tick_resources_and_loot()
         self._expire_pending_trades()
 
@@ -2861,6 +3359,33 @@ class WorldEngine:
                         y=obj.y,
                         summary=f"{obj.name} has replenished.",
                         payload={"object_id": obj.id},
+                    )
+
+        # Stage 4B: Advance planted tree growth stages
+        for pt in self.planted_trees.values():
+            if pt.stage == "mature":
+                continue
+            new_stage = pt.compute_stage(self.current_tick)
+            if new_stage != pt.stage:
+                pt.stage = new_stage
+                obj = self.world_map.get_object(pt.id)
+                if obj is not None:
+                    adef = self.asset_types.get(pt.tree_kind)
+                    base_name = adef.name if adef else pt.tree_kind.replace("_", " ").title()
+                    obj.name = pt.display_name(base_name)
+                    obj.tags = ["planted", "farming", f"owner:{pt.owner_id}", f"stage:{pt.stage}"]
+                    obj.description = f"A {pt.stage} {base_name.lower()} planted by an inhabitant."
+                self._dirty_object_ids.add(pt.id)
+                if new_stage == "mature":
+                    if pt.tree_kind in self.resource_types and pt.id not in self.resource_states:
+                        self.resource_states[pt.id] = ResourceNodeState(object_id=pt.id)
+                    self._record_event(
+                        event_type="tree_matured",
+                        actor_id=pt.owner_id,
+                        x=pt.x,
+                        y=pt.y,
+                        summary=f"A planted tree at ({pt.x}, {pt.y}) has grown to maturity!",
+                        payload={"object_id": pt.id, "owner_id": pt.owner_id, "tree_kind": pt.tree_kind},
                     )
 
         expired_ids = [
@@ -3058,15 +3583,23 @@ class WorldEngine:
                 ent.activity = "idle"
                 continue
 
+            pt = self.planted_trees.get(obj.id)
             tool = ent.inv.has_tool_tag(self.items, res_def.tool_tag)
             tool_tier = tool.tool_tier if tool else 1
             lvl = ent.skills.level(res_def.skill)
-            chance = min(
-                0.95,
-                res_def.base_success + max(0, lvl - res_def.req_level) * res_def.level_bonus_per_lvl + (tool_tier - 1) * 0.08,
-            )
+            # Planted mature trees always yield from their finite high-yield pool; natural trees roll chance
+            if pt is not None:
+                succeeded = True
+            else:
+                chance = min(
+                    0.95,
+                    res_def.base_success
+                    + max(0, lvl - res_def.req_level) * res_def.level_bonus_per_lvl
+                    + (tool_tier - 1) * 0.08,
+                )
+                succeeded = self.rng.random() <= chance
 
-            if self.rng.random() <= chance:
+            if succeeded:
                 ent.inv.add_item(self.items, res_def.yield_item, 1)
                 ent.sync_coins()
                 if ent.is_inhabitant:
@@ -3077,7 +3610,48 @@ class WorldEngine:
                 idef = self.items.get(res_def.yield_item)
                 item_name = idef.name if idef else res_def.yield_item
 
+                # Rare seed drop ONLY from naturally spawning nodes (never from planted trees!)
+                dropped_seed_id: str | None = None
+                if (
+                    pt is None
+                    and res_def.seed_item_id
+                    and res_def.seed_drop_chance > 0.0
+                    and self.items.get(res_def.seed_item_id) is not None
+                ):
+                    seed_chance = min(
+                        0.5,
+                        res_def.seed_drop_chance + max(0, lvl - res_def.req_level) * 0.0005,
+                    )
+                    if self.rng.random() <= seed_chance:
+                        dropped_seed_id = res_def.seed_item_id
+                        sdef = self.items.get(dropped_seed_id)
+                        sname = sdef.name if sdef else dropped_seed_id
+                        if ent.inv.can_add_item(self.items, dropped_seed_id, 1):
+                            ent.inv.add_item(self.items, dropped_seed_id, 1)
+                        else:
+                            self._spawn_ground_loot(
+                                ent.x,
+                                ent.y,
+                                dropped_seed_id,
+                                1,
+                                exclusive_entity_id=ent.id,
+                                public_at_tick=self.current_tick + 30,
+                                despawn_at_tick=self.current_tick + 250,
+                                source_kind="seed_drop",
+                            )
+                        self._record_event(
+                            event_type="seed_found",
+                            actor_id=ent.id,
+                            x=ent.x,
+                            y=ent.y,
+                            summary=f"{ent.name} found a rare {sname} while chopping {obj.name}!",
+                            payload={"item_id": dropped_seed_id, "source_object_id": obj.id},
+                        )
+
                 msg = f"Gathered {item_name} (+{gained_xp} {res_def.skill.capitalize()} XP)."
+                if dropped_seed_id:
+                    sdef = self.items.get(dropped_seed_id)
+                    msg += f" Found a rare {sdef.name if sdef else dropped_seed_id}!"
                 if leveled_up:
                     msg += f" Level up! {res_def.skill.capitalize()} is now level {new_lvl}."
                     self._record_event(
@@ -3101,16 +3675,41 @@ class WorldEngine:
                             "skill": res_def.skill,
                             "xp_gained": gained_xp,
                             "level": new_lvl,
+                            "seed_found": dropped_seed_id,
                         },
                     )
                 )
 
-                # Roll resource depletion
-                if self.rng.random() <= res_def.deplete_chance:
+                # Planted tree finite high-yield pool depletion (vanishes cleanly when empty)
+                if pt is not None:
+                    pt.remaining_yield -= 1
+                    self._dirty_object_ids.add(pt.id)
+                    if pt.remaining_yield <= 0:
+                        self.planted_trees.pop(pt.id, None)
+                        self.world_map.remove_object(pt.id)
+                        self.resource_states.pop(pt.id, None)
+                        self._dirty_object_ids.discard(pt.id)
+                        self._removed_object_ids.add(pt.id)
+                        self._record_event(
+                            event_type="planted_tree_exhausted",
+                            actor_id=ent.id,
+                            x=pt.x,
+                            y=pt.y,
+                            summary=f"{obj.name} yielded its last timber for {ent.name} and cleared away.",
+                            payload={"object_id": pt.id, "owner_id": pt.owner_id},
+                        )
+                        for other in self.entities.values():
+                            if other.gathering_target_id == pt.id:
+                                other.gathering_target_id = None
+                                other.activity = "idle"
+                        continue
+                # Natural / admin-placed resource depletion
+                elif self.rng.random() <= res_def.deplete_chance:
                     is_temporary = "temporary" in obj.tags
                     if is_temporary:
                         self.world_map.remove_object(obj.id)
                         self.resource_states.pop(obj.id, None)
+                        self._removed_object_ids.add(obj.id)
                         self._record_event(
                             event_type="resource_depleted",
                             actor_id=ent.id,
@@ -3421,6 +4020,7 @@ class WorldEngine:
             ("cow_scourge", "Scourge of the Pastures", "cows_defeated", lambda n: f"{n} pasture cows outmatched"),
             ("goblin_bane", "Goblin Bane", "goblins_defeated", lambda n: f"{n} goblins sent packing"),
             ("tireless_gatherer", "Tireless Gatherer", "items_gathered", lambda n: f"{n} resources hauled"),
+            ("green_thumb", "Green Thumb", "trees_planted", lambda n: f"{n} trees planted across the realm"),
             ("butterfingers", "Butterfingers", "items_dropped", lambda n: f"{n} items dropped on the ground"),
         ]
 
@@ -3447,9 +4047,9 @@ class WorldEngine:
                     )
                 )
 
-        # Highest total skill level (above the starting baseline of 18)
+        # Highest total skill level (above the starting baseline)
         best_polymath: SimEntity | None = None
-        best_total = 18
+        best_total = len(STARTER_SKILLS) + 9
         for ent in inhabitants.values():
             tl = ent.skills.total_level()
             if tl > best_total:
@@ -4304,6 +4904,7 @@ class WorldEngine:
             resources=all_resources,
             ground_loot=all_loot,
             stats=all_stats,
+            planted_trees=[pt.to_persisted() for pt in self.planted_trees.values()],
         )
         if saved:
             self._pending_db_events.clear()
@@ -4368,8 +4969,13 @@ class WorldEngine:
         rstate = self.resource_states.get(obj_id)
         rdef = self.resource_types.get(obj.kind)
         adef = self.asset_types.get(obj.kind)
-        available = not (rstate.depleted if rstate else False)
-        name = rdef.depleted_name if (not available and rdef) else obj.name
+        pt = self.planted_trees.get(obj_id)
+        if pt is not None:
+            available = pt.stage == "mature" and pt.remaining_yield > 0
+            name = obj.name
+        else:
+            available = not (rstate.depleted if rstate else False)
+            name = rdef.depleted_name if (not available and rdef) else obj.name
         return WorldObjectView(
             id=obj.id,
             kind=obj.kind,
@@ -4387,7 +4993,11 @@ class WorldEngine:
             asset_category=adef.asset_category if adef else None,
             color=adef.color if adef else None,
             req_level=rdef.req_level if rdef else None,
-            permanent="temporary" not in obj.tags,
+            permanent=("temporary" not in obj.tags and pt is None),
+            planted_stage=pt.stage if pt is not None else None,
+            owner_id=pt.owner_id if pt is not None else None,
+            remaining_yield=pt.remaining_yield if pt is not None else None,
+            health_checked=pt.health_checked if pt is not None else None,
         )
 
     def build_chunk_payload(self, cx: int, cy: int) -> ChunkPayload | None:
@@ -4511,7 +5121,16 @@ class WorldEngine:
             if self.world_map.chebyshev_distance(viewer.x, viewer.y, obj.x, obj.y) > self.config.visible_radius + 32:
                 continue
             ov = self._object_view(oid)
-            obj_deltas.append(ObjectStateDelta(id=oid, name=ov.name, available=ov.available))
+            obj_deltas.append(
+                ObjectStateDelta(
+                    id=oid,
+                    name=ov.name,
+                    available=ov.available,
+                    planted_stage=ov.planted_stage,
+                )
+            )
+        for oid in self._removed_object_ids:
+            obj_deltas.append(ObjectStateDelta(id=oid, name="", available=False, removed=True))
 
         # Strictly exclude Observer/Admin-only events and enforce local/private speech ranges (§11.3)
         scoped_events: list[WorldEventView] = []

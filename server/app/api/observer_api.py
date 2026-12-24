@@ -159,6 +159,8 @@ class AdminUpsertAssetPayload(BaseModel):
     deplete_chance: float = Field(default=0.35, ge=0.0, le=1.0)
     respawn_ticks: int = Field(default=25, ge=1, le=10000)
     depleted_name: str = Field(default="", max_length=64)
+    seed_item_id: str = Field(default="", max_length=64)
+    seed_drop_chance: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
 class AdminUpsertItemPayload(BaseModel):
@@ -178,6 +180,14 @@ class AdminUpsertItemPayload(BaseModel):
     req_level: int = Field(default=1, ge=1, le=99)
     value: int = Field(default=10, ge=0, le=1_000_000)
     description: str = Field(default="", max_length=240)
+    # Seed / Farming growth fields (used when category == 'seed')
+    growth_type: str | None = Field(default=None, max_length=24)
+    grows_into_kind: str | None = Field(default=None, max_length=48)
+    growth_ticks: int = Field(default=0, ge=0, le=100000)
+    plant_xp: int = Field(default=0, ge=0, le=10000)
+    check_health_xp: int = Field(default=0, ge=0, le=50000)
+    planted_yield_min: int = Field(default=0, ge=0, le=500)
+    planted_yield_max: int = Field(default=0, ge=0, le=500)
 
 
 class GenerateSpritePayload(BaseModel):

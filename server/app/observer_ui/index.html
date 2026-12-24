@@ -899,6 +899,7 @@
                   <option value="armor">armor</option>
                   <option value="food">food</option>
                   <option value="resource">resource</option>
+                  <option value="seed">seed (Farming)</option>
                   <option value="misc">misc</option>
                 </select>
               </div>
@@ -957,11 +958,52 @@
                   <option value="woodcutting">woodcutting</option>
                   <option value="mining">mining</option>
                   <option value="fishing">fishing</option>
+                  <option value="farming">farming</option>
                 </select>
               </div>
               <div class="form-field">
                 <label>Req Level</label>
                 <input id="forgeItemReqLvl" type="number" min="1" max="99" value="1" />
+              </div>
+            </div>
+            <div id="forgeSeedFields" style="display:none;padding:8px;margin:6px 0;background:#0e151f;border:1px solid #2a3a4d;border-radius:6px;">
+              <div class="card-sub" style="margin-bottom:6px;color:#86efac;font-weight:600;">Farming Seed Growth Attributes</div>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label>Growth Type</label>
+                  <select id="forgeItemGrowthType">
+                    <option value="tree">tree</option>
+                    <option value="crop">crop</option>
+                    <option value="herb">herb</option>
+                    <option value="bush">bush</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label>Grows Into Asset</label>
+                  <select id="forgeItemGrowsInto"></select>
+                </div>
+              </div>
+              <div class="form-grid-3">
+                <div class="form-field">
+                  <label>Growth (ticks)</label>
+                  <input id="forgeItemGrowthTicks" type="number" min="10" max="100000" value="1500" />
+                </div>
+                <div class="form-field">
+                  <label>Plant XP</label>
+                  <input id="forgeItemPlantXp" type="number" min="0" max="10000" value="15" />
+                </div>
+                <div class="form-field">
+                  <label>Check XP</label>
+                  <input id="forgeItemCheckXp" type="number" min="0" max="50000" value="180" />
+                </div>
+                <div class="form-field">
+                  <label>Yield Min</label>
+                  <input id="forgeItemYieldMin" type="number" min="1" max="500" value="10" />
+                </div>
+                <div class="form-field">
+                  <label>Yield Max</label>
+                  <input id="forgeItemYieldMax" type="number" min="1" max="500" value="16" />
+                </div>
               </div>
             </div>
             <div class="form-grid">
@@ -1090,6 +1132,16 @@
                 <div class="form-field">
                   <label>Range</label>
                   <input id="assetForgeRange" type="number" min="1" max="5" value="1" />
+                </div>
+              </div>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label>Rare Seed Drop (Natural Only)</label>
+                  <select id="assetForgeSeedItem"><option value="">(None)</option></select>
+                </div>
+                <div class="form-field">
+                  <label>Seed Drop Chance (0-100%)</label>
+                  <input id="assetForgeSeedChance" type="number" min="0" max="100" step="0.1" value="0" />
                 </div>
               </div>
             </div>
@@ -1956,6 +2008,14 @@
 
       populateSelectPreservingValue($('spawnItemSelect'), itemOptionsHtml);
       populateSelectPreservingValue($('assetForgeYield'), simpleItemOptionsHtml);
+      const seedOpts = ['<option value="">(None)</option>']
+        .concat(
+          entries
+            .filter(([, it]) => it.category === 'seed')
+            .map(([id, it]) => `<option value="${esc(id)}">${esc(it.name)} (${esc(id)})</option>`)
+        )
+        .join('');
+      populateSelectPreservingValue($('assetForgeSeedItem'), seedOpts);
       populateSelectPreservingValue($('npcTypeDropItem'), simpleItemOptionsHtml);
       populateSelectPreservingValue($('liveNpcDropItem'), simpleItemOptionsHtml);
 
@@ -2533,6 +2593,8 @@
       $('assetForgeCycle').value = info.cycle_ticks || 3;
       $('assetForgeSuccess').value = Math.round((info.base_success ?? 0.45) * 100);
       $('assetForgeRange').value = info.interact_range || 1;
+      $('assetForgeSeedItem').value = info.seed_item_id || '';
+      $('assetForgeSeedChance').value = Number(((info.seed_drop_chance ?? 0) * 100).toFixed(2));
       $('assetForgeBlocks').checked = info.blocks_movement !== false;
       $('assetForgeDesc').value = info.description || '';
       toggleAssetGatherVisibility();
@@ -2576,6 +2638,8 @@
         deplete_chance: Math.max(0, Math.min(1, (Number($('assetForgeDeplete').value) || 35) / 100)),
         respawn_ticks: Number($('assetForgeRespawn').value) || 25,
         depleted_name: $('assetForgeDepletedName').value.trim(),
+        seed_item_id: skill ? ($('assetForgeSeedItem').value || '') : '',
+        seed_drop_chance: skill ? Math.max(0, Math.min(1, (Number($('assetForgeSeedChance').value) || 0) / 100)) : 0,
       };
       const res = await fetch('/observer/api/admin/assets', {
         method: 'POST',
@@ -2630,8 +2694,30 @@
     };
 
     // ------------------------------------------------------------------
-    // Item Forge Handlers
+    // Item Forge Handlers (with Farming Seed Growth Controls)
     // ------------------------------------------------------------------
+    function toggleItemSeedVisibility() {
+      const isSeed = $('forgeItemCategory').value === 'seed';
+      const box = $('forgeSeedFields');
+      if (box) box.style.display = isSeed ? 'block' : 'none';
+      if (isSeed && state && state.asset_catalog) {
+        const assetOpts = Object.entries(state.asset_catalog)
+          .sort((a, b) => a[1].name.localeCompare(b[1].name))
+          .map(([k, a]) => `<option value="${esc(k)}">${esc(a.name)} (${esc(k)})</option>`)
+          .join('');
+        populateSelectPreservingValue($('forgeItemGrowsInto'), assetOpts);
+      }
+    }
+
+    $('forgeItemCategory').addEventListener('change', () => {
+      const isSeed = $('forgeItemCategory').value === 'seed';
+      if (isSeed) {
+        $('forgeItemStackable').checked = true;
+        if (!$('forgeItemReqSkill').value) $('forgeItemReqSkill').value = 'farming';
+      }
+      toggleItemSeedVisibility();
+    });
+
     $('forgeItemResetBtn').addEventListener('click', () => {
       $('forgeItemId').value = '';
       $('forgeItemName').value = '';
@@ -2649,6 +2735,13 @@
       $('forgeItemValue').value = 10;
       $('forgeItemStackable').checked = false;
       $('forgeItemDesc').value = '';
+      $('forgeItemGrowthType').value = 'tree';
+      $('forgeItemGrowthTicks').value = 1500;
+      $('forgeItemPlantXp').value = 15;
+      $('forgeItemCheckXp').value = 180;
+      $('forgeItemYieldMin').value = 10;
+      $('forgeItemYieldMax').value = 16;
+      toggleItemSeedVisibility();
       $('forgeItemId').focus();
     });
 
@@ -2671,6 +2764,14 @@
       $('forgeItemValue').value = info.value ?? 10;
       $('forgeItemStackable').checked = Boolean(info.stackable);
       $('forgeItemDesc').value = info.description || '';
+      toggleItemSeedVisibility();
+      if (info.growth_type) $('forgeItemGrowthType').value = info.growth_type;
+      if (info.grows_into_kind) $('forgeItemGrowsInto').value = info.grows_into_kind;
+      $('forgeItemGrowthTicks').value = info.growth_ticks || 1500;
+      $('forgeItemPlantXp').value = info.plant_xp || 15;
+      $('forgeItemCheckXp').value = info.check_health_xp || 180;
+      $('forgeItemYieldMin').value = info.planted_yield_min || 10;
+      $('forgeItemYieldMax').value = info.planted_yield_max || 16;
       $('admin-items').scrollTop = 0;
     };
 
@@ -2691,10 +2792,12 @@
     $('forgeSaveBtn').addEventListener('click', async () => {
       const st = $('forgeStatus');
       const toolTag = $('forgeItemToolTag').value;
+      const cat = $('forgeItemCategory').value;
+      const isSeed = cat === 'seed';
       const body = {
         item_id: $('forgeItemId').value.trim(),
         name: $('forgeItemName').value.trim(),
-        category: $('forgeItemCategory').value,
+        category: cat,
         stackable: $('forgeItemStackable').checked,
         equip_slot: $('forgeItemSlot').value || null,
         attack_bonus: Number($('forgeItemAtk').value) || 0,
@@ -2708,6 +2811,13 @@
         req_level: Number($('forgeItemReqLvl').value) || 1,
         value: Number($('forgeItemValue').value) || 0,
         description: $('forgeItemDesc').value.trim(),
+        growth_type: isSeed ? $('forgeItemGrowthType').value : null,
+        grows_into_kind: isSeed ? ($('forgeItemGrowsInto').value || 'tree') : null,
+        growth_ticks: isSeed ? (Number($('forgeItemGrowthTicks').value) || 1500) : 0,
+        plant_xp: isSeed ? (Number($('forgeItemPlantXp').value) || 15) : 0,
+        check_health_xp: isSeed ? (Number($('forgeItemCheckXp').value) || 180) : 0,
+        planted_yield_min: isSeed ? (Number($('forgeItemYieldMin').value) || 10) : 0,
+        planted_yield_max: isSeed ? (Number($('forgeItemYieldMax').value) || 16) : 0,
       };
       const res = await fetch('/observer/api/admin/items', {
         method: 'POST',

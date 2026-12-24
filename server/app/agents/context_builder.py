@@ -87,6 +87,9 @@ class EpistemicContextBuilder:
                     "available": ov.available,
                     "resource_skill": ov.resource_skill,
                     "req_level": ov.req_level,
+                    "planted_stage": ov.planted_stage,
+                    "owner_id": ov.owner_id,
+                    "health_checked": ov.health_checked,
                 }
             )
         visible_objects.sort(key=lambda o: int(o["distance"]))
@@ -114,6 +117,19 @@ class EpistemicContextBuilder:
         # 4. Private character state
         inv_views = [s.model_dump() for s in agent.inv.to_inventory_views(self.engine.items)]
         skill_levels = {k: agent.skills.level(k) for k in agent.skills.skills}
+        my_planted = [
+            {
+                "id": pt.id,
+                "tree_kind": pt.tree_kind,
+                "x": pt.x,
+                "y": pt.y,
+                "stage": pt.stage,
+                "health_checked": pt.health_checked,
+                "remaining_yield": pt.remaining_yield,
+            }
+            for pt in self.engine.planted_trees.values()
+            if pt.owner_id == agent.id
+        ]
         self_info = {
             "id": agent.id,
             "name": agent.name,
@@ -131,6 +147,7 @@ class EpistemicContextBuilder:
             "equipment": dict(agent.inv.equipment),
             "bank_item_count": sum(agent.inv.bank.values()),
             "skills": skill_levels,
+            "my_planted_trees": my_planted,
         }
 
         # Pending local trades involving this inhabitant

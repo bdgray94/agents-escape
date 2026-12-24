@@ -319,10 +319,26 @@ func apply_tick_delta(payload: Dictionary) -> void:
 
 	for delta_obj in payload.get("object_states", []):
 		var oid := str(delta_obj["id"])
+		if bool(delta_obj.get("removed", false)):
+			if objects_by_id.has(oid):
+				var rem: Dictionary = objects_by_id[oid]
+				var rx := int(rem["x"])
+				var ry := int(rem["y"])
+				var rw := maxi(1, int(rem.get("width", 1)))
+				var rh := maxi(1, int(rem.get("height", 1)))
+				for dy in range(rh):
+					for dx in range(rw):
+						var tk := Vector2i(rx + dx, ry + dy)
+						if objects_by_coord.get(tk) == rem:
+							objects_by_coord.erase(tk)
+				objects_by_id.erase(oid)
+			continue
 		if objects_by_id.has(oid):
 			var obj: Dictionary = objects_by_id[oid]
 			obj["available"] = bool(delta_obj["available"])
 			obj["name"] = str(delta_obj["name"])
+			if delta_obj.get("planted_stage") != null:
+				obj["planted_stage"] = str(delta_obj["planted_stage"])
 
 	loot_list = payload.get("ground_loot", [])
 	_apply_entities(payload.get("entities", []), false)
@@ -677,6 +693,19 @@ func _draw_world_object(obj: Dictionary) -> void:
 	var cat := str(obj.get("asset_category", ""))
 	var custom_hex := str(obj.get("color", ""))
 	var available := bool(obj.get("available", true))
+	var planted_stage := str(obj.get("planted_stage", "")) if obj.get("planted_stage") != null else ""
+
+	if planted_stage in ["seedling", "sapling", "young"]:
+		if planted_stage == "seedling":
+			draw_circle(center + Vector2(0, 1.5), 2.2, Color(0.36, 0.25, 0.14))
+			draw_circle(center - Vector2(0, 0.5), 2.0, Color(0.45, 0.86, 0.32))
+		elif planted_stage == "sapling":
+			draw_rect(Rect2(center.x - 1.0, center.y + 0.5, 2.0, 3.2), Color(0.42, 0.27, 0.15), true)
+			draw_circle(center - Vector2(0, 0.8), 3.4, Color(0.28, 0.72, 0.26))
+		else:
+			draw_rect(Rect2(center.x - 1.3, center.y + 0.8, 2.6, 4.0), Color(0.40, 0.26, 0.14), true)
+			draw_circle(center - Vector2(0, 1.0), 4.6, Color(0.18, 0.56, 0.22))
+		return
 
 	if not available:
 		if kind in ["tree", "oak_tree"] or cat == "tree":

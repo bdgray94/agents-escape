@@ -164,6 +164,8 @@ class ResourceTypeDef:
     deplete_chance: float
     respawn_ticks: int
     depleted_name: str
+    seed_item_id: str = ""
+    seed_drop_chance: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -188,6 +190,9 @@ class AssetTypeDef:
     deplete_chance: float = 0.35
     respawn_ticks: int = 25
     depleted_name: str = ""
+    # Rare seed drop from natural nodes (Farming Stage 4B, editable via Asset Forge)
+    seed_item_id: str = ""
+    seed_drop_chance: float = 0.0
 
     @property
     def is_gatherable(self) -> bool:
@@ -209,6 +214,8 @@ class AssetTypeDef:
             deplete_chance=self.deplete_chance,
             respawn_ticks=self.respawn_ticks,
             depleted_name=self.depleted_name or f"Depleted {self.name}",
+            seed_item_id=self.seed_item_id,
+            seed_drop_chance=self.seed_drop_chance,
         )
 
     def to_dict(self, *, is_custom: bool = False) -> dict[str, Any]:
@@ -232,6 +239,8 @@ class AssetTypeDef:
             "deplete_chance": self.deplete_chance,
             "respawn_ticks": self.respawn_ticks,
             "depleted_name": self.depleted_name,
+            "seed_item_id": self.seed_item_id,
+            "seed_drop_chance": self.seed_drop_chance,
             "is_gatherable": self.is_gatherable,
             "is_custom": is_custom,
         }
@@ -317,6 +326,8 @@ class AssetTypeRegistry:
             depleted_name=str(info.get("depleted_name") or default_depleted).strip()
             if skill
             else "",
+            seed_item_id=str(info.get("seed_item_id") or "").strip().lower(),
+            seed_drop_chance=max(0.0, min(1.0, float(info.get("seed_drop_chance", 0.0)))),
         )
 
     @classmethod

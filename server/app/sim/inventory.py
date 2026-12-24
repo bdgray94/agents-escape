@@ -31,6 +31,14 @@ class ItemDef:
     req_level: int = 1
     value: int = 1
     description: str = ""
+    # Farming / Seed growth attributes (editable via Item Forge)
+    growth_type: str | None = None  # 'tree' | 'crop' | 'herb' | 'bush'
+    grows_into_kind: str | None = None
+    growth_ticks: int = 0
+    plant_xp: int = 0
+    check_health_xp: int = 0
+    planted_yield_min: int = 0
+    planted_yield_max: int = 0
 
 
 class ItemRegistry:
@@ -54,6 +62,8 @@ class ItemRegistry:
 
     @staticmethod
     def _build_item_def(item_id: str, info: dict[str, Any]) -> ItemDef:
+        ymin = max(0, int(info.get("planted_yield_min", 0)))
+        ymax = max(ymin, int(info.get("planted_yield_max", ymin)))
         return ItemDef(
             id=item_id,
             name=str(info["name"]),
@@ -71,6 +81,13 @@ class ItemRegistry:
             req_level=max(1, int(info.get("req_level", 1))),
             value=max(0, int(info.get("value", 1))),
             description=str(info.get("description", "")),
+            growth_type=(str(info["growth_type"]).strip().lower() if info.get("growth_type") else None),
+            grows_into_kind=(str(info["grows_into_kind"]).strip().lower() if info.get("grows_into_kind") else None),
+            growth_ticks=max(0, int(info.get("growth_ticks", 0))),
+            plant_xp=max(0, int(info.get("plant_xp", 0))),
+            check_health_xp=max(0, int(info.get("check_health_xp", 0))),
+            planted_yield_min=ymin,
+            planted_yield_max=ymax,
         )
 
     @classmethod
@@ -117,6 +134,13 @@ class ItemRegistry:
             "req_level": idef.req_level,
             "value": idef.value,
             "description": idef.description,
+            "growth_type": idef.growth_type,
+            "grows_into_kind": idef.grows_into_kind,
+            "growth_ticks": idef.growth_ticks,
+            "plant_xp": idef.plant_xp,
+            "check_health_xp": idef.check_health_xp,
+            "planted_yield_min": idef.planted_yield_min,
+            "planted_yield_max": idef.planted_yield_max,
             "is_custom": not self.is_base_item(item_id),
         }
         return idef

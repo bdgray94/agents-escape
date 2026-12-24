@@ -17,6 +17,7 @@ STARTER_SKILLS: tuple[str, ...] = (
     "smithing",
     "cooking",
     "crafting",
+    "farming",
 )
 
 MAX_LEVEL = 99
