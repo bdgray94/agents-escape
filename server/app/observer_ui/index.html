@@ -653,6 +653,11 @@
       <div class="map-toolbar">
         <label><input type="checkbox" id="showZonesToggle" checked /> Security Zones</label>
         <label><input type="checkbox" id="showSightToggle" /> Sightlines (12t)</label>
+        <button id="mapZoomOutBtn" class="small" title="Zoom out">-</button>
+        <span id="mapZoomBadge" class="badge">1.0×</span>
+        <button id="mapZoomInBtn" class="small" title="Zoom in">+</button>
+        <button id="mapFitBtn" class="small" title="Fit full world">World</button>
+        <button id="mapVillageBtn" class="small" title="Center on Ashbrook Village">Village</button>
         <span id="selectedTileBadge" class="badge">Click map to select target tile</span>
       </div>
       <canvas id="mapCanvas" width="640" height="640"></canvas>
@@ -772,6 +777,7 @@
           <button class="sub-btn" data-admin-tab="items">Items</button>
           <button class="sub-btn" data-admin-tab="assets">Assets</button>
           <button class="sub-btn" data-admin-tab="npcs">NPCs</button>
+          <button class="sub-btn" data-admin-tab="sprites">Sprites</button>
           <button class="sub-btn" data-admin-tab="snapshots">Snapshots</button>
         </div>
 
@@ -1319,7 +1325,48 @@
           </div>
         </div>
 
-        <!-- ADMIN SUB-TAB 5: SNAPSHOTS -->
+        <!-- ADMIN SUB-TAB 5: 16PX PIXEL ART SPRITE GENERATOR -->
+        <div id="admin-sprites" class="sub-pane">
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">16×16 Pixel Art Sprite Generator</span>
+              <span class="badge info">On-Demand PNG</span>
+            </div>
+            <div class="form-grid" style="margin-bottom:8px;">
+              <label>Category
+                <select id="spriteCatSelect">
+                  <option value="npc">NPC / Creature</option>
+                  <option value="item">Item / Tool / Seed</option>
+                  <option value="asset">World Asset / Structure</option>
+                </select>
+              </label>
+              <label>Template / Hint
+                <input id="spriteHintInput" type="text" value="dragon" placeholder="e.g. dragon, wolf, sword, seed" />
+              </label>
+              <label>Primary Color
+                <input id="spritePrimaryColor" type="color" value="#dc2626" />
+              </label>
+              <label>Accent Color
+                <input id="spriteSecondaryColor" type="color" value="#f59e0b" />
+              </label>
+            </div>
+            <div class="form-row" style="margin-bottom:8px;">
+              <input id="spriteSeedInput" type="text" placeholder="Optional variant seed (e.g. elder_fire_dragon)" style="flex:1;" />
+              <button id="generateSpriteBtn" class="primary">Generate 16px Sprite</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:14px;padding:10px;background:#0b0f14;border:1px solid #263140;border-radius:6px;">
+              <img id="spritePreviewImg" width="96" height="96" alt="16px Sprite Preview" style="image-rendering:pixelated;background:#161d26;border:1px solid #334155;border-radius:4px;" />
+              <div style="flex:1;">
+                <div id="spriteMetaText" class="card-sub">Click Generate to render a crisp 16×16 pixel sprite on the spot (e.g. Fire Dragon, Goblin, Oak Seed, Sword).</div>
+                <div class="form-row" style="margin-top:8px;">
+                  <a id="spriteDownloadLink" class="badge info" style="text-decoration:none;display:none;" download="sprite_16px.png">Download PNG</a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ADMIN SUB-TAB 6: SNAPSHOTS -->
         <div id="admin-snapshots" class="sub-pane">
           <div class="panel-box">
             <div class="panel-box-header">
@@ -1379,6 +1426,21 @@
     const qcTileY = $('qcTileY');
 
     let state = null;
+    let cachedTerrainRows = [];
+    let cachedTerrainVersion = -1;
+    let terrainFetching = false;
+    let terrainCanvas = null;
+    let mapSpawnTile = null;
+
+    // Pan & Zoom camera (camX, camY = top-left tile in view; camZoom = 1.0 fits full world)
+    let camZoom = 1.0;
+    let camX = 0.0;
+    let camY = 0.0;
+    let isDraggingMap = false;
+    let didDragMap = false;
+    let dragStartPx = { x: 0, y: 0 };
+    let dragStartCam = { x: 0, y: 0 };
+
     let hoverTile = null;
     let selectedTile = null;
     let selectedAgentId = null;
@@ -1524,29 +1586,152 @@
     }
 
     // ------------------------------------------------------------------
-    // Map Canvas Renderer (Supports Custom Asset & NPC Colors/Categories)
+    // Map Canvas Renderer (Cached Offscreen Terrain + Pan/Zoom for 256x256+)
     // ------------------------------------------------------------------
-    function renderMap() {
-      if (!state) return;
-      const tilePx = canvas.width / state.width;
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-      for (let y = 0; y < state.height; y++) {
-        const row = state.terrain_rows[y];
-        for (let x = 0; x < state.width; x++) {
-          ctx.fillStyle = TILE_COLORS[row[x]] || '#222';
-          ctx.fillRect(x * tilePx, y * tilePx, tilePx, tilePx);
-          ctx.strokeStyle = 'rgba(0,0,0,0.12)';
-          ctx.strokeRect(x * tilePx, y * tilePx, tilePx, tilePx);
+    function rebuildTerrainCanvas() {
+      if (!state || !cachedTerrainRows || cachedTerrainRows.length === 0) return;
+      const w = state.width;
+      const h = state.height;
+      const off = document.createElement('canvas');
+      off.width = w;
+      off.height = h;
+      const octx = off.getContext('2d');
+      for (let y = 0; y < h; y++) {
+        const row = cachedTerrainRows[y] || '';
+        for (let x = 0; x < w; x++) {
+          octx.fillStyle = TILE_COLORS[row[x]] || '#222';
+          octx.fillRect(x, y, 1, 1);
         }
       }
+      terrainCanvas = off;
+    }
 
+    async function ensureTerrainLoaded() {
+      if (!state) return;
+      if (state.terrain_rows && state.terrain_rows.length > 0) {
+        if (cachedTerrainVersion !== state.terrain_version || cachedTerrainRows.length !== state.terrain_rows.length) {
+          cachedTerrainRows = state.terrain_rows;
+          cachedTerrainVersion = state.terrain_version || 1;
+          rebuildTerrainCanvas();
+        }
+        return;
+      }
+      if (terrainFetching || cachedTerrainVersion === state.terrain_version) return;
+      terrainFetching = true;
+      try {
+        const res = await fetch('/observer/api/map/terrain');
+        if (res.ok) {
+          const data = await res.json();
+          cachedTerrainRows = data.terrain_rows || [];
+          cachedTerrainVersion = data.terrain_version || 1;
+          if (data.spawn_tile) mapSpawnTile = data.spawn_tile;
+          rebuildTerrainCanvas();
+          renderMap();
+        }
+      } finally {
+        terrainFetching = false;
+      }
+    }
+
+    function getTilePx() {
+      if (!state) return 20;
+      return (canvas.width / state.width) * camZoom;
+    }
+
+    function clampCamera() {
+      if (!state) return;
+      const viewTilesW = state.width / camZoom;
+      const viewTilesH = state.height / camZoom;
+      camX = Math.max(0, Math.min(Math.max(0, state.width - viewTilesW), camX));
+      camY = Math.max(0, Math.min(Math.max(0, state.height - viewTilesH), camY));
+      const zb = $('mapZoomBadge');
+      if (zb) zb.textContent = `${camZoom.toFixed(1)}×`;
+    }
+
+    function setZoomCentered(newZoom, focusTileX = null, focusTileY = null) {
+      if (!state) return;
+      const maxZ = Math.max(4, state.width / 16);
+      const clamped = Math.max(1.0, Math.min(maxZ, newZoom));
+      const oldViewW = state.width / camZoom;
+      const oldViewH = state.height / camZoom;
+      const fx = focusTileX !== null ? focusTileX : (camX + oldViewW / 2);
+      const fy = focusTileY !== null ? focusTileY : (camY + oldViewH / 2);
+      const relX = (fx - camX) / oldViewW;
+      const relY = (fy - camY) / oldViewH;
+      camZoom = clamped;
+      const newViewW = state.width / camZoom;
+      const newViewH = state.height / camZoom;
+      camX = fx - relX * newViewW;
+      camY = fy - relY * newViewH;
+      clampCamera();
+      renderMap();
+    }
+
+    function screenToTile(ev) {
+      const rect = canvas.getBoundingClientRect();
+      const px = ((ev.clientX - rect.left) / rect.width) * canvas.width;
+      const py = ((ev.clientY - rect.top) / rect.height) * canvas.height;
+      const tilePx = getTilePx();
+      const x = Math.floor(camX + px / tilePx);
+      const y = Math.floor(camY + py / tilePx);
+      return { x, y };
+    }
+
+    function renderMap() {
+      if (!state) return;
+      clampCamera();
+      const tilePx = getTilePx();
+      const viewTilesW = state.width / camZoom;
+      const viewTilesH = state.height / camZoom;
+      const vx0 = Math.floor(camX) - 2;
+      const vy0 = Math.floor(camY) - 2;
+      const vx1 = Math.ceil(camX + viewTilesW) + 2;
+      const vy1 = Math.ceil(camY + viewTilesH) + 2;
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+
+      // 1. Cached terrain bitmap (O(1) draw even on 256x256 or 2048x2048 worlds)
+      if (terrainCanvas) {
+        ctx.drawImage(
+          terrainCanvas,
+          -camX * tilePx,
+          -camY * tilePx,
+          state.width * tilePx,
+          state.height * tilePx
+        );
+      }
+
+      // Subtle tile grid only when zoomed in closely
+      if (tilePx >= 12) {
+        ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+        ctx.lineWidth = 1;
+        const gx0 = Math.max(0, Math.floor(camX));
+        const gy0 = Math.max(0, Math.floor(camY));
+        const gx1 = Math.min(state.width, Math.ceil(camX + viewTilesW));
+        const gy1 = Math.min(state.height, Math.ceil(camY + viewTilesH));
+        ctx.beginPath();
+        for (let x = gx0; x <= gx1; x++) {
+          const sx = (x - camX) * tilePx;
+          ctx.moveTo(sx, 0);
+          ctx.lineTo(sx, canvas.height);
+        }
+        for (let y = gy0; y <= gy1; y++) {
+          const sy = (y - camY) * tilePx;
+          ctx.moveTo(0, sy);
+          ctx.lineTo(canvas.width, sy);
+        }
+        ctx.stroke();
+      }
+
+      // 2. Security zones
       if ($('showZonesToggle').checked && state.security_zones) {
         for (const z of [...state.security_zones].reverse()) {
           const st = ZONE_STYLES[z.level];
           if (!st) continue;
-          const rx = z.x_min * tilePx;
-          const ry = z.y_min * tilePx;
+          const rx = (z.x_min - camX) * tilePx;
+          const ry = (z.y_min - camY) * tilePx;
           const rw = (z.x_max - z.x_min + 1) * tilePx;
           const rh = (z.y_max - z.y_min + 1) * tilePx;
           ctx.fillStyle = st.fill;
@@ -1559,74 +1744,83 @@
         }
       }
 
-      // World objects (supports custom trees, ores, fishing spots, structures)
+      // 3. World objects (viewport-culled, supports multi-tile footprints)
       for (const obj of state.objects) {
-        const cx = obj.x * tilePx + tilePx / 2;
-        const cy = obj.y * tilePx + tilePx / 2;
+        if (obj.x < vx0 || obj.x > vx1 || obj.y < vy0 || obj.y > vy1) continue;
+        const ow = Math.max(1, obj.width || 1);
+        const oh = Math.max(1, obj.height || 1);
+        const cx = (obj.x - camX + ow / 2) * tilePx;
+        const cy = (obj.y - camY + oh / 2) * tilePx;
         const cat = obj.asset_category || (
           obj.kind.includes('tree') ? 'tree' :
           (obj.kind.includes('rock') || obj.kind.includes('ore') || obj.kind.includes('vein')) ? 'ore' :
           obj.kind.includes('fish') ? 'fishing' : 'structure'
         );
         const col = obj.color || OBJ_COLORS[obj.kind] || '#d9a441';
+        const minR = Math.max(1.6, tilePx * 0.36);
 
         if (!obj.available) {
           ctx.fillStyle = cat === 'tree' ? '#5c4028' : '#4b5563';
           ctx.beginPath();
-          ctx.arc(cx, cy, tilePx * 0.24, 0, Math.PI * 2);
+          ctx.arc(cx, cy, Math.max(1.2, tilePx * 0.24), 0, Math.PI * 2);
           ctx.fill();
           continue;
         }
         if (cat === 'tree') {
           ctx.fillStyle = col;
           ctx.beginPath();
-          ctx.arc(cx, cy, tilePx * 0.42, 0, Math.PI * 2);
+          ctx.arc(cx, cy, Math.max(1.8, tilePx * 0.42), 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-          ctx.lineWidth = 1;
-          ctx.stroke();
+          if (tilePx >= 8) {
+            ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
         } else if (cat === 'ore') {
           ctx.fillStyle = '#474d57';
           ctx.beginPath();
-          ctx.arc(cx, cy, tilePx * 0.38, 0, Math.PI * 2);
+          ctx.arc(cx, cy, minR, 0, Math.PI * 2);
           ctx.fill();
           ctx.fillStyle = col;
-          ctx.fillRect(cx - tilePx * 0.2, cy - tilePx * 0.16, tilePx * 0.18, tilePx * 0.18);
-          ctx.fillRect(cx + tilePx * 0.04, cy + tilePx * 0.02, tilePx * 0.16, tilePx * 0.16);
+          const d = Math.max(1.2, tilePx * 0.18);
+          ctx.fillRect(cx - d, cy - d, d, d);
         } else if (cat === 'fishing') {
           ctx.strokeStyle = col;
-          ctx.lineWidth = 2;
+          ctx.lineWidth = Math.max(1, tilePx * 0.12);
           ctx.beginPath();
-          ctx.arc(cx, cy, tilePx * 0.32, 0, Math.PI * 2);
+          ctx.arc(cx, cy, Math.max(1.5, tilePx * 0.32), 0, Math.PI * 2);
           ctx.stroke();
         } else {
           ctx.fillStyle = col;
-          ctx.fillRect(obj.x * tilePx + 3, obj.y * tilePx + 3, tilePx - 6, tilePx - 6);
+          const pad = tilePx >= 8 ? 2 : 0;
+          ctx.fillRect((obj.x - camX) * tilePx + pad, (obj.y - camY) * tilePx + pad, ow * tilePx - pad * 2, oh * tilePx - pad * 2);
         }
       }
 
-      // Ground loot markers
+      // 4. Ground loot markers
       for (const loot of (state.ground_loot || [])) {
-        const cx = loot.x * tilePx + tilePx / 2;
-        const cy = loot.y * tilePx + tilePx / 2;
+        if (loot.x < vx0 || loot.x > vx1 || loot.y < vy0 || loot.y > vy1) continue;
+        const cx = (loot.x - camX + 0.5) * tilePx;
+        const cy = (loot.y - camY + 0.5) * tilePx;
+        const d = Math.max(3, Math.min(6, tilePx * 0.3));
         ctx.fillStyle = loot.qc_tag ? '#f472b6' : (loot.is_public ? '#22d3ee' : '#f59e0b');
         ctx.beginPath();
-        ctx.moveTo(cx, cy - 5);
-        ctx.lineTo(cx + 5, cy);
-        ctx.lineTo(cx, cy + 5);
-        ctx.lineTo(cx - 5, cy);
+        ctx.moveTo(cx, cy - d);
+        ctx.lineTo(cx + d, cy);
+        ctx.lineTo(cx, cy + d);
+        ctx.lineTo(cx - d, cy);
         ctx.closePath();
         ctx.fill();
       }
 
-      // Sightlines
+      // 5. Sightlines
       if ($('showSightToggle').checked) {
         for (const ent of state.entities) {
           if (ent.kind === 'npc') continue;
-          const sx = Math.max(0, ent.x - 12) * tilePx;
-          const sy = Math.max(0, ent.y - 12) * tilePx;
-          const ex = Math.min(state.width, ent.x + 13) * tilePx;
-          const ey = Math.min(state.height, ent.y + 13) * tilePx;
+          const sx = (Math.max(0, ent.x - 12) - camX) * tilePx;
+          const sy = (Math.max(0, ent.y - 12) - camY) * tilePx;
+          const ex = (Math.min(state.width, ent.x + 13) - camX) * tilePx;
+          const ey = (Math.min(state.height, ent.y + 13) - camY) * tilePx;
           ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
           ctx.fillRect(sx, sy, ex - sx, ey - sy);
           ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
@@ -1635,7 +1829,7 @@
         }
       }
 
-      // Day/night ambient tint
+      // 6. Day/night ambient tint
       const phase = state.world_time.phase;
       if (phase === 'night') {
         ctx.fillStyle = 'rgba(10, 18, 42, 0.34)';
@@ -1645,83 +1839,90 @@
         ctx.fillRect(0, 0, canvas.width, canvas.height);
       }
 
-      // Entities & NPCs
+      // 7. Entities & NPCs
+      const showLabels = tilePx >= 7;
       for (const ent of state.entities) {
         if (ent.path_remaining && ent.path_remaining.length > 0 && ent.kind !== 'npc') {
           ctx.strokeStyle = 'rgba(96, 165, 250, 0.7)';
-          ctx.lineWidth = 2;
+          ctx.lineWidth = Math.max(1.2, Math.min(2.2, tilePx * 0.12));
           ctx.beginPath();
-          ctx.moveTo(ent.x * tilePx + tilePx / 2, ent.y * tilePx + tilePx / 2);
+          ctx.moveTo((ent.x - camX + 0.5) * tilePx, (ent.y - camY + 0.5) * tilePx);
           for (const [px, py] of ent.path_remaining) {
-            ctx.lineTo(px * tilePx + tilePx / 2, py * tilePx + tilePx / 2);
+            ctx.lineTo((px - camX + 0.5) * tilePx, (py - camY + 0.5) * tilePx);
           }
           ctx.stroke();
         }
 
-        const cx = ent.x * tilePx + tilePx / 2;
-        const cy = ent.y * tilePx + tilePx / 2;
-        const r = ent.kind === 'npc' ? tilePx * 0.32 : tilePx * 0.38;
+        if (ent.x < vx0 || ent.x > vx1 || ent.y < vy0 || ent.y > vy1) continue;
+        const cx = (ent.x - camX + 0.5) * tilePx;
+        const cy = (ent.y - camY + 0.5) * tilePx;
+        const r = Math.max(ent.kind === 'npc' ? 2.8 : 4.0, tilePx * (ent.kind === 'npc' ? 0.32 : 0.38));
         ctx.fillStyle = (ent.kind === 'npc' && ent.color) ? ent.color : (ROLE_COLORS[ent.visual_role] || '#f97316');
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = ent.is_outlaw ? '#ef4444' : (ent.in_combat ? '#f97316' : '#ffffff');
-        ctx.lineWidth = (ent.is_outlaw || ent.in_combat) ? 2.4 : 1.3;
+        ctx.lineWidth = (ent.is_outlaw || ent.in_combat) ? 2.0 : 1.1;
         ctx.stroke();
 
-        if (ent.hp < ent.max_hp) {
-          const bw = tilePx * 0.9;
-          const bx = cx - bw / 2;
-          const by = cy - r - 6;
-          ctx.fillStyle = '#7f1d1d';
-          ctx.fillRect(bx, by, bw, 3.5);
-          ctx.fillStyle = '#22c55e';
-          ctx.fillRect(bx, by, bw * Math.max(0, ent.hp / ent.max_hp), 3.5);
+        if (showLabels) {
+          if (ent.hp < ent.max_hp) {
+            const bw = Math.max(12, tilePx * 0.9);
+            const bx = cx - bw / 2;
+            const by = cy - r - 6;
+            ctx.fillStyle = '#7f1d1d';
+            ctx.fillRect(bx, by, bw, 3.5);
+            ctx.fillStyle = '#22c55e';
+            ctx.fillRect(bx, by, bw * Math.max(0, ent.hp / ent.max_hp), 3.5);
+          }
+
+          ctx.fillStyle = ent.is_outlaw ? '#fca5a5' : '#ffffff';
+          ctx.font = 'bold 9.5px sans-serif';
+          ctx.textAlign = 'center';
+          const tag = ent.is_outlaw ? `☠ ${ent.name}` : ent.name;
+          ctx.fillText(tag, cx, cy - r - (ent.hp < ent.max_hp ? 8 : 3));
         }
-
-        ctx.fillStyle = ent.is_outlaw ? '#fca5a5' : '#ffffff';
-        ctx.font = 'bold 9.5px sans-serif';
-        ctx.textAlign = 'center';
-        const tag = ent.is_outlaw ? `☠ ${ent.name}` : ent.name;
-        ctx.fillText(tag, cx, cy - r - (ent.hp < ent.max_hp ? 8 : 3));
       }
 
-      // Floating speech bubbles
-      const recentSpeech = (state.recent_events || []).filter(
-        ev => ev.event_type === 'speech_said' && (state.tick - ev.tick) <= 8
-      );
-      const latestBySpeaker = new Map();
-      for (const ev of recentSpeech) {
-        if (ev.payload && ev.payload.speaker_id) latestBySpeaker.set(ev.payload.speaker_id, ev);
-      }
-      for (const [sid, ev] of latestBySpeaker.entries()) {
-        const speaker = state.entities.find(e => e.id === sid);
-        if (!speaker) continue;
-        const text = String(ev.payload.message || '').slice(0, 42);
-        const bx = speaker.x * tilePx + tilePx / 2;
-        const by = speaker.y * tilePx - 14;
-        ctx.font = '10px sans-serif';
-        const tw = Math.min(200, ctx.measureText(text).width + 12);
-        ctx.fillStyle = 'rgba(15, 19, 24, 0.90)';
-        ctx.strokeStyle = '#d9a441';
-        ctx.lineWidth = 1;
-        ctx.fillRect(bx - tw / 2, by - 13, tw, 16);
-        ctx.strokeRect(bx - tw / 2, by - 13, tw, 16);
-        ctx.fillStyle = '#fef3c7';
-        ctx.textAlign = 'center';
-        ctx.fillText(text, bx, by - 2);
+      // 8. Floating speech bubbles (only when zoomed in enough)
+      if (showLabels) {
+        const recentSpeech = (state.recent_events || []).filter(
+          ev => ev.event_type === 'speech_said' && (state.tick - ev.tick) <= 8
+        );
+        const latestBySpeaker = new Map();
+        for (const ev of recentSpeech) {
+          if (ev.payload && ev.payload.speaker_id) latestBySpeaker.set(ev.payload.speaker_id, ev);
+        }
+        for (const [sid, ev] of latestBySpeaker.entries()) {
+          const speaker = state.entities.find(e => e.id === sid);
+          if (!speaker) continue;
+          const text = String(ev.payload.message || '').slice(0, 42);
+          const bx = (speaker.x - camX + 0.5) * tilePx;
+          const by = (speaker.y - camY) * tilePx - 14;
+          ctx.font = '10px sans-serif';
+          const tw = Math.min(200, ctx.measureText(text).width + 12);
+          ctx.fillStyle = 'rgba(15, 19, 24, 0.90)';
+          ctx.strokeStyle = '#d9a441';
+          ctx.lineWidth = 1;
+          ctx.fillRect(bx - tw / 2, by - 13, tw, 16);
+          ctx.strokeRect(bx - tw / 2, by - 13, tw, 16);
+          ctx.fillStyle = '#fef3c7';
+          ctx.textAlign = 'center';
+          ctx.fillText(text, bx, by - 2);
+        }
       }
 
       if (selectedTile) {
         ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2.2;
-        ctx.strokeRect(selectedTile.x * tilePx + 1, selectedTile.y * tilePx + 1, tilePx - 2, tilePx - 2);
+        ctx.lineWidth = 2.0;
+        ctx.strokeRect((selectedTile.x - camX) * tilePx + 0.5, (selectedTile.y - camY) * tilePx + 0.5, Math.max(3, tilePx - 1), Math.max(3, tilePx - 1));
       }
       if (hoverTile) {
         ctx.strokeStyle = '#facc15';
-        ctx.lineWidth = 1.8;
-        ctx.strokeRect(hoverTile.x * tilePx + 1, hoverTile.y * tilePx + 1, tilePx - 2, tilePx - 2);
+        ctx.lineWidth = 1.6;
+        ctx.strokeRect((hoverTile.x - camX) * tilePx + 0.5, (hoverTile.y - camY) * tilePx + 0.5, Math.max(3, tilePx - 1), Math.max(3, tilePx - 1));
       }
+      ctx.restore();
     }
 
     // ------------------------------------------------------------------
@@ -2160,7 +2361,7 @@
     function updateHoverText() {
       if (!state || !hoverTile) return;
       const { x, y } = hoverTile;
-      const ch = state.terrain_rows[y]?.[x];
+      const ch = (cachedTerrainRows[y] || state.terrain_rows?.[y])?.[x] || '?';
       const z = zoneAt(x, y);
       const obj = state.objects.find(o => o.x === x && o.y === y);
       const ent = state.entities.find(e => e.x === x && e.y === y);
@@ -2841,11 +3042,45 @@
     $('showZonesToggle').addEventListener('change', renderMap);
     $('showSightToggle').addEventListener('change', renderMap);
 
+    canvas.addEventListener('wheel', (ev) => {
+      if (!state) return;
+      ev.preventDefault();
+      const { x, y } = screenToTile(ev);
+      const factor = ev.deltaY < 0 ? 1.25 : 0.8;
+      setZoomCentered(camZoom * factor, x + 0.5, y + 0.5);
+    }, { passive: false });
+
+    canvas.addEventListener('mousedown', (ev) => {
+      if (!state || ev.button !== 0) return;
+      isDraggingMap = true;
+      didDragMap = false;
+      dragStartPx = { x: ev.clientX, y: ev.clientY };
+      dragStartCam = { x: camX, y: camY };
+    });
+
+    window.addEventListener('mouseup', () => {
+      isDraggingMap = false;
+    });
+
     canvas.addEventListener('mousemove', (ev) => {
       if (!state) return;
-      const rect = canvas.getBoundingClientRect();
-      const x = Math.floor(((ev.clientX - rect.left) / rect.width) * state.width);
-      const y = Math.floor(((ev.clientY - rect.top) / rect.height) * state.height);
+      if (isDraggingMap) {
+        const dx = ev.clientX - dragStartPx.x;
+        const dy = ev.clientY - dragStartPx.y;
+        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+          didDragMap = true;
+        }
+        if (didDragMap) {
+          const rect = canvas.getBoundingClientRect();
+          const tilePx = getTilePx() * (rect.width / canvas.width);
+          camX = dragStartCam.x - dx / tilePx;
+          camY = dragStartCam.y - dy / tilePx;
+          clampCamera();
+          renderMap();
+          return;
+        }
+      }
+      const { x, y } = screenToTile(ev);
       if (x >= 0 && x < state.width && y >= 0 && y < state.height) {
         hoverTile = { x, y };
         updateHoverText();
@@ -2854,10 +3089,11 @@
     });
 
     canvas.addEventListener('click', (ev) => {
-      if (!state) return;
-      const rect = canvas.getBoundingClientRect();
-      const x = Math.floor(((ev.clientX - rect.left) / rect.width) * state.width);
-      const y = Math.floor(((ev.clientY - rect.top) / rect.height) * state.height);
+      if (!state || didDragMap) {
+        didDragMap = false;
+        return;
+      }
+      const { x, y } = screenToTile(ev);
       if (x >= 0 && x < state.width && y >= 0 && y < state.height) {
         selectedTile = { x, y };
         qcTileX.value = x;
@@ -2873,8 +3109,59 @@
 
     canvas.addEventListener('mouseleave', () => {
       hoverTile = null;
-      $('hoverInfo').textContent = 'Hover any tile to inspect; click a tile to target it in Admin QC.';
+      $('hoverInfo').textContent = 'Scroll to zoom, drag to pan, click any tile to target it in Admin QC.';
       renderMap();
+    });
+
+    $('mapZoomInBtn').addEventListener('click', () => setZoomCentered(camZoom * 1.4));
+    $('mapZoomOutBtn').addEventListener('click', () => setZoomCentered(camZoom / 1.4));
+    $('mapFitBtn').addEventListener('click', () => {
+      camZoom = 1.0;
+      camX = 0;
+      camY = 0;
+      clampCamera();
+      renderMap();
+    });
+    $('mapVillageBtn').addEventListener('click', () => {
+      if (!state) return;
+      const sx = mapSpawnTile ? mapSpawnTile.x : Math.floor(state.width / 2);
+      const sy = mapSpawnTile ? mapSpawnTile.y : Math.floor(state.height / 2);
+      const targetZoom = state.width > 64 ? Math.max(4.0, state.width / 48) : 1.0;
+      camZoom = targetZoom;
+      const vw = state.width / camZoom;
+      const vh = state.height / camZoom;
+      camX = sx - vw / 2;
+      camY = sy - vh / 2;
+      clampCamera();
+      renderMap();
+    });
+
+    $('generateSpriteBtn').addEventListener('click', async () => {
+      const cat = $('spriteCatSelect').value;
+      const hint = $('spriteHintInput').value.trim();
+      const primary = $('spritePrimaryColor').value;
+      const secondary = $('spriteSecondaryColor').value;
+      const seed = $('spriteSeedInput').value.trim();
+      const res = await fetch('/observer/api/admin/generate_sprite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          category: cat,
+          archetype: hint,
+          primary_color: primary,
+          secondary_color: secondary,
+          seed: seed || hint,
+          scale: 6,
+        }),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      $('spritePreviewImg').src = data.data_url;
+      $('spriteMetaText').textContent = `Generated 16×16 '${data.archetype}' sprite (${primary} / ${secondary}).`;
+      const dl = $('spriteDownloadLink');
+      dl.href = data.data_url;
+      dl.download = `${(seed || data.archetype || 'sprite').replace(/[^a-z0-9_-]/gi, '_')}_16px.png`;
+      dl.style.display = 'inline-block';
     });
 
     $('togglePauseBtn').addEventListener('click', async () => {
@@ -3124,6 +3411,7 @@
       const ws = new WebSocket(`${proto}://${location.host}/observer/ws`);
       ws.onmessage = (msg) => {
         state = JSON.parse(msg.data);
+        ensureTerrainLoaded();
         renderMap();
         renderPanels();
         updateHoverText();

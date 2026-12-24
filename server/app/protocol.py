@@ -239,6 +239,8 @@ class WorldObjectView(BaseModel):
     name: str
     x: int
     y: int
+    width: int = 1
+    height: int = 1
     blocks_movement: bool
     interact_range: int
     tags: list[str] = Field(default_factory=list)
@@ -268,10 +270,36 @@ class WorldEventView(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
+class ChunkRequest(BaseModel):
+    """Client request for one or more 32x32 map chunks (Protocol v4)."""
+
+    type: Literal["chunk_request"] = "chunk_request"
+    chunks: list[list[int]] = Field(default_factory=list, max_length=25)
+
+
+class ChunkPayload(BaseModel):
+    """Serialized 32x32 chunk terrain and anchored world objects."""
+
+    cx: int
+    cy: int
+    size: int = 32
+    version: int = 1
+    terrain_rows: list[str]
+    objects: list[WorldObjectView] = Field(default_factory=list)
+
+
+class ChunkDataPayload(BaseModel):
+    """Server response carrying requested map chunks (Protocol v4)."""
+
+    type: Literal["chunk_data"] = "chunk_data"
+    chunks: list[ChunkPayload] = Field(default_factory=list)
+
+
 class WorldInitPayload(BaseModel):
     """Initial snapshot sent to a newly connected Inhabitant Mode client."""
 
     type: Literal["world_init"] = "world_init"
+    protocol_version: int = 4
     self_entity_id: str
     tick: int
     tick_duration_ms: int
@@ -280,8 +308,13 @@ class WorldInitPayload(BaseModel):
     region_name: str
     width: int
     height: int
+    chunk_size: int = 32
+    chunks_x: int = 1
+    chunks_y: int = 1
+    chunked: bool = False
     tile_legend: dict[str, dict[str, Any]]
-    terrain_rows: list[str]
+    terrain_rows: list[str] = Field(default_factory=list)
+    initial_chunks: list[ChunkPayload] = Field(default_factory=list)
     security_zones: list[SecurityZoneView] = Field(default_factory=list)
     item_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
     objects: list[WorldObjectView]
@@ -316,7 +349,12 @@ class ObserverSnapshotPayload(BaseModel):
     region_name: str
     width: int
     height: int
-    terrain_rows: list[str]
+    chunk_size: int = 32
+    chunks_x: int = 1
+    chunks_y: int = 1
+    chunked: bool = False
+    terrain_version: int = 1
+    terrain_rows: list[str] = Field(default_factory=list)
     security_zones: list[SecurityZoneView] = Field(default_factory=list)
     item_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
     asset_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)

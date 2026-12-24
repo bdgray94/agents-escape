@@ -25,6 +25,7 @@ from app.protocol import (
     ActionRequest,
     ActionResult,
     ChronicleEntryView,
+    ChunkPayload,
     DayPhase,
     EntityKind,
     EntityObserverView,
@@ -628,11 +629,49 @@ class WorldEngine:
         self.items = ItemRegistry.from_json_file(config.items_path)
         self.asset_types = AssetTypeRegistry.from_json_file(config.resources_path)
         self.resource_types: dict[str, ResourceTypeDef] = self.asset_types.resource_types_dict()
-        self.npc_spawns: list[NpcSpawnDef] = load_npc_spawns(config.npcs_path)
+        raw_npc_spawns: list[NpcSpawnDef] = load_npc_spawns(config.npcs_path)
+        ox, oy = world_map.legacy_offset
+        self.npc_spawns: list[NpcSpawnDef] = []
+        for ndef in raw_npc_spawns:
+            if ox != 0 or oy != 0:
+                shifted_patrol = tuple((px + ox, py + oy) for px, py in ndef.patrol_points)
+                self.npc_spawns.append(
+                    NpcSpawnDef(
+                        id=ndef.id,
+                        template=ndef.template,
+                        name=ndef.name,
+                        x=ndef.x + ox,
+                        y=ndef.y + oy,
+                        behavior=ndef.behavior,
+                        patrol_points=shifted_patrol,
+                        wander_radius=ndef.wander_radius,
+                        aggressive=ndef.aggressive,
+                        combat_capable=ndef.combat_capable,
+                        aggro_radius=ndef.aggro_radius,
+                        max_hp=ndef.max_hp,
+                        attack_lvl=ndef.attack_lvl,
+                        defense_lvl=ndef.defense_lvl,
+                        max_hit=ndef.max_hit,
+                        attack_speed_ticks=ndef.attack_speed_ticks,
+                        respawn_ticks=ndef.respawn_ticks,
+                        description=ndef.description,
+                        drops=ndef.drops,
+                        visual_role=ndef.visual_role,
+                        color=ndef.color,
+                    )
+                )
+            else:
+                self.npc_spawns.append(ndef)
+        for raw_extra in world_map.extra_npcs:
+            self.npc_spawns.append(_npc_def_from_dict(raw_extra))
+
         self.npc_types = NpcTypeRegistry.from_npc_spawns(self.npc_spawns)
         self.npc_templates: dict[str, NpcSpawnDef] = {}
         for ndef in self.npc_spawns:
             self.npc_templates.setdefault(ndef.template, ndef)
+
+        self._terrain_version: int = 1
+        self.world_map.add_chunk_dirty_callback(self._on_chunk_dirty)
 
         self.meta = PersistedWorldMeta(time_scale=config.time_scale)
         self.entities: dict[str, SimEntity] = {}
@@ -654,6 +693,9 @@ class WorldEngine:
         self._loop_task: asyncio.Task[None] | None = None
         self._running = False
         self._ticks_since_checkpoint = 0
+
+    def _on_chunk_dirty(self, _cx: int, _cy: int) -> None:
+        self._terrain_version += 1
 
     def add_tick_listener(self, listener: TickListener) -> None:
         self._tick_listeners.append(listener)
@@ -722,6 +764,19 @@ class WorldEngine:
             else:
                 self.npc_types.upsert_npc_type(npc_type_row["id"], npc_type_row["npc_type"])
 
+        self.meta, existed = await self.db.load_or_init_meta(
+            self.config.time_scale,
+            map_width=self.world_map.width,
+            map_height=self.world_map.height,
+            coord_offset=self.world_map.legacy_offset,
+        )
+        if existed:
+            await self.db.migrate_legacy_coordinates_if_needed(
+                target_width=self.world_map.width,
+                target_height=self.world_map.height,
+                legacy_offset=self.world_map.legacy_offset,
+            )
+
         for row in await self.db.load_custom_world_objects():
             if row["removed"]:
                 self.world_map.remove_object(row["id"])
@@ -746,8 +801,6 @@ class WorldEngine:
             for obj in self.world_map.objects.values()
             if obj.kind in self.resource_types
         }
-
-        self.meta, existed = await self.db.load_or_init_meta(self.config.time_scale)
 
         persisted_skills = await self.db.load_skills()
         persisted_stats = await self.db.load_inhabitant_stats()
@@ -4323,6 +4376,8 @@ class WorldEngine:
             name=name,
             x=obj.x,
             y=obj.y,
+            width=obj.width,
+            height=obj.height,
             blocks_movement=obj.blocks_movement,
             interact_range=obj.interact_range,
             tags=list(obj.tags),
@@ -4335,11 +4390,43 @@ class WorldEngine:
             permanent="temporary" not in obj.tags,
         )
 
+    def build_chunk_payload(self, cx: int, cy: int) -> ChunkPayload | None:
+        """Build a serialized ChunkPayload for (cx, cy), or None if out of bounds."""
+        chunk = self.world_map.get_chunk(cx, cy)
+        if chunk is None:
+            return None
+        objs = [
+            self._object_view(obj.id)
+            for obj in self.world_map.objects_in_chunk(cx, cy)
+        ]
+        return ChunkPayload(
+            cx=chunk.cx,
+            cy=chunk.cy,
+            size=chunk.size,
+            version=chunk.version,
+            terrain_rows=chunk.terrain_rows(),
+            objects=objs,
+        )
+
+    def build_chunks_for_viewer(self, viewer_entity_id: str, radius_chunks: int = 2) -> list[ChunkPayload]:
+        """Return chunks in a (2*radius+1)x(2*radius+1) grid around the viewer."""
+        viewer = self.entities[viewer_entity_id]
+        cs = self.world_map.chunk_size
+        vcx, vcy = viewer.x // cs, viewer.y // cs
+        payloads: list[ChunkPayload] = []
+        for cy in range(max(0, vcy - radius_chunks), min(self.world_map.chunks_y, vcy + radius_chunks + 1)):
+            for cx in range(max(0, vcx - radius_chunks), min(self.world_map.chunks_x, vcx + radius_chunks + 1)):
+                cp = self.build_chunk_payload(cx, cy)
+                if cp is not None:
+                    payloads.append(cp)
+        return payloads
+
     # ------------------------------------------------------------------
     # Strictly Scoped Views: Player (§11.3) vs. Isolated Observer (§11.2)
     # ------------------------------------------------------------------
     def build_world_init(self, viewer_entity_id: str) -> WorldInitPayload:
         viewer = self.entities[viewer_entity_id]
+        chunked = self.world_map.is_chunked_world
         visible_entities = [
             e.to_public_view(self.current_tick)
             for e in self.entities.values()
@@ -4353,7 +4440,23 @@ class WorldEngine:
             if self.world_map.chebyshev_distance(viewer.x, viewer.y, loot.x, loot.y)
             <= self.config.visible_radius
         ]
+        initial_chunks = self.build_chunks_for_viewer(viewer_entity_id, radius_chunks=2)
+        if chunked:
+            # Objects are delivered inside each ChunkPayload; also expose them in `objects` for initial render
+            seen_oids: set[str] = set()
+            init_objects: list[WorldObjectView] = []
+            for cp in initial_chunks:
+                for ov in cp.objects:
+                    if ov.id not in seen_oids:
+                        seen_oids.add(ov.id)
+                        init_objects.append(ov)
+            terrain_rows: list[str] = []
+        else:
+            init_objects = [self._object_view(oid) for oid in self.world_map.objects]
+            terrain_rows = self.world_map.terrain_rows
+
         return WorldInitPayload(
+            protocol_version=4,
             self_entity_id=viewer_entity_id,
             tick=self.current_tick,
             tick_duration_ms=self.config.tick_duration_ms,
@@ -4362,11 +4465,16 @@ class WorldEngine:
             region_name=self.world_map.region_name,
             width=self.world_map.width,
             height=self.world_map.height,
+            chunk_size=self.world_map.chunk_size,
+            chunks_x=self.world_map.chunks_x,
+            chunks_y=self.world_map.chunks_y,
+            chunked=chunked,
             tile_legend=self.world_map.raw_tile_legend,
-            terrain_rows=self.world_map.terrain_rows,
+            terrain_rows=terrain_rows,
+            initial_chunks=initial_chunks,
             security_zones=self.world_map.security_zone_views(),
             item_catalog=self.items.raw_items,
-            objects=[self._object_view(oid) for oid in self.world_map.objects],
+            objects=init_objects,
             entities=visible_entities,
             ground_loot=visible_loot,
             self_state=viewer.to_self_state(
@@ -4395,15 +4503,16 @@ class WorldEngine:
             if self.world_map.chebyshev_distance(viewer.x, viewer.y, loot.x, loot.y)
             <= self.config.visible_radius
         ]
-        obj_deltas = [
-            ObjectStateDelta(
-                id=oid,
-                name=self._object_view(oid).name,
-                available=self._object_view(oid).available,
-            )
-            for oid in self._dirty_object_ids
-            if oid in self.world_map.objects
-        ]
+        obj_deltas: list[ObjectStateDelta] = []
+        for oid in self._dirty_object_ids:
+            obj = self.world_map.objects.get(oid)
+            if obj is None:
+                continue
+            if self.world_map.chebyshev_distance(viewer.x, viewer.y, obj.x, obj.y) > self.config.visible_radius + 32:
+                continue
+            ov = self._object_view(oid)
+            obj_deltas.append(ObjectStateDelta(id=oid, name=ov.name, available=ov.available))
+
         # Strictly exclude Observer/Admin-only events and enforce local/private speech ranges (§11.3)
         scoped_events: list[WorldEventView] = []
         for ev in tick_events:
@@ -4437,7 +4546,11 @@ class WorldEngine:
             events=scoped_events,
         )
 
-    def build_observer_snapshot(self, connected_clients: int) -> ObserverSnapshotPayload:
+    def build_observer_snapshot(
+        self, connected_clients: int, include_terrain: bool | None = None
+    ) -> ObserverSnapshotPayload:
+        chunked = self.world_map.is_chunked_world
+        send_terrain = (not chunked) if include_terrain is None else include_terrain
         return ObserverSnapshotPayload(
             tick=self.current_tick,
             tick_duration_ms=self.config.tick_duration_ms,
@@ -4448,7 +4561,12 @@ class WorldEngine:
             region_name=self.world_map.region_name,
             width=self.world_map.width,
             height=self.world_map.height,
-            terrain_rows=self.world_map.terrain_rows,
+            chunk_size=self.world_map.chunk_size,
+            chunks_x=self.world_map.chunks_x,
+            chunks_y=self.world_map.chunks_y,
+            chunked=chunked,
+            terrain_version=self._terrain_version,
+            terrain_rows=self.world_map.terrain_rows if send_terrain else [],
             security_zones=self.world_map.security_zone_views(),
             item_catalog=self.items.raw_items,
             asset_catalog=self.asset_types.raw_assets,

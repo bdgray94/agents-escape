@@ -1100,16 +1100,15 @@ class AgentManager:
     async def _record_local_discoveries(self, agent: SimEntity) -> None:
         wm = self.engine.world_map
         notable_kinds = {"shrine", "bank_chest", "notice_board", "oak_tree", "copper_rock", "tin_rock", "fishing_spot"}
-        for obj in wm.objects.values():
+        for obj in wm.objects_in_range(agent.x, agent.y, INSPECT_MAX_RANGE):
             if obj.kind not in notable_kinds:
                 continue
-            if wm.chebyshev_distance(agent.x, agent.y, obj.x, obj.y) <= INSPECT_MAX_RANGE:
-                await self.memory.record_discovered_knowledge(
-                    agent_id=agent.id,
-                    subject_key=f"loc_{obj.kind}",
-                    statement=f"Spotted {obj.name} near ({obj.x}, {obj.y}).",
-                    tick=self.engine.current_tick,
-                )
+            await self.memory.record_discovered_knowledge(
+                agent_id=agent.id,
+                subject_key=f"loc_{obj.kind}",
+                statement=f"Spotted {obj.name} near ({obj.x}, {obj.y}).",
+                tick=self.engine.current_tick,
+            )
 
     async def _save_profile(self, agent_id: str) -> None:
         prof = self.profiles[agent_id]

@@ -15,7 +15,9 @@ func _ready() -> void:
 	net.world_initialized.connect(_on_world_init)
 	net.tick_delta_received.connect(_on_tick_delta)
 	net.action_result_received.connect(_on_action_result)
+	net.chunk_data_received.connect(world_view.apply_chunk_data)
 
+	world_view.chunks_requested.connect(net.request_chunks)
 	world_view.tile_left_clicked.connect(_on_tile_left_clicked)
 	world_view.entity_left_clicked.connect(_on_entity_left_clicked)
 	world_view.loot_left_clicked.connect(_on_loot_left_clicked)

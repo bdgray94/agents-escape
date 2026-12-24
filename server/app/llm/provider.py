@@ -1262,14 +1262,18 @@ class HeuristicMockLLMProvider(BaseLLMProvider):
                 )
             )
 
-        # 10. Explore / patrol toward interesting areas of Ashbrook Vale
-        landmarks = [
-            (7, 8, "the Whispering Woods"),
-            (23, 8, "Coppervein Hills"),
-            (15, 22, "Millstream River"),
-            (15, 15, "Ashbrook Plaza"),
-            (6, 17, "the Western Pasture"),
-        ]
+        # 10. Explore / patrol toward interesting areas of the current region
+        raw_landmarks = context.get("region_landmarks") or []
+        if raw_landmarks:
+            landmarks = [(int(lm["x"]), int(lm["y"]), str(lm["name"])) for lm in raw_landmarks]
+        else:
+            landmarks = [
+                (7, 8, "the Whispering Woods"),
+                (23, 8, "Coppervein Hills"),
+                (15, 22, "Millstream River"),
+                (15, 15, "Ashbrook Plaza"),
+                (6, 17, "the Western Pasture"),
+            ]
         # Avoid staying on the exact same tile
         choices = [lm for lm in landmarks if abs(lm[0] - pos[0]) + abs(lm[1] - pos[1]) > 3]
         tx, ty, place = self._rng.choice(choices or landmarks)

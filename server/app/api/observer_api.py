@@ -180,6 +180,15 @@ class AdminUpsertItemPayload(BaseModel):
     description: str = Field(default="", max_length=240)
 
 
+class GenerateSpritePayload(BaseModel):
+    category: str = Field(default="npc", max_length=24)
+    archetype: str = Field(default="", max_length=48)
+    primary_color: str = Field(default="#ef4444", max_length=16)
+    secondary_color: str | None = Field(default=None, max_length=16)
+    seed: str = Field(default="", max_length=64)
+    scale: int = Field(default=4, ge=1, le=8)
+
+
 class ObserverHub:
     """Broadcasts administrative snapshots to connected Observer dashboards (§11.2)."""
 
@@ -237,6 +246,42 @@ def create_observer_app(
     @app.get("/observer/api/state")
     async def observer_state() -> dict[str, Any]:
         return engine.build_observer_snapshot(game_manager.connected_count).model_dump()
+
+    @app.get("/observer/api/map/terrain")
+    async def observer_map_terrain() -> dict[str, Any]:
+        wm = engine.world_map
+        return {
+            "region_id": wm.region_id,
+            "region_name": wm.region_name,
+            "width": wm.width,
+            "height": wm.height,
+            "chunk_size": wm.chunk_size,
+            "chunks_x": wm.chunks_x,
+            "chunks_y": wm.chunks_y,
+            "spawn_tile": {"x": wm.spawn_tile[0], "y": wm.spawn_tile[1]},
+            "terrain_version": engine._terrain_version,
+            "terrain_rows": wm.terrain_rows,
+            "tile_legend": wm.raw_tile_legend,
+        }
+
+    @app.get("/observer/api/admin/sprite_archetypes")
+    async def admin_sprite_archetypes() -> dict[str, Any]:
+        from app.sim.pixel_art import list_sprite_archetypes
+
+        return {"archetypes": list_sprite_archetypes()}
+
+    @app.post("/observer/api/admin/generate_sprite")
+    async def admin_generate_sprite(body: GenerateSpritePayload) -> dict[str, Any]:
+        from app.sim.pixel_art import generate_pixel_sprite_data_url
+
+        return generate_pixel_sprite_data_url(
+            category=body.category,
+            archetype=body.archetype,
+            primary_color=body.primary_color,
+            secondary_color=body.secondary_color,
+            seed=body.seed,
+            scale=body.scale,
+        )
 
     @app.get("/observer/api/chronicle")
     async def observer_chronicle() -> dict[str, Any]:

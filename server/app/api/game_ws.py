@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
-from app.protocol import ActionRequest, ActionResult, WorldEventView
+from app.protocol import ActionRequest, ActionResult, ChunkDataPayload, WorldEventView
 from app.sim.engine import WorldEngine
 
 
@@ -58,6 +58,25 @@ class GameConnectionManager:
         if data.get("type") == "ping":
             await websocket.send_text(
                 json.dumps({"type": "pong", "tick": self.engine.current_tick})
+            )
+            return
+
+        if data.get("type") == "chunk_request":
+            raw_chunks = data.get("chunks", [])
+            if not isinstance(raw_chunks, list):
+                raw_chunks = []
+            payloads = []
+            for pair in raw_chunks[:25]:
+                if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                    try:
+                        cx, cy = int(pair[0]), int(pair[1])
+                    except (TypeError, ValueError):
+                        continue
+                    cp = self.engine.build_chunk_payload(cx, cy)
+                    if cp is not None:
+                        payloads.append(cp)
+            await websocket.send_text(
+                ChunkDataPayload(chunks=payloads).model_dump_json()
             )
             return
 

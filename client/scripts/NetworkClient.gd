@@ -8,6 +8,7 @@ signal connection_state_changed(state_text: String, is_connected: bool)
 signal world_initialized(payload: Dictionary)
 signal tick_delta_received(payload: Dictionary)
 signal action_result_received(payload: Dictionary)
+signal chunk_data_received(payload: Dictionary)
 
 @export var server_url: String = "ws://127.0.0.1:8765/game/ws"
 @export var entity_id: String = "player_visitor"
@@ -86,6 +87,18 @@ func send_action(action: String, params: Dictionary = {}) -> String:
 	return req_id
 
 
+func request_chunks(chunk_coords: Array) -> void:
+	if chunk_coords.is_empty():
+		return
+	if _ws.get_ready_state() != WebSocketPeer.STATE_OPEN:
+		return
+	var payload := {
+		"type": "chunk_request",
+		"chunks": chunk_coords,
+	}
+	_ws.send_text(JSON.stringify(payload))
+
+
 func _handle_packet(raw: String) -> void:
 	var parsed: Variant = JSON.parse_string(raw)
 	if typeof(parsed) != TYPE_DICTIONARY:
@@ -99,3 +112,5 @@ func _handle_packet(raw: String) -> void:
 			tick_delta_received.emit(msg)
 		"action_result":
 			action_result_received.emit(msg)
+		"chunk_data":
+			chunk_data_received.emit(msg)

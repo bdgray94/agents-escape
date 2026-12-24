@@ -1,9 +1,9 @@
 extends Node2D
 class_name WorldView
 
-## Thin 2D top-down renderer and input translator for Inhabitant Mode (Stages 1 & 2).
-## Renders authoritative terrain, resources (active & depleted), scripted NPCs,
-## ground loot, HP bars, and smooth 0.6s tick-interpolated movement.
+## Thin 2D top-down renderer and input translator for Inhabitant Mode (Stage 4A).
+## Uses 16px tiny pixel-art TileMapLayer chunks with automatic chunk streaming,
+## wide WorldBox-style zoom (0.25x - 3.0x), and per-chunk overview sprites when zoomed out.
 
 signal tile_left_clicked(tile: Vector2i, world_object: Dictionary)
 signal entity_left_clicked(entity: Dictionary)
@@ -13,16 +13,38 @@ signal hover_changed(text: String)
 signal stop_requested()
 signal flee_requested()
 signal rest_requested()
+signal chunks_requested(chunk_coords: Array)
 
-const TILE_SIZE: float = 40.0
+const TILE_SIZE: float = 16.0
+const MIN_ZOOM: float = 0.25
+const MAX_ZOOM: float = 3.0
+const DEFAULT_ZOOM: float = 1.6
+const OVERVIEW_ZOOM_THRESHOLD: float = 0.55
+const CHUNK_LOAD_RADIUS: int = 2
+const CHUNK_UNLOAD_RADIUS: int = 4
+
+const TILE_ATLAS_INDEX: Dictionary = {
+	".": 0,
+	"p": 1,
+	"c": 2,
+	"f": 3,
+	"b": 4,
+	"r": 5,
+	"~": 6,
+	"#": 7,
+}
 
 var map_width: int = 0
 var map_height: int = 0
-var terrain_rows: Array = []
+var chunk_size: int = 32
+var chunks_x: int = 1
+var chunks_y: int = 1
+var is_chunked: bool = false
+
 var security_zones: Array = []
 var objects_by_coord: Dictionary = {}
 var objects_by_id: Dictionary = {}
-var objects_list: Array = []
+var objects_by_chunk: Dictionary = {}  # Vector2i(cx, cy) -> Array[String]
 var entities_by_id: Dictionary = {}
 var loot_list: Array = []
 var self_entity_id: String = ""
@@ -37,32 +59,257 @@ var _hover_tile: Vector2i = Vector2i(-1, -1)
 var _click_marker_tile: Vector2i = Vector2i(-1, -1)
 var _click_marker_timer: float = 0.0
 
+var _tileset: TileSet = null
+var _chunks_root: Node2D = null
+var _loaded_chunks: Dictionary = {}     # Vector2i(cx, cy) -> {"layer": TileMapLayer, "overview": Sprite2D, "version": int}
+var _requested_chunks: Dictionary = {}  # Vector2i(cx, cy) -> true
+var _last_center_chunk: Vector2i = Vector2i(-999, -999)
+
 @onready var camera: Camera2D = $Camera2D
 
 
+func _ready() -> void:
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_chunks_root = Node2D.new()
+	_chunks_root.name = "ChunksRoot"
+	_chunks_root.z_index = -10
+	_chunks_root.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	add_child(_chunks_root)
+	_build_tileset()
+	if camera != null:
+		camera.zoom = Vector2(DEFAULT_ZOOM, DEFAULT_ZOOM)
+
+
+func _build_tileset() -> void:
+	var tex: Texture2D = load("res://assets/tiles/ashbrook_16px.png")
+	if tex == null:
+		return
+	var ts := TileSet.new()
+	ts.tile_size = Vector2i(int(TILE_SIZE), int(TILE_SIZE))
+	var atlas := TileSetAtlasSource.new()
+	atlas.texture = tex
+	atlas.texture_region_size = Vector2i(int(TILE_SIZE), int(TILE_SIZE))
+	for idx in range(8):
+		atlas.create_tile(Vector2i(idx, 0))
+	ts.add_source(atlas, 0)
+	_tileset = ts
+
+
+func _clear_all_chunks() -> void:
+	for ck in _loaded_chunks.keys():
+		var rec: Dictionary = _loaded_chunks[ck]
+		var layer: Node = rec.get("layer")
+		if layer != null:
+			layer.queue_free()
+		var ov: Node = rec.get("overview")
+		if ov != null:
+			ov.queue_free()
+	_loaded_chunks.clear()
+	_requested_chunks.clear()
+	_last_center_chunk = Vector2i(-999, -999)
+	objects_by_coord.clear()
+	objects_by_id.clear()
+	objects_by_chunk.clear()
+
+
 func load_world_init(payload: Dictionary) -> void:
+	_clear_all_chunks()
+
 	self_entity_id = str(payload.get("self_entity_id", ""))
 	map_width = int(payload.get("width", 0))
 	map_height = int(payload.get("height", 0))
+	chunk_size = maxi(1, int(payload.get("chunk_size", 32)))
+	chunks_x = maxi(1, int(payload.get("chunks_x", int(ceil(float(map_width) / float(chunk_size))))))
+	chunks_y = maxi(1, int(payload.get("chunks_y", int(ceil(float(map_height) / float(chunk_size))))))
+	is_chunked = bool(payload.get("chunked", false))
 	tick_duration_sec = maxf(0.05, float(payload.get("tick_duration_ms", 600)) / 1000.0)
-	terrain_rows = payload.get("terrain_rows", [])
 	security_zones = payload.get("security_zones", [])
 
 	var world_time: Dictionary = payload.get("world_time", {})
 	_day_phase = str(world_time.get("phase", "day"))
 
-	objects_by_coord.clear()
-	objects_by_id.clear()
-	objects_list = payload.get("objects", [])
-	for obj in objects_list:
-		var key := Vector2i(int(obj["x"]), int(obj["y"]))
-		objects_by_coord[key] = obj
-		objects_by_id[str(obj["id"])] = obj
+	var init_chunks: Array = payload.get("initial_chunks", [])
+	if init_chunks.size() > 0:
+		for raw_ck in init_chunks:
+			_install_chunk(raw_ck)
+	else:
+		# Fallback for legacy single-chunk 32x32 terrain_rows
+		var rows: Array = payload.get("terrain_rows", [])
+		if rows.size() > 0:
+			_install_chunk({
+				"cx": 0,
+				"cy": 0,
+				"size": rows.size(),
+				"version": 1,
+				"terrain_rows": rows,
+				"objects": payload.get("objects", []),
+			})
+
+	# Ensure any top-level init objects are indexed even if not repeated in chunk payloads
+	for obj in payload.get("objects", []):
+		_register_object(obj)
 
 	loot_list = payload.get("ground_loot", [])
 	_apply_entities(payload.get("entities", []), true)
 	_snap_camera_to_self()
+	_update_chunk_visibility_mode()
+	_refresh_streamed_chunks(true)
 	queue_redraw()
+
+
+func apply_chunk_data(payload: Dictionary) -> void:
+	for raw_ck in payload.get("chunks", []):
+		_install_chunk(raw_ck)
+	_update_chunk_visibility_mode()
+	queue_redraw()
+
+
+func _install_chunk(raw_ck: Dictionary) -> void:
+	var cx := int(raw_ck.get("cx", 0))
+	var cy := int(raw_ck.get("cy", 0))
+	var ck := Vector2i(cx, cy)
+	var csize := int(raw_ck.get("size", chunk_size))
+	var ver := int(raw_ck.get("version", 1))
+	var rows: Array = raw_ck.get("terrain_rows", [])
+
+	_requested_chunks.erase(ck)
+
+	if _loaded_chunks.has(ck):
+		var old_rec: Dictionary = _loaded_chunks[ck]
+		if old_rec.get("layer") != null:
+			old_rec["layer"].queue_free()
+		if old_rec.get("overview") != null:
+			old_rec["overview"].queue_free()
+		_loaded_chunks.erase(ck)
+		_unregister_chunk_objects(ck)
+
+	var layer: TileMapLayer = null
+	if _tileset != null:
+		layer = TileMapLayer.new()
+		layer.name = "Chunk_%d_%d" % [cx, cy]
+		layer.tile_set = _tileset
+		layer.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		layer.position = Vector2(float(cx * chunk_size) * TILE_SIZE, float(cy * chunk_size) * TILE_SIZE)
+		for ly in range(rows.size()):
+			var row_str: String = str(rows[ly])
+			for lx in range(row_str.length()):
+				var ch := row_str[lx]
+				var atlas_x: int = int(TILE_ATLAS_INDEX.get(ch, 0))
+				layer.set_cell(Vector2i(lx, ly), 0, Vector2i(atlas_x, 0))
+		_chunks_root.add_child(layer)
+
+	# Pre-rendered 32x32 pixel overview sprite for ultra-fast zoomed-out WorldBox view
+	var img := Image.create(csize, csize, false, Image.FORMAT_RGBA8)
+	for ly in range(mini(csize, rows.size())):
+		var row_str: String = str(rows[ly])
+		for lx in range(mini(csize, row_str.length())):
+			var ch := row_str[lx]
+			img.set_pixel(lx, ly, _tile_color(ch, cx * chunk_size + lx, cy * chunk_size + ly))
+	var ov_tex := ImageTexture.create_from_image(img)
+	var ov_sprite := Sprite2D.new()
+	ov_sprite.name = "Overview_%d_%d" % [cx, cy]
+	ov_sprite.texture = ov_tex
+	ov_sprite.centered = false
+	ov_sprite.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	ov_sprite.position = Vector2(float(cx * chunk_size) * TILE_SIZE, float(cy * chunk_size) * TILE_SIZE)
+	ov_sprite.scale = Vector2(TILE_SIZE, TILE_SIZE)
+	ov_sprite.visible = (layer == null)
+	_chunks_root.add_child(ov_sprite)
+
+	_loaded_chunks[ck] = {
+		"layer": layer,
+		"overview": ov_sprite,
+		"version": ver,
+	}
+
+	var id_list: Array = []
+	for obj in raw_ck.get("objects", []):
+		_register_object(obj)
+		id_list.append(str(obj["id"]))
+	objects_by_chunk[ck] = id_list
+
+
+func _register_object(obj: Dictionary) -> void:
+	var oid := str(obj["id"])
+	var ox := int(obj["x"])
+	var oy := int(obj["y"])
+	var ow := maxi(1, int(obj.get("width", 1)))
+	var oh := maxi(1, int(obj.get("height", 1)))
+	objects_by_id[oid] = obj
+	for dy in range(oh):
+		for dx in range(ow):
+			objects_by_coord[Vector2i(ox + dx, oy + dy)] = obj
+
+
+func _unregister_chunk_objects(ck: Vector2i) -> void:
+	if not objects_by_chunk.has(ck):
+		return
+	var id_list: Array = objects_by_chunk[ck]
+	for oid in id_list:
+		if objects_by_id.has(oid):
+			var obj: Dictionary = objects_by_id[oid]
+			var ox := int(obj["x"])
+			var oy := int(obj["y"])
+			var ow := maxi(1, int(obj.get("width", 1)))
+			var oh := maxi(1, int(obj.get("height", 1)))
+			for dy in range(oh):
+				for dx in range(ow):
+					var tk := Vector2i(ox + dx, oy + dy)
+					if objects_by_coord.get(tk) == obj:
+						objects_by_coord.erase(tk)
+			objects_by_id.erase(oid)
+	objects_by_chunk.erase(ck)
+
+
+func _update_chunk_visibility_mode() -> void:
+	var use_overview: bool = (camera != null and camera.zoom.x < OVERVIEW_ZOOM_THRESHOLD)
+	for rec in _loaded_chunks.values():
+		var layer: TileMapLayer = rec.get("layer")
+		var ov: Sprite2D = rec.get("overview")
+		if layer != null:
+			layer.visible = not use_overview
+		if ov != null:
+			ov.visible = use_overview or (layer == null)
+
+
+func _refresh_streamed_chunks(force: bool = false) -> void:
+	if not is_chunked or camera == null:
+		return
+	var center_tile := Vector2i(
+		int(floor(camera.position.x / TILE_SIZE)),
+		int(floor(camera.position.y / TILE_SIZE))
+	)
+	var center_ck := Vector2i(center_tile.x / chunk_size, center_tile.y / chunk_size)
+	if not force and center_ck == _last_center_chunk:
+		return
+	_last_center_chunk = center_ck
+
+	var load_rad := CHUNK_LOAD_RADIUS
+	if camera.zoom.x < OVERVIEW_ZOOM_THRESHOLD:
+		load_rad = 3
+
+	var missing: Array = []
+	for cy in range(maxi(0, center_ck.y - load_rad), mini(chunks_y, center_ck.y + load_rad + 1)):
+		for cx in range(maxi(0, center_ck.x - load_rad), mini(chunks_x, center_ck.x + load_rad + 1)):
+			var ck := Vector2i(cx, cy)
+			if not _loaded_chunks.has(ck) and not _requested_chunks.has(ck):
+				_requested_chunks[ck] = true
+				missing.append([cx, cy])
+
+	if missing.size() > 0:
+		chunks_requested.emit(missing)
+
+	# Unload distant chunks to keep memory flat on massive worlds
+	var unload_rad := maxi(CHUNK_UNLOAD_RADIUS, load_rad + 2)
+	for ck in _loaded_chunks.keys():
+		if maxi(absi(ck.x - center_ck.x), absi(ck.y - center_ck.y)) > unload_rad:
+			var rec: Dictionary = _loaded_chunks[ck]
+			if rec.get("layer") != null:
+				rec["layer"].queue_free()
+			if rec.get("overview") != null:
+				rec["overview"].queue_free()
+			_loaded_chunks.erase(ck)
+			_unregister_chunk_objects(ck)
 
 
 func apply_tick_delta(payload: Dictionary) -> void:
@@ -79,6 +326,7 @@ func apply_tick_delta(payload: Dictionary) -> void:
 
 	loot_list = payload.get("ground_loot", [])
 	_apply_entities(payload.get("entities", []), false)
+	_refresh_streamed_chunks(false)
 	queue_redraw()
 
 
@@ -171,12 +419,16 @@ func _unhandled_input(event: InputEvent) -> void:
 
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			var z := clampf(camera.zoom.x * 1.12, 0.65, 2.2)
+			var z := clampf(camera.zoom.x * 1.15, MIN_ZOOM, MAX_ZOOM)
 			camera.zoom = Vector2(z, z)
+			_update_chunk_visibility_mode()
+			_refresh_streamed_chunks(true)
 			return
 		if event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			var z := clampf(camera.zoom.x / 1.12, 0.65, 2.2)
+			var z := clampf(camera.zoom.x / 1.15, MIN_ZOOM, MAX_ZOOM)
 			camera.zoom = Vector2(z, z)
+			_update_chunk_visibility_mode()
+			_refresh_streamed_chunks(true)
 			return
 
 		var tile := _mouse_to_tile()
@@ -253,37 +505,22 @@ func _update_hover() -> void:
 	hover_changed.emit("Walk here (%d, %d)" % [tile.x, tile.y])
 
 
+func _visible_world_rect() -> Rect2:
+	var vp := get_viewport_rect().size
+	var zoom_val := maxf(0.1, camera.zoom.x) if camera != null else 1.0
+	var half := (vp / zoom_val) * 0.55
+	var center := camera.position if camera != null else Vector2.ZERO
+	return Rect2(center - half, half * 2.0)
+
+
 func _draw() -> void:
 	if map_width <= 0 or map_height <= 0:
 		return
 
-	# 1. Terrain tiles
-	for y in range(map_height):
-		var row: String = str(terrain_rows[y])
-		for x in range(map_width):
-			var ch := row[x]
-			var rect := Rect2(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE)
-			draw_rect(rect, _tile_color(ch, x, y), true)
+	var vis_rect := _visible_world_rect()
+	var zoomed_out := (camera != null and camera.zoom.x < OVERVIEW_ZOOM_THRESHOLD)
 
-			if ch == "~":
-				var wave := sin(_anim_time * 2.2 + float(x) * 0.7 + float(y) * 0.5) * 3.0
-				draw_line(
-					Vector2(rect.position.x + 6.0, rect.position.y + TILE_SIZE * 0.5 + wave),
-					Vector2(rect.end.x - 6.0, rect.position.y + TILE_SIZE * 0.5 + wave),
-					Color(0.55, 0.80, 0.98, 0.35),
-					1.5
-				)
-			elif ch == "#":
-				draw_rect(Rect2(rect.position.x + 2, rect.position.y + 2, TILE_SIZE - 4, TILE_SIZE - 4), Color(0.26, 0.28, 0.33), false, 2.0)
-			elif ch == "c":
-				draw_rect(rect, Color(0, 0, 0, 0.14), false, 1.0)
-			elif ch == "b":
-				draw_line(Vector2(rect.position.x, rect.position.y + 10), Vector2(rect.end.x, rect.position.y + 10), Color(0.35, 0.22, 0.12, 0.5), 1.5)
-				draw_line(Vector2(rect.position.x, rect.position.y + 26), Vector2(rect.end.x, rect.position.y + 26), Color(0.35, 0.22, 0.12, 0.5), 1.5)
-			else:
-				draw_rect(rect, Color(0, 0, 0, 0.06), false, 1.0)
-
-	# 1b. Subtle golden sanctuary trim on bank_safe floor
+	# 1. Subtle golden sanctuary trim on bank_safe floor
 	for zone in security_zones:
 		if str(zone.get("level", "")) == "bank_safe":
 			var zrect := Rect2(
@@ -292,27 +529,35 @@ func _draw() -> void:
 				(int(zone["x_max"]) - int(zone["x_min"]) + 1) * TILE_SIZE,
 				(int(zone["y_max"]) - int(zone["y_min"]) + 1) * TILE_SIZE
 			)
-			draw_rect(zrect, Color(0.98, 0.82, 0.28, 0.08), true)
-			draw_rect(zrect, Color(0.98, 0.82, 0.28, 0.45), false, 2.0)
+			if vis_rect.intersects(zrect):
+				draw_rect(zrect, Color(0.98, 0.82, 0.28, 0.10), true)
+				draw_rect(zrect, Color(0.98, 0.82, 0.28, 0.50), false, 1.0)
 
-	# 2. World objects (active or depleted)
-	for obj in objects_list:
+	# 2. World objects (viewport-culled)
+	for obj in objects_by_id.values():
+		var ox := int(obj["x"]) * TILE_SIZE
+		var oy := int(obj["y"]) * TILE_SIZE
+		if not vis_rect.has_point(Vector2(ox, oy)):
+			continue
 		_draw_world_object(obj)
 
 	# 3. Ground loot sparkles
 	var font := ThemeDB.fallback_font
 	for loot in loot_list:
 		var lc := Vector2((int(loot["x"]) + 0.5) * TILE_SIZE, (int(loot["y"]) + 0.5) * TILE_SIZE)
+		if not vis_rect.has_point(lc):
+			continue
 		var pulse := 1.0 + sin(_anim_time * 4.0) * 0.18
 		var col := Color(0.20, 0.88, 0.96) if bool(loot.get("is_public", true)) else Color(0.98, 0.76, 0.22)
+		var r := 3.5 * pulse
 		var pts := PackedVector2Array([
-			lc + Vector2(0, -7.0 * pulse),
-			lc + Vector2(7.0 * pulse, 0),
-			lc + Vector2(0, 7.0 * pulse),
-			lc + Vector2(-7.0 * pulse, 0),
+			lc + Vector2(0, -r),
+			lc + Vector2(r, 0),
+			lc + Vector2(0, r),
+			lc + Vector2(-r, 0),
 		])
 		draw_colored_polygon(pts, col)
-		draw_polyline(pts, Color(1, 1, 1, 0.85), 1.2, true)
+		draw_polyline(pts, Color(1, 1, 1, 0.85), 0.8, true)
 
 	# 4. Player path preview & click ripple
 	if entities_by_id.has(self_entity_id):
@@ -324,76 +569,82 @@ func _draw() -> void:
 			var prev_pt := cur_world
 			for step in path_rem:
 				var next_pt := (Vector2(float(step[0]), float(step[1])) + Vector2(0.5, 0.5)) * TILE_SIZE
-				draw_line(prev_pt, next_pt, Color(0.95, 0.82, 0.36, 0.55), 2.5)
+				draw_line(prev_pt, next_pt, Color(0.95, 0.82, 0.36, 0.65), 1.4)
 				prev_pt = next_pt
-			draw_circle(prev_pt, 5.0, Color(0.95, 0.82, 0.36, 0.85))
+			draw_circle(prev_pt, 2.5, Color(0.95, 0.82, 0.36, 0.90))
 
 	if _click_marker_timer > 0.0 and _in_bounds(_click_marker_tile):
 		var center := (Vector2(_click_marker_tile) + Vector2(0.5, 0.5)) * TILE_SIZE
 		var alpha := _click_marker_timer / 0.55
-		var radius := (1.0 - alpha) * 16.0 + 4.0
-		draw_arc(center, radius, 0.0, TAU, 24, Color(0.98, 0.84, 0.38, alpha), 2.0)
+		var radius := (1.0 - alpha) * 7.0 + 2.0
+		draw_arc(center, radius, 0.0, TAU, 16, Color(0.98, 0.84, 0.38, alpha), 1.2)
 
 	# 5. Hover highlight
 	if _in_bounds(_hover_tile):
-		var hrect := Rect2(_hover_tile.x * TILE_SIZE + 1.5, _hover_tile.y * TILE_SIZE + 1.5, TILE_SIZE - 3.0, TILE_SIZE - 3.0)
-		draw_rect(hrect, Color(0.98, 0.86, 0.42, 0.85), false, 2.0)
+		var hrect := Rect2(_hover_tile.x * TILE_SIZE + 0.5, _hover_tile.y * TILE_SIZE + 0.5, TILE_SIZE - 1.0, TILE_SIZE - 1.0)
+		draw_rect(hrect, Color(0.98, 0.86, 0.42, 0.85), false, 1.0)
 
 	# 6. Entities & Scripted NPCs
 	var interp_t := clampf(_tick_elapsed / tick_duration_sec, 0.0, 1.0)
 	for ent in entities_by_id.values():
 		var pos: Vector2 = (ent["prev_pos"].lerp(ent["cur_pos"], interp_t) + Vector2(0.5, 0.5)) * TILE_SIZE
+		if not vis_rect.has_point(pos):
+			continue
 		var is_self: bool = (str(ent["id"]) == self_entity_id)
 		var role: String = str(ent["visual_role"])
 		var in_combat: bool = bool(ent["in_combat"])
 		var is_outlaw: bool = bool(ent.get("is_outlaw", false))
 
-		draw_circle(pos + Vector2(0, 6), 11.5, Color(0, 0, 0, 0.34))
+		draw_circle(pos + Vector2(0, 2.5), 5.0, Color(0, 0, 0, 0.34))
 		var custom_col = ent.get("color", null)
 		var body_color := _role_color(role, is_self)
 		if role != "inhabitant" and custom_col != null and str(custom_col) != "":
 			body_color = Color.html(str(custom_col))
-		var body_radius := 12.5 if role == "inhabitant" else 11.0
+		var body_radius := 5.4 if role == "inhabitant" else 4.8
 		draw_circle(pos, body_radius, body_color)
 
 		var outline_color := Color(0.96, 0.22, 0.22) if is_outlaw else (Color(0.98, 0.48, 0.24) if in_combat else Color(0.96, 0.97, 1.0, 0.88))
-		draw_arc(pos, body_radius, 0.0, TAU, 24, outline_color, 2.8 if (in_combat or is_outlaw) else 1.8)
+		draw_arc(pos, body_radius, 0.0, TAU, 16, outline_color, 1.4 if (in_combat or is_outlaw) else 0.9)
 
 		var facing_vec := _facing_to_vec(str(ent["facing"]))
-		draw_circle(pos + facing_vec * 7.0, 2.8, Color(0.98, 0.92, 0.72))
+		draw_circle(pos + facing_vec * 3.0, 1.2, Color(0.98, 0.92, 0.72))
+
+		if zoomed_out:
+			continue
 
 		# HP Bar when damaged or in combat
 		var hp := int(ent["hp"])
 		var max_hp := maxi(1, int(ent["max_hp"]))
-		var label_y := pos.y - 18.0
+		var label_y := pos.y - 8.0
 		if hp < max_hp or in_combat:
-			var bw := 28.0
+			var bw := 14.0
 			var bx := pos.x - bw * 0.5
-			var by := pos.y - 22.0
-			draw_rect(Rect2(bx, by, bw, 4.5), Color(0.55, 0.12, 0.12, 0.95), true)
-			draw_rect(Rect2(bx, by, bw * clampf(float(hp) / float(max_hp), 0.0, 1.0), 4.5), Color(0.20, 0.86, 0.38, 0.95), true)
-			label_y = pos.y - 26.0
+			var by := pos.y - 10.5
+			draw_rect(Rect2(bx, by, bw, 2.5), Color(0.55, 0.12, 0.12, 0.95), true)
+			draw_rect(Rect2(bx, by, bw * clampf(float(hp) / float(max_hp), 0.0, 1.0), 2.5), Color(0.20, 0.86, 0.38, 0.95), true)
+			label_y = pos.y - 12.0
 
 		var label := ("%s [Outlaw]" % str(ent["name"])) if is_outlaw else str(ent["name"])
-		var text_size := font.get_string_size(label, HORIZONTAL_ALIGNMENT_CENTER, -1, 12)
+		var font_sz := 7
+		var text_size := font.get_string_size(label, HORIZONTAL_ALIGNMENT_CENTER, -1, font_sz)
 		var label_pos := Vector2(pos.x - text_size.x * 0.5, label_y)
 		var label_col := Color(1.0, 0.62, 0.62) if is_outlaw else Color(0.98, 0.95, 0.85)
-		draw_string(font, label_pos + Vector2(1, 1), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0, 0, 0, 0.85))
-		draw_string(font, label_pos, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, label_col)
+		draw_string(font, label_pos + Vector2(0.5, 0.5), label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, Color(0, 0, 0, 0.85))
+		draw_string(font, label_pos, label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, label_col)
 
 		var eid_key := str(ent["id"])
 		if _speech_bubbles.has(eid_key):
 			var btxt := str(_speech_bubbles[eid_key]["text"])
-			var bsize := font.get_string_size(btxt, HORIZONTAL_ALIGNMENT_CENTER, -1, 11)
-			var bw := bsize.x + 12.0
-			var bh := 18.0
-			var brect := Rect2(pos.x - bw * 0.5, label_y - 30.0, bw, bh)
+			var bsize := font.get_string_size(btxt, HORIZONTAL_ALIGNMENT_CENTER, -1, 7)
+			var bw := bsize.x + 6.0
+			var bh := 11.0
+			var brect := Rect2(pos.x - bw * 0.5, label_y - 16.0, bw, bh)
 			draw_rect(brect, Color(0.08, 0.10, 0.14, 0.90), true)
-			draw_rect(brect, Color(0.92, 0.74, 0.32, 0.90), false, 1.2)
-			draw_string(font, Vector2(brect.position.x + 6.0, brect.position.y + 13.0), btxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.99, 0.95, 0.78))
+			draw_rect(brect, Color(0.92, 0.74, 0.32, 0.90), false, 0.8)
+			draw_string(font, Vector2(brect.position.x + 3.0, brect.position.y + 8.0), btxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 7, Color(0.99, 0.95, 0.78))
 
-	# 7. Subtle day/night ambient tint
-	var world_rect := Rect2(0, 0, map_width * TILE_SIZE, map_height * TILE_SIZE)
+	# 7. Subtle day/night ambient tint over visible area
+	var world_rect := Rect2(0, 0, map_width * TILE_SIZE, map_height * TILE_SIZE).intersection(vis_rect)
 	if _day_phase == "night":
 		draw_rect(world_rect, Color(0.05, 0.09, 0.22, 0.34), true)
 	elif _day_phase == "dusk" or _day_phase == "dawn":
@@ -419,7 +670,9 @@ func _role_color(role: String, is_self: bool) -> Color:
 func _draw_world_object(obj: Dictionary) -> void:
 	var tx := int(obj["x"])
 	var ty := int(obj["y"])
-	var center := Vector2((tx + 0.5) * TILE_SIZE, (ty + 0.5) * TILE_SIZE)
+	var ow := maxi(1, int(obj.get("width", 1)))
+	var oh := maxi(1, int(obj.get("height", 1)))
+	var center := Vector2((tx + ow * 0.5) * TILE_SIZE, (ty + oh * 0.5) * TILE_SIZE)
 	var kind := str(obj.get("kind", ""))
 	var cat := str(obj.get("asset_category", ""))
 	var custom_hex := str(obj.get("color", ""))
@@ -427,81 +680,81 @@ func _draw_world_object(obj: Dictionary) -> void:
 
 	if not available:
 		if kind in ["tree", "oak_tree"] or cat == "tree":
-			draw_circle(center + Vector2(0, 4), 8.0, Color(0.42, 0.28, 0.16))
-			draw_circle(center + Vector2(0, 3), 5.0, Color(0.62, 0.47, 0.28))
+			draw_circle(center + Vector2(0, 1.5), 3.2, Color(0.42, 0.28, 0.16))
+			draw_circle(center + Vector2(0, 1.2), 2.0, Color(0.62, 0.47, 0.28))
 		elif kind in ["copper_rock", "tin_rock"] or cat == "ore":
-			draw_circle(center + Vector2(1, 3), 12.0, Color(0.30, 0.31, 0.34))
+			draw_circle(center + Vector2(0.5, 1.2), 4.8, Color(0.30, 0.31, 0.34))
 		elif kind == "fishing_spot" or cat == "fishing":
-			draw_arc(center, 6.0, 0.0, TAU, 16, Color(0.45, 0.68, 0.82, 0.35), 1.2)
+			draw_arc(center, 2.5, 0.0, TAU, 12, Color(0.45, 0.68, 0.82, 0.35), 0.8)
 		return
 
 	match kind:
 		"tree":
-			draw_circle(center + Vector2(2, 6), 14.0, Color(0, 0, 0, 0.26))
-			draw_rect(Rect2(center.x - 4, center.y + 2, 8, 12), Color(0.42, 0.27, 0.15), true)
-			draw_circle(center - Vector2(0, 3), 14.0, Color(0.13, 0.38, 0.18))
-			draw_circle(center - Vector2(3, 6), 9.0, Color(0.18, 0.48, 0.23))
+			draw_circle(center + Vector2(1, 2.5), 5.6, Color(0, 0, 0, 0.26))
+			draw_rect(Rect2(center.x - 1.6, center.y + 0.8, 3.2, 4.8), Color(0.42, 0.27, 0.15), true)
+			draw_circle(center - Vector2(0, 1.2), 5.6, Color(0.13, 0.38, 0.18))
+			draw_circle(center - Vector2(1.2, 2.4), 3.6, Color(0.18, 0.48, 0.23))
 		"oak_tree":
-			draw_circle(center + Vector2(3, 7), 17.0, Color(0, 0, 0, 0.30))
-			draw_rect(Rect2(center.x - 5, center.y + 3, 10, 12), Color(0.36, 0.23, 0.12), true)
-			draw_circle(center - Vector2(0, 2), 16.5, Color(0.09, 0.30, 0.14))
-			draw_circle(center - Vector2(4, 5), 10.5, Color(0.15, 0.42, 0.19))
+			draw_circle(center + Vector2(1.2, 2.8), 6.8, Color(0, 0, 0, 0.30))
+			draw_rect(Rect2(center.x - 2.0, center.y + 1.2, 4.0, 4.8), Color(0.36, 0.23, 0.12), true)
+			draw_circle(center - Vector2(0, 0.8), 6.6, Color(0.09, 0.30, 0.14))
+			draw_circle(center - Vector2(1.6, 2.0), 4.2, Color(0.15, 0.42, 0.19))
 		"copper_rock":
-			draw_circle(center + Vector2(1, 3), 14.0, Color(0.36, 0.36, 0.39))
-			draw_circle(center - Vector2(4, 2), 4.5, Color(0.84, 0.47, 0.24))
-			draw_circle(center + Vector2(5, 3), 3.8, Color(0.78, 0.43, 0.20))
+			draw_circle(center + Vector2(0.5, 1.2), 5.6, Color(0.36, 0.36, 0.39))
+			draw_circle(center - Vector2(1.6, 0.8), 1.8, Color(0.84, 0.47, 0.24))
+			draw_circle(center + Vector2(2.0, 1.2), 1.5, Color(0.78, 0.43, 0.20))
 		"tin_rock":
-			draw_circle(center + Vector2(1, 3), 14.0, Color(0.42, 0.44, 0.47))
-			draw_circle(center - Vector2(4, 2), 4.5, Color(0.82, 0.87, 0.92))
-			draw_circle(center + Vector2(5, 2), 3.5, Color(0.75, 0.81, 0.88))
+			draw_circle(center + Vector2(0.5, 1.2), 5.6, Color(0.42, 0.44, 0.47))
+			draw_circle(center - Vector2(1.6, 0.8), 1.8, Color(0.82, 0.87, 0.92))
+			draw_circle(center + Vector2(2.0, 0.8), 1.4, Color(0.75, 0.81, 0.88))
 		"shrine":
-			draw_circle(center, 15.0, Color(0.55, 0.44, 0.82, 0.24))
-			draw_rect(Rect2(center.x - 12, center.y - 12, 24, 24), Color(0.62, 0.65, 0.72), true)
-			draw_circle(center, 7.0, Color(0.72, 0.56, 0.98))
+			draw_circle(center, 6.2, Color(0.55, 0.44, 0.82, 0.26))
+			draw_rect(Rect2(center.x - 4.8, center.y - 4.8, 9.6, 9.6), Color(0.62, 0.65, 0.72), true)
+			draw_circle(center, 2.8, Color(0.72, 0.56, 0.98))
 		"bank_chest":
-			draw_rect(Rect2(center.x - 12, center.y - 9, 24, 18), Color(0.50, 0.32, 0.16), true)
-			draw_rect(Rect2(center.x - 12, center.y - 9, 24, 18), Color(0.92, 0.74, 0.24), false, 2.0)
-			draw_rect(Rect2(center.x - 3, center.y - 3, 6, 6), Color(0.96, 0.82, 0.32), true)
+			draw_rect(Rect2(center.x - 4.8, center.y - 3.6, 9.6, 7.2), Color(0.50, 0.32, 0.16), true)
+			draw_rect(Rect2(center.x - 4.8, center.y - 3.6, 9.6, 7.2), Color(0.92, 0.74, 0.24), false, 1.0)
+			draw_rect(Rect2(center.x - 1.2, center.y - 1.2, 2.4, 2.4), Color(0.96, 0.82, 0.32), true)
 		"notice_board":
-			draw_rect(Rect2(center.x - 13, center.y - 10, 26, 16), Color(0.42, 0.26, 0.14), true)
-			draw_rect(Rect2(center.x - 10, center.y - 7, 20, 10), Color(0.72, 0.56, 0.36), true)
-			draw_rect(Rect2(center.x - 8, center.y - 5, 6, 6), Color(0.98, 0.95, 0.84), true)
-			draw_rect(Rect2(center.x + 1, center.y - 6, 7, 5), Color(0.96, 0.90, 0.72), true)
-			draw_rect(Rect2(center.x - 10, center.y + 6, 4, 8), Color(0.36, 0.22, 0.11), true)
-			draw_rect(Rect2(center.x + 6, center.y + 6, 4, 8), Color(0.36, 0.22, 0.11), true)
+			draw_rect(Rect2(center.x - 5.2, center.y - 4.0, 10.4, 6.4), Color(0.42, 0.26, 0.14), true)
+			draw_rect(Rect2(center.x - 4.0, center.y - 2.8, 8.0, 4.0), Color(0.72, 0.56, 0.36), true)
+			draw_rect(Rect2(center.x - 3.2, center.y - 2.0, 2.4, 2.4), Color(0.98, 0.95, 0.84), true)
+			draw_rect(Rect2(center.x + 0.4, center.y - 2.4, 2.8, 2.0), Color(0.96, 0.90, 0.72), true)
 		"anvil":
-			draw_rect(Rect2(center.x - 11, center.y - 6, 22, 12), Color(0.32, 0.36, 0.42), true)
-			draw_rect(Rect2(center.x - 6, center.y + 4, 12, 6), Color(0.24, 0.27, 0.31), true)
+			draw_rect(Rect2(center.x - 4.4, center.y - 2.4, 8.8, 4.8), Color(0.32, 0.36, 0.42), true)
+			draw_rect(Rect2(center.x - 2.4, center.y + 1.6, 4.8, 2.4), Color(0.24, 0.27, 0.31), true)
 		"furnace":
-			draw_rect(Rect2(center.x - 12, center.y - 12, 24, 24), Color(0.46, 0.28, 0.24), true)
-			draw_circle(center + Vector2(0, 3), 6.0, Color(0.98, 0.46, 0.16))
+			draw_rect(Rect2(center.x - 4.8, center.y - 4.8, 9.6, 9.6), Color(0.46, 0.28, 0.24), true)
+			draw_circle(center + Vector2(0, 1.2), 2.4, Color(0.98, 0.46, 0.16))
 		"lantern":
 			if _day_phase == "night" or _day_phase == "dusk" or _day_phase == "dawn":
-				draw_circle(center, 36.0, Color(1.0, 0.84, 0.40, 0.16))
-			draw_rect(Rect2(center.x - 3, center.y - 10, 6, 20), Color(0.20, 0.22, 0.26), true)
-			draw_circle(center - Vector2(0, 8), 5.0, Color(1.0, 0.90, 0.45))
+				draw_circle(center, 15.0, Color(1.0, 0.84, 0.40, 0.18))
+			draw_rect(Rect2(center.x - 1.2, center.y - 4.0, 2.4, 8.0), Color(0.20, 0.22, 0.26), true)
+			draw_circle(center - Vector2(0, 3.2), 2.0, Color(1.0, 0.90, 0.45))
 		"signpost":
-			draw_rect(Rect2(center.x - 2, center.y - 6, 4, 18), Color(0.44, 0.28, 0.14), true)
-			draw_rect(Rect2(center.x - 11, center.y - 10, 22, 8), Color(0.76, 0.58, 0.34), true)
+			draw_rect(Rect2(center.x - 0.8, center.y - 2.4, 1.6, 7.2), Color(0.44, 0.28, 0.14), true)
+			draw_rect(Rect2(center.x - 4.4, center.y - 4.0, 8.8, 3.2), Color(0.76, 0.58, 0.34), true)
 		"fishing_spot":
-			var pulse := 8.0 + sin(_anim_time * 3.0 + float(tx)) * 3.0
-			draw_arc(center, pulse, 0.0, TAU, 20, Color(0.72, 0.92, 1.0, 0.75), 1.8)
+			var pulse := 3.2 + sin(_anim_time * 3.0 + float(tx)) * 1.2
+			draw_arc(center, pulse, 0.0, TAU, 14, Color(0.72, 0.92, 1.0, 0.75), 1.0)
 		_:
 			var col := Color.html(custom_hex) if custom_hex != "" else Color(0.78, 0.56, 0.28)
 			if cat == "tree":
-				draw_circle(center + Vector2(2, 6), 15.0, Color(0, 0, 0, 0.26))
-				draw_rect(Rect2(center.x - 4, center.y + 2, 8, 12), Color(0.40, 0.25, 0.14), true)
-				draw_circle(center - Vector2(0, 3), 15.0, col)
-				draw_circle(center - Vector2(3, 6), 9.5, col.lightened(0.16))
+				draw_circle(center + Vector2(0.8, 2.4), 6.0, Color(0, 0, 0, 0.26))
+				draw_rect(Rect2(center.x - 1.6, center.y + 0.8, 3.2, 4.8), Color(0.40, 0.25, 0.14), true)
+				draw_circle(center - Vector2(0, 1.2), 6.0, col)
+				draw_circle(center - Vector2(1.2, 2.4), 3.8, col.lightened(0.16))
 			elif cat == "ore":
-				draw_circle(center + Vector2(1, 3), 14.0, Color(0.36, 0.37, 0.41))
-				draw_circle(center - Vector2(4, 2), 4.5, col)
-				draw_circle(center + Vector2(5, 3), 3.8, col.darkened(0.1))
+				draw_circle(center + Vector2(0.5, 1.2), 5.6, Color(0.36, 0.37, 0.41))
+				draw_circle(center - Vector2(1.6, 0.8), 1.8, col)
+				draw_circle(center + Vector2(2.0, 1.2), 1.5, col.darkened(0.1))
 			elif cat == "fishing":
-				var pulse_c := 8.0 + sin(_anim_time * 3.0 + float(tx)) * 3.0
-				draw_arc(center, pulse_c, 0.0, TAU, 20, col, 1.8)
+				var pulse_c := 3.2 + sin(_anim_time * 3.0 + float(tx)) * 1.2
+				draw_arc(center, pulse_c, 0.0, TAU, 14, col, 1.0)
 			else:
-				draw_rect(Rect2(center.x - 10, center.y - 10, 20, 20), col, true)
+				var fw := ow * TILE_SIZE - 4.0
+				var fh := oh * TILE_SIZE - 4.0
+				draw_rect(Rect2(center.x - fw * 0.5, center.y - fh * 0.5, fw, fh), col, true)
 
 
 func _tile_color(ch: String, x: int, y: int) -> Color:

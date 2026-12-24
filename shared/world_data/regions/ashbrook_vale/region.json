@@ -1,0 +1,476 @@
+{
+  "region_id": "ashbrook_vale",
+  "region_name": "Ashbrook Vale",
+  "width": 256,
+  "height": 256,
+  "chunk_size": 32,
+  "chunks_x": 8,
+  "chunks_y": 8,
+  "legacy_offset": [
+    112,
+    112
+  ],
+  "spawn_tile": {
+    "x": 127,
+    "y": 127
+  },
+  "tile_legend": {
+    ".": {
+      "type": "grass",
+      "walkable": true,
+      "move_cost": 1.0
+    },
+    "p": {
+      "type": "dirt_path",
+      "walkable": true,
+      "move_cost": 0.85
+    },
+    "c": {
+      "type": "cobble",
+      "walkable": true,
+      "move_cost": 0.85
+    },
+    "f": {
+      "type": "wood_floor",
+      "walkable": true,
+      "move_cost": 0.9
+    },
+    "b": {
+      "type": "bridge",
+      "walkable": true,
+      "move_cost": 0.9
+    },
+    "r": {
+      "type": "rock_ground",
+      "walkable": true,
+      "move_cost": 1.1
+    },
+    "~": {
+      "type": "water",
+      "walkable": false,
+      "move_cost": 999.0
+    },
+    "#": {
+      "type": "wall",
+      "walkable": false,
+      "move_cost": 999.0
+    }
+  },
+  "security_zones": [
+    {
+      "id": "zone_ashbrook_bank",
+      "name": "Ashbrook Bank Sanctuary",
+      "level": "bank_safe",
+      "x_min": 122,
+      "y_min": 123,
+      "x_max": 124,
+      "y_max": 125
+    },
+    {
+      "id": "zone_ashbrook_village",
+      "name": "Ashbrook Village",
+      "level": "guarded",
+      "x_min": 119,
+      "y_min": 120,
+      "x_max": 134,
+      "y_max": 134
+    },
+    {
+      "id": "zone_ashbrook_outskirts",
+      "name": "Ashbrook Borderlands",
+      "level": "borderlands",
+      "x_min": 84,
+      "y_min": 84,
+      "x_max": 171,
+      "y_max": 171
+    }
+  ],
+  "landmarks": [
+    {
+      "name": "Ashbrook Plaza",
+      "x": 127,
+      "y": 127
+    },
+    {
+      "name": "Whispering Woods",
+      "x": 88,
+      "y": 92
+    },
+    {
+      "name": "Western Pasture",
+      "x": 94,
+      "y": 128
+    },
+    {
+      "name": "Coppervein Hills",
+      "x": 154,
+      "y": 118
+    },
+    {
+      "name": "Millstream Crossing",
+      "x": 127,
+      "y": 134
+    },
+    {
+      "name": "Northern Ruins",
+      "x": 126,
+      "y": 60
+    },
+    {
+      "name": "Goblin Outpost",
+      "x": 176,
+      "y": 72
+    },
+    {
+      "name": "Deep Quarry Fringe",
+      "x": 188,
+      "y": 182
+    },
+    {
+      "name": "Southwest Pond",
+      "x": 64,
+      "y": 206
+    },
+    {
+      "name": "Eastern Tributary",
+      "x": 186,
+      "y": 96
+    }
+  ],
+  "extra_npcs": [
+    {
+      "id": "npc_cow_03",
+      "template": "cow",
+      "name": "Pasture Cow",
+      "x": 96,
+      "y": 124,
+      "behavior": "wander",
+      "wander_radius": 4,
+      "aggressive": false,
+      "combat_capable": true,
+      "max_hp": 8,
+      "attack_lvl": 1,
+      "defense_lvl": 1,
+      "max_hit": 1,
+      "attack_speed_ticks": 5,
+      "respawn_ticks": 30,
+      "description": "A placid cow grazing in the western pastures.",
+      "drops": [
+        {
+          "item_id": "raw_beef",
+          "min_qty": 1,
+          "max_qty": 1,
+          "chance": 1.0
+        },
+        {
+          "item_id": "cowhide",
+          "min_qty": 1,
+          "max_qty": 1,
+          "chance": 1.0
+        }
+      ]
+    },
+    {
+      "id": "npc_cow_04",
+      "template": "cow",
+      "name": "Pasture Cow",
+      "x": 90,
+      "y": 130,
+      "behavior": "wander",
+      "wander_radius": 4,
+      "aggressive": false,
+      "combat_capable": true,
+      "max_hp": 8,
+      "attack_lvl": 1,
+      "defense_lvl": 1,
+      "max_hit": 1,
+      "attack_speed_ticks": 5,
+      "respawn_ticks": 30,
+      "description": "A placid cow grazing in the western pastures.",
+      "drops": [
+        {
+          "item_id": "raw_beef",
+          "min_qty": 1,
+          "max_qty": 1,
+          "chance": 1.0
+        },
+        {
+          "item_id": "cowhide",
+          "min_qty": 1,
+          "max_qty": 1,
+          "chance": 1.0
+        }
+      ]
+    },
+    {
+      "id": "npc_cow_05",
+      "template": "cow",
+      "name": "Pasture Cow",
+      "x": 99,
+      "y": 145,
+      "behavior": "wander",
+      "wander_radius": 4,
+      "aggressive": false,
+      "combat_capable": true,
+      "max_hp": 8,
+      "attack_lvl": 1,
+      "defense_lvl": 1,
+      "max_hit": 1,
+      "attack_speed_ticks": 5,
+      "respawn_ticks": 30,
+      "description": "A placid cow grazing in the western pastures.",
+      "drops": [
+        {
+          "item_id": "raw_beef",
+          "min_qty": 1,
+          "max_qty": 1,
+          "chance": 1.0
+        },
+        {
+          "item_id": "cowhide",
+          "min_qty": 1,
+          "max_qty": 1,
+          "chance": 1.0
+        }
+      ]
+    },
+    {
+      "id": "npc_goblin_03",
+      "template": "goblin",
+      "name": "Goblin Outrider",
+      "x": 174,
+      "y": 72,
+      "behavior": "wander",
+      "wander_radius": 3,
+      "aggressive": true,
+      "aggro_radius": 3,
+      "combat_capable": true,
+      "max_hp": 9,
+      "attack_lvl": 4,
+      "defense_lvl": 3,
+      "max_hit": 2,
+      "attack_speed_ticks": 4,
+      "respawn_ticks": 40,
+      "description": "A frontier goblin prowling outside Ashbrook's borders.",
+      "drops": [
+        {
+          "item_id": "coins",
+          "min_qty": 5,
+          "max_qty": 18,
+          "chance": 0.95
+        },
+        {
+          "item_id": "goblin_mail",
+          "min_qty": 1,
+          "max_qty": 1,
+          "chance": 0.25
+        },
+        {
+          "item_id": "bread",
+          "min_qty": 1,
+          "max_qty": 1,
+          "chance": 0.25
+        }
+      ]
+    },
+    {
+      "id": "npc_goblin_04",
+      "template": "goblin",
+      "name": "Goblin Raider",
+      "x": 180,
+      "y": 68,
+      "behavior": "wander",
+      "wander_radius": 3,
+      "aggressive": true,
+      "aggro_radius": 3,
+      "combat_capable": true,
+      "max_hp": 9,
+      "attack_lvl": 4,
+      "defense_lvl": 3,
+      "max_hit": 2,
+      "attack_speed_ticks": 4,
+      "respawn_ticks": 40,
+      "description": "A frontier goblin prowling outside Ashbrook's borders.",
+      "drops": [
+        {
+          "item_id": "coins",
+          "min_qty": 5,
+          "max_qty": 18,
+          "chance": 0.95
+        },
+        {
+          "item_id": "goblin_mail",
+          "min_qty": 1,
+          "max_qty": 1,
+          "chance": 0.25
+        },
+        {
+          "item_id": "bread",
+          "min_qty": 1,
+          "max_qty": 1,
+          "chance": 0.25
+        }
+      ]
+    },
+    {
+      "id": "npc_goblin_05",
+      "template": "goblin",
+      "name": "Quarry Goblin",
+      "x": 186,
+      "y": 178,
+      "behavior": "wander",
+      "wander_radius": 3,
+      "aggressive": true,
+      "aggro_radius": 3,
+      "combat_capable": true,
+      "max_hp": 9,
+      "attack_lvl": 4,
+      "defense_lvl": 3,
+      "max_hit": 2,
+      "attack_speed_ticks": 4,
+      "respawn_ticks": 40,
+      "description": "A frontier goblin prowling outside Ashbrook's borders.",
+      "drops": [
+        {
+          "item_id": "coins",
+          "min_qty": 5,
+          "max_qty": 18,
+          "chance": 0.95
+        },
+        {
+          "item_id": "goblin_mail",
+          "min_qty": 1,
+          "max_qty": 1,
+          "chance": 0.25
+        },
+        {
+          "item_id": "bread",
+          "min_qty": 1,
+          "max_qty": 1,
+          "chance": 0.25
+        }
+      ]
+    },
+    {
+      "id": "npc_goblin_06",
+      "template": "goblin",
+      "name": "Forest Goblin",
+      "x": 66,
+      "y": 62,
+      "behavior": "wander",
+      "wander_radius": 3,
+      "aggressive": true,
+      "aggro_radius": 3,
+      "combat_capable": true,
+      "max_hp": 9,
+      "attack_lvl": 4,
+      "defense_lvl": 3,
+      "max_hit": 2,
+      "attack_speed_ticks": 4,
+      "respawn_ticks": 40,
+      "description": "A frontier goblin prowling outside Ashbrook's borders.",
+      "drops": [
+        {
+          "item_id": "coins",
+          "min_qty": 5,
+          "max_qty": 18,
+          "chance": 0.95
+        },
+        {
+          "item_id": "goblin_mail",
+          "min_qty": 1,
+          "max_qty": 1,
+          "chance": 0.25
+        },
+        {
+          "item_id": "bread",
+          "min_qty": 1,
+          "max_qty": 1,
+          "chance": 0.25
+        }
+      ]
+    },
+    {
+      "id": "npc_goblin_07",
+      "template": "goblin",
+      "name": "Ruins Scavenger",
+      "x": 126,
+      "y": 46,
+      "behavior": "wander",
+      "wander_radius": 3,
+      "aggressive": true,
+      "aggro_radius": 3,
+      "combat_capable": true,
+      "max_hp": 9,
+      "attack_lvl": 4,
+      "defense_lvl": 3,
+      "max_hit": 2,
+      "attack_speed_ticks": 4,
+      "respawn_ticks": 40,
+      "description": "A frontier goblin prowling outside Ashbrook's borders.",
+      "drops": [
+        {
+          "item_id": "coins",
+          "min_qty": 5,
+          "max_qty": 18,
+          "chance": 0.95
+        },
+        {
+          "item_id": "goblin_mail",
+          "min_qty": 1,
+          "max_qty": 1,
+          "chance": 0.25
+        },
+        {
+          "item_id": "bread",
+          "min_qty": 1,
+          "max_qty": 1,
+          "chance": 0.25
+        }
+      ]
+    },
+    {
+      "id": "npc_guard_02",
+      "template": "guard",
+      "name": "Ashbrook Gatekeeper",
+      "x": 127,
+      "y": 133,
+      "behavior": "patrol",
+      "patrol_points": [
+        [
+          125,
+          133
+        ],
+        [
+          129,
+          133
+        ],
+        [
+          129,
+          131
+        ],
+        [
+          125,
+          131
+        ]
+      ],
+      "aggressive": false,
+      "combat_capable": true,
+      "max_hp": 22,
+      "attack_lvl": 15,
+      "defense_lvl": 14,
+      "max_hit": 4,
+      "attack_speed_ticks": 4,
+      "respawn_ticks": 45,
+      "description": "A vigilant Ashbrook guard watching the southern bridge approach.",
+      "drops": [
+        {
+          "item_id": "coins",
+          "min_qty": 8,
+          "max_qty": 20,
+          "chance": 1.0
+        }
+      ]
+    }
+  ]
+}

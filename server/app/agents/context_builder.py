@@ -71,25 +71,24 @@ class EpistemicContextBuilder:
                 )
         visible_entities.sort(key=lambda e: int(e["distance"]))
 
-        # 2. Strictly local visible world objects
+        # 2. Strictly local visible world objects (spatial chunk query)
         visible_objects: list[dict[str, Any]] = []
-        for oid, obj in world_map.objects.items():
+        for obj in world_map.objects_in_range(agent.x, agent.y, INSPECT_MAX_RANGE):
             dist = world_map.chebyshev_distance(agent.x, agent.y, obj.x, obj.y)
-            if dist <= INSPECT_MAX_RANGE:
-                ov = self.engine._object_view(oid)
-                visible_objects.append(
-                    {
-                        "id": ov.id,
-                        "kind": ov.kind,
-                        "name": ov.name,
-                        "x": ov.x,
-                        "y": ov.y,
-                        "distance": dist,
-                        "available": ov.available,
-                        "resource_skill": ov.resource_skill,
-                        "req_level": ov.req_level,
-                    }
-                )
+            ov = self.engine._object_view(obj.id)
+            visible_objects.append(
+                {
+                    "id": ov.id,
+                    "kind": ov.kind,
+                    "name": ov.name,
+                    "x": ov.x,
+                    "y": ov.y,
+                    "distance": dist,
+                    "available": ov.available,
+                    "resource_skill": ov.resource_skill,
+                    "req_level": ov.req_level,
+                }
+            )
         visible_objects.sort(key=lambda o: int(o["distance"]))
 
         # 3. Strictly local visible ground loot (NEVER includes qc_tag or source_kind!)
@@ -177,6 +176,8 @@ class EpistemicContextBuilder:
             "world_time": self.engine.world_time.formatted,
             "tick": self.engine.current_tick,
             "wake_reason": wake_reason,
+            "map_bounds": [world_map.width, world_map.height],
+            "region_landmarks": world_map.landmarks,
             "self": self_info,
             "traits": traits,
             "trait_descriptions": describe_traits(traits),

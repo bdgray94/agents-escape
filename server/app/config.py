@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 WORLD_DATA_DIR = PROJECT_ROOT / "shared" / "world_data"
 DEFAULT_MAP_PATH = WORLD_DATA_DIR / "ashbrook_vale.json"
+DEFAULT_REGION_DIR = WORLD_DATA_DIR / "regions" / "ashbrook_vale"
 DEFAULT_ITEMS_PATH = WORLD_DATA_DIR / "items.json"
 DEFAULT_RESOURCES_PATH = WORLD_DATA_DIR / "resources.json"
 DEFAULT_NPCS_PATH = WORLD_DATA_DIR / "npcs.json"
@@ -91,8 +92,8 @@ class ServerConfig(BaseModel):
     borderlands_witness_radius: int = Field(default=6, ge=1)
 
     # Visibility radii in tiles (§6.2)
-    visible_radius: int = 24
-    nearby_radius: int = 64
+    visible_radius: int = 40
+    nearby_radius: int = 80
 
     # Stage 3: Autonomous AI Inhabitants, Local LLM & Scheduler (§7, §17 #9-10)
     # llm_provider: 'auto' (auto-detect Ollama / llama-server / LM Studio, fallback to mock),
@@ -156,7 +157,12 @@ class ServerConfig(BaseModel):
 
     # Paths
     map_path: Path = Field(
-        default_factory=lambda: Path(os.getenv("AE_MAP_PATH", str(DEFAULT_MAP_PATH)))
+        default_factory=lambda: Path(
+            os.getenv(
+                "AE_MAP_PATH",
+                str(DEFAULT_REGION_DIR if DEFAULT_REGION_DIR.exists() else DEFAULT_MAP_PATH),
+            )
+        )
     )
     items_path: Path = Field(
         default_factory=lambda: Path(os.getenv("AE_ITEMS_PATH", str(DEFAULT_ITEMS_PATH)))

@@ -351,6 +351,18 @@ class WorldDatabase:
         cols = {str(r["name"]) for r in await cursor.fetchall()}
         if "qc_tag" not in cols:
             await self._conn.execute("ALTER TABLE ground_loot ADD COLUMN qc_tag TEXT")
+
+        # Safe idempotent migration for Stage 4A map dimensions & coordinate offset tracking
+        cursor = await self._conn.execute("PRAGMA table_info(world_meta)")
+        meta_cols = {str(r["name"]) for r in await cursor.fetchall()}
+        if "map_width" not in meta_cols:
+            await self._conn.execute("ALTER TABLE world_meta ADD COLUMN map_width INTEGER NOT NULL DEFAULT 32")
+        if "map_height" not in meta_cols:
+            await self._conn.execute("ALTER TABLE world_meta ADD COLUMN map_height INTEGER NOT NULL DEFAULT 32")
+        if "coord_offset_x" not in meta_cols:
+            await self._conn.execute("ALTER TABLE world_meta ADD COLUMN coord_offset_x INTEGER NOT NULL DEFAULT 0")
+        if "coord_offset_y" not in meta_cols:
+            await self._conn.execute("ALTER TABLE world_meta ADD COLUMN coord_offset_y INTEGER NOT NULL DEFAULT 0")
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -364,7 +376,13 @@ class WorldDatabase:
             raise RuntimeError("WorldDatabase is not connected.")
         return self._conn
 
-    async def load_or_init_meta(self, default_time_scale: float = 24.0) -> tuple[PersistedWorldMeta, bool]:
+    async def load_or_init_meta(
+        self,
+        default_time_scale: float = 24.0,
+        map_width: int = 32,
+        map_height: int = 32,
+        coord_offset: tuple[int, int] = (0, 0),
+    ) -> tuple[PersistedWorldMeta, bool]:
         cursor = await self.conn.execute("SELECT * FROM world_meta WHERE id = 1")
         row = await cursor.fetchone()
         if row is not None:
@@ -389,13 +407,104 @@ class WorldDatabase:
         )
         await self.conn.execute(
             """
-            INSERT INTO world_meta (id, current_tick, world_time_minutes, time_scale, paused, last_wall_clock_utc)
-            VALUES (1, ?, ?, ?, ?, ?)
+            INSERT INTO world_meta (
+                id, current_tick, world_time_minutes, time_scale, paused,
+                last_wall_clock_utc, map_width, map_height, coord_offset_x, coord_offset_y
+            )
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (meta.current_tick, meta.world_time_minutes, meta.time_scale, int(meta.paused), meta.last_wall_clock_utc),
+            (
+                meta.current_tick,
+                meta.world_time_minutes,
+                meta.time_scale,
+                int(meta.paused),
+                meta.last_wall_clock_utc,
+                map_width,
+                map_height,
+                coord_offset[0],
+                coord_offset[1],
+            ),
         )
         await self.conn.commit()
         return meta, False
+
+    async def migrate_legacy_coordinates_if_needed(
+        self,
+        target_width: int,
+        target_height: int,
+        legacy_offset: tuple[int, int],
+    ) -> bool:
+        """
+        One-time migration shifting a legacy 32x32 save into a larger chunked region
+        using its legacy_offset (e.g., (112, 112) for 256x256 Ashbrook Vale).
+        """
+        ox, oy = legacy_offset
+        if (ox == 0 and oy == 0) or (target_width <= 32 and target_height <= 32):
+            return False
+
+        cursor = await self.conn.execute(
+            "SELECT map_width, map_height, coord_offset_x, coord_offset_y FROM world_meta WHERE id = 1"
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            return False
+        cur_w = int(row["map_width"])
+        cur_h = int(row["map_height"])
+        cur_ox = int(row["coord_offset_x"])
+        cur_oy = int(row["coord_offset_y"])
+
+        if cur_w > 32 or cur_h > 32 or cur_ox != 0 or cur_oy != 0:
+            return False
+
+        # Shift entities and any embedded custom NPC coordinates / stale paths
+        ent_cursor = await self.conn.execute("SELECT id, tile_x, tile_y, active_task_json, travel_state_json FROM entities")
+        ent_rows = await ent_cursor.fetchall()
+        for er in ent_rows:
+            nx = int(er["tile_x"]) + ox
+            ny = int(er["tile_y"]) + oy
+            active_task = json.loads(er["active_task_json"] or "{}")
+            npc_def = active_task.get("npc_def")
+            if isinstance(npc_def, dict):
+                if "x" in npc_def:
+                    npc_def["x"] = int(npc_def["x"]) + ox
+                if "y" in npc_def:
+                    npc_def["y"] = int(npc_def["y"]) + oy
+                if isinstance(npc_def.get("patrol_points"), list):
+                    npc_def["patrol_points"] = [
+                        [int(pt[0]) + ox, int(pt[1]) + oy]
+                        for pt in npc_def["patrol_points"]
+                        if isinstance(pt, list) and len(pt) == 2
+                    ]
+            travel_state = json.loads(er["travel_state_json"] or "{}")
+            if "path" in travel_state:
+                travel_state["path"] = []
+            await self.conn.execute(
+                """
+                UPDATE entities
+                SET tile_x = ?, tile_y = ?, active_task_json = ?, travel_state_json = ?
+                WHERE id = ?
+                """,
+                (nx, ny, json.dumps(active_task), json.dumps(travel_state), str(er["id"])),
+            )
+
+        await self.conn.execute(
+            "UPDATE ground_loot SET tile_x = tile_x + ?, tile_y = tile_y + ?",
+            (ox, oy),
+        )
+        await self.conn.execute(
+            "UPDATE custom_world_objects SET tile_x = tile_x + ?, tile_y = tile_y + ?",
+            (ox, oy),
+        )
+        await self.conn.execute(
+            """
+            UPDATE world_meta
+            SET map_width = ?, map_height = ?, coord_offset_x = ?, coord_offset_y = ?
+            WHERE id = 1
+            """,
+            (target_width, target_height, ox, oy),
+        )
+        await self.conn.commit()
+        return True
 
     async def load_entities(self) -> list[PersistedEntity]:
         cursor = await self.conn.execute("SELECT * FROM entities")
