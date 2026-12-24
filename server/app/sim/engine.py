@@ -19,6 +19,7 @@ from app.persistence.db import (
     PersistedResourceState,
     PersistedSkill,
     PersistedStat,
+    PersistedSettlement,
     PersistedStructure,
     PersistedWorldMeta,
     WorldDatabase,
@@ -339,6 +340,48 @@ class StructureState:
             decay_at_tick=self.decay_at_tick,
             storage=dict(self.storage),
         )
+
+
+@dataclass
+class SettlementState:
+    id: str
+    hall_structure_id: str
+    name: str
+    founder_id: str
+    member_ids: list[str]
+    center_x: int
+    center_y: int
+    claim_radius: int = 16
+    created_tick: int = 0
+
+    def contains_tile(self, tx: int, ty: int) -> bool:
+        return max(abs(tx - self.center_x), abs(ty - self.center_y)) <= self.claim_radius
+
+    def to_persisted(self) -> PersistedSettlement:
+        return PersistedSettlement(
+            id=self.id,
+            hall_structure_id=self.hall_structure_id,
+            name=self.name,
+            founder_id=self.founder_id,
+            member_ids=list(self.member_ids),
+            center_x=self.center_x,
+            center_y=self.center_y,
+            claim_radius=self.claim_radius,
+            created_tick=self.created_tick,
+        )
+
+    def to_view_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "hall_structure_id": self.hall_structure_id,
+            "name": self.name,
+            "founder_id": self.founder_id,
+            "member_ids": list(self.member_ids),
+            "center_x": self.center_x,
+            "center_y": self.center_y,
+            "claim_radius": self.claim_radius,
+            "created_tick": self.created_tick,
+        }
 
 
 @dataclass
@@ -806,6 +849,8 @@ class WorldEngine:
         self.resource_states: dict[str, ResourceNodeState] = {}
         self.planted_trees: dict[str, PlantedTreeState] = {}
         self.structures: dict[str, StructureState] = {}
+        self.settlements: dict[str, SettlementState] = {}
+        self._watchtower_cooldowns: dict[str, int] = {}
         self.sprite_catalog: dict[str, Any] = {"assets": {}, "npcs": {}, "agent_skins": []}
         self.shops: dict[str, dict[str, Any]] = {}
         self.notice_motd: dict[str, Any] = {"message": "", "author": "Town Crier", "updated_tick": 0}
@@ -875,6 +920,8 @@ class WorldEngine:
         self.entities.clear()
         self.planted_trees.clear()
         self.structures.clear()
+        self.settlements.clear()
+        self._watchtower_cooldowns.clear()
         self.ground_loot.clear()
         self.inhabitant_stats.clear()
         self.qc_tracked_items.clear()
@@ -1070,6 +1117,26 @@ class WorldEngine:
             )
             self.structures[st.id] = st
             self._attach_structure_object(st)
+            bp = self.blueprint_registry.get(st.blueprint_id)
+            if st.state == "complete" and bp is not None and bp.requires_water:
+                for fx, fy in st.footprint_tiles():
+                    self.world_map.set_tile(fx, fy, "b")
+
+        for sm_row in await self.db.load_settlements():
+            if sm_row.hall_structure_id not in self.structures:
+                continue
+            sm = SettlementState(
+                id=sm_row.id,
+                hall_structure_id=sm_row.hall_structure_id,
+                name=sm_row.name,
+                founder_id=sm_row.founder_id,
+                member_ids=list(sm_row.member_ids),
+                center_x=sm_row.center_x,
+                center_y=sm_row.center_y,
+                claim_radius=sm_row.claim_radius,
+                created_tick=sm_row.created_tick,
+            )
+            self.settlements[sm.id] = sm
 
         self.resource_states = {
             obj.id: ResourceNodeState(object_id=obj.id)
@@ -1354,6 +1421,7 @@ class WorldEngine:
             "repair": self._handle_repair,
             "store": self._handle_store,
             "retrieve": self._handle_retrieve,
+            "attack_structure": self._handle_attack_structure,
         }
         handler = handlers.get(req.action)
         if handler is None:
@@ -3699,8 +3767,21 @@ class WorldEngine:
                 return obj
         return None
 
+    def _settlement_for_tile(self, tx: int, ty: int) -> SettlementState | None:
+        for sm in self.settlements.values():
+            if sm.contains_tile(tx, ty):
+                return sm
+        return None
+
+    def _settlement_for_hall(self, hall_structure_id: str) -> SettlementState | None:
+        for sm in self.settlements.values():
+            if sm.hall_structure_id == hall_structure_id:
+                return sm
+        return None
+
     def _best_rest_bonus_for(self, ent: SimEntity) -> int:
         best = 0
+        ent_settlement = self._settlement_for_tile(ent.x, ent.y)
         for st in self.structures.values():
             if st.state != "complete":
                 continue
@@ -3708,6 +3789,15 @@ class WorldEngine:
             if bp is None or bp.rest_bonus <= 0:
                 continue
             if bp.is_home and not st.is_owner_or_co_owner(ent.id):
+                continue
+            # Wells inside a settlement claim grant rest_bonus to any member inside that claim
+            if (
+                st.blueprint_id == "well"
+                and ent_settlement is not None
+                and ent.id in ent_settlement.member_ids
+                and ent_settlement.contains_tile(st.x, st.y)
+            ):
+                best = max(best, bp.rest_bonus)
                 continue
             if st.distance_to(ent.x, ent.y) <= 3:
                 best = max(best, bp.rest_bonus)
@@ -3988,25 +4078,29 @@ class WorldEngine:
                 message=f"{bp.name} cannot be built in {zone} territory.",
             )
 
-        # Zone structure caps per owner
+        # Zone structure caps per owner (+4 inside a settlement where actor is a member)
         zone_caps = {"guarded": 2, "borderlands": 4}
         if zone in zone_caps:
+            cap = zone_caps[zone]
+            sm = self._settlement_for_tile(tx, ty)
+            if sm is not None and actor.id in sm.member_ids:
+                cap += 4
             owned_in_zone = sum(
                 1
                 for st in self.structures.values()
                 if st.owner_id == actor.id and self.world_map.security_level_at(st.x, st.y) == zone
             )
-            if owned_in_zone >= zone_caps[zone]:
+            if owned_in_zone >= cap:
                 return ActionResult(
                     request_id=req.request_id,
                     actor_id=actor.id,
                     tick_resolved=self.current_tick,
                     status="rejected",
                     reason_code="ZONE_STRUCTURE_CAP",
-                    message=f"You already have {owned_in_zone}/{zone_caps[zone]} structures in {zone} territory.",
+                    message=f"You already have {owned_in_zone}/{cap} structures in {zone} territory.",
                 )
 
-        # Verify every tile of the w×h footprint is in bounds, walkable, clear of objects/entities, and allowed zone
+        # Verify every tile of the w×h footprint is in bounds, valid terrain, clear of objects/entities, and allowed zone
         for fx, fy in footprint:
             if not self.world_map.in_bounds(fx, fy):
                 return ActionResult(
@@ -4027,15 +4121,26 @@ class WorldEngine:
                     reason_code="ZONE_NOT_ALLOWED",
                     message=f"Tile ({fx}, {fy}) is in restricted {fzone} territory.",
                 )
-            if not self.world_map.is_walkable(fx, fy):
-                return ActionResult(
-                    request_id=req.request_id,
-                    actor_id=actor.id,
-                    tick_resolved=self.current_tick,
-                    status="rejected",
-                    reason_code="TILE_BLOCKED",
-                    message=f"Tile ({fx}, {fy}) is blocked or unwalkable.",
-                )
+            if bp.requires_water:
+                if self.world_map.get_tile_code(fx, fy) != "~":
+                    return ActionResult(
+                        request_id=req.request_id,
+                        actor_id=actor.id,
+                        tick_resolved=self.current_tick,
+                        status="rejected",
+                        reason_code="REQUIRES_WATER",
+                        message=f"{bp.name} must be placed on water tiles (tile ({fx}, {fy}) is not water).",
+                    )
+            else:
+                if not self.world_map.is_walkable(fx, fy):
+                    return ActionResult(
+                        request_id=req.request_id,
+                        actor_id=actor.id,
+                        tick_resolved=self.current_tick,
+                        status="rejected",
+                        reason_code="TILE_BLOCKED",
+                        message=f"Tile ({fx}, {fy}) is blocked or unwalkable.",
+                    )
             if self.world_map.get_object_at(fx, fy) is not None:
                 return ActionResult(
                     request_id=req.request_id,
@@ -4189,10 +4294,25 @@ class WorldEngine:
             "construction", bp.xp_per_work, self.config.xp_rate_multiplier
         )
 
-        completed_now = (st.work_done >= st.work_required) and (not missing_mats)
+        active_builders = [eid for eid, w in st.contributors.items() if w > 0]
+        needs_more_builders = max(0, bp.min_builders - len(active_builders))
+        completed_now = (
+            (st.work_done >= st.work_required)
+            and (not missing_mats)
+            and (needs_more_builders == 0)
+        )
+        founded_settlement: SettlementState | None = None
         if completed_now:
             st.state = "complete"
             st.hp = st.max_hp
+            # Assign co-owners: any contributor with >= 10% of total work
+            total_work = max(1, sum(st.contributors.values()))
+            co_owners: list[str] = []
+            for eid, w in st.contributors.items():
+                if eid != st.owner_id and (w / total_work) >= 0.10:
+                    co_owners.append(eid)
+            st.co_owners = co_owners
+
             comp_xp, comp_lvl_up, new_lvl = actor.skills.add_xp(
                 "construction", bp.completion_xp, self.config.xp_rate_multiplier
             )
@@ -4200,6 +4320,44 @@ class WorldEngine:
             leveled_up = leveled_up or comp_lvl_up
             if actor.is_inhabitant:
                 self._inc_stat(actor.id, "structures_built", 1)
+
+            # Bridge completion: turn water footprint tiles into walkable bridge 'b' tiles & rebuild HPA*
+            if bp.requires_water:
+                for fx, fy in st.footprint_tiles():
+                    self.world_map.set_tile(fx, fy, "b")
+                for eid in active_builders:
+                    if eid in self.entities and self.entities[eid].is_inhabitant:
+                        self._inc_stat(eid, "bridges_built", 1)
+
+            # Settlement Hall completion: found a frontier settlement
+            if bp.claim_radius > 0:
+                founder_ent = self.entities.get(st.owner_id)
+                founder_name = founder_ent.name if founder_ent else "Frontier"
+                raw_sname = str(req.params.get("settlement_name", "")).strip()
+                sname = raw_sname[:36] if raw_sname else f"{founder_name}'s Haven"
+                sm = SettlementState(
+                    id=f"settle_{uuid.uuid4().hex[:8]}",
+                    hall_structure_id=st.id,
+                    name=sname,
+                    founder_id=st.owner_id,
+                    member_ids=[st.owner_id, *st.co_owners],
+                    center_x=st.x + st.width // 2,
+                    center_y=st.y + st.height // 2,
+                    claim_radius=bp.claim_radius,
+                    created_tick=self.current_tick,
+                )
+                self.settlements[sm.id] = sm
+                founded_settlement = sm
+                if founder_ent and founder_ent.is_inhabitant:
+                    self._inc_stat(st.owner_id, "settlements_founded", 1)
+                self._record_event(
+                    event_type="settlement_founded",
+                    actor_id=st.owner_id,
+                    x=sm.center_x,
+                    y=sm.center_y,
+                    summary=f"{sname} was founded by {founder_name} and {len(st.co_owners)} co-founders at ({sm.center_x}, {sm.center_y})!",
+                    payload={"settlement_id": sm.id, "name": sname, "members": list(sm.member_ids)},
+                )
 
         self._attach_structure_object(st)
         self._dirty_object_ids.add(st.id)
@@ -4211,7 +4369,12 @@ class WorldEngine:
                 x=st.x,
                 y=st.y,
                 summary=f"{actor.name} completed building {bp.name} at ({st.x}, {st.y})!",
-                payload={"structure_id": st.id, "blueprint_id": bp.id, "xp_gained": gained_xp},
+                payload={
+                    "structure_id": st.id,
+                    "blueprint_id": bp.id,
+                    "xp_gained": gained_xp,
+                    "co_owners": list(st.co_owners),
+                },
             )
         if leveled_up:
             self._record_event(
@@ -4223,11 +4386,15 @@ class WorldEngine:
                 payload={"skill": "construction", "level": new_lvl},
             )
 
-        msg = (
-            f"Completed {bp.name}! (+{gained_xp} Construction XP)"
-            if completed_now
-            else f"Worked on {bp.name} ({st.work_done}/{st.work_required}, +{gained_xp} Construction XP)."
-        )
+        if completed_now:
+            msg = f"Completed {bp.name}! (+{gained_xp} Construction XP)"
+        elif st.work_done >= st.work_required and not missing_mats and needs_more_builders > 0:
+            msg = (
+                f"Worked on {bp.name} ({st.work_done}/{st.work_required}, +{gained_xp} Construction XP). "
+                f"Needs {needs_more_builders} more builder(s) to finish this group project."
+            )
+        else:
+            msg = f"Worked on {bp.name} ({st.work_done}/{st.work_required}, +{gained_xp} Construction XP)."
         return ActionResult(
             request_id=req.request_id,
             actor_id=actor.id,
@@ -4241,6 +4408,9 @@ class WorldEngine:
                 "work_required": st.work_required,
                 "delivered": delivered_now,
                 "missing_materials": missing_mats,
+                "needs_more_builders": needs_more_builders,
+                "co_owners": list(st.co_owners),
+                "settlement_id": founded_settlement.id if founded_settlement else None,
                 "xp_gained": gained_xp,
                 "level": new_lvl,
             },
@@ -4466,6 +4636,170 @@ class WorldEngine:
             status="completed",
             message=f"Retrieved {qty}x {iname}.",
             details={"structure_id": st.id, "item_id": item_id, "quantity": qty, "remaining": remaining},
+        )
+
+    def _handle_attack_structure(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        target_id = str(req.params.get("target_id", req.params.get("structure_id", ""))).strip()
+        st = self.structures.get(target_id)
+        if st is None or st.state != "complete":
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NOT_FOUND",
+                message="No completed structure found with that ID.",
+            )
+        if st.distance_to(actor.x, actor.y) > 2:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message="Move within 2 tiles of the structure to attack it.",
+            )
+        zone = self.world_map.security_level_at(st.x, st.y)
+        if zone != "lawless":
+            if zone == "guarded" and not st.is_owner_or_co_owner(actor.id):
+                actor.outlaw_until_tick = max(
+                    actor.outlaw_until_tick,
+                    self.current_tick + self.config.outlaw_duration_ticks,
+                )
+                self._record_event(
+                    event_type="outlaw_flagged",
+                    actor_id=actor.id,
+                    x=actor.x,
+                    y=actor.y,
+                    summary=f"{actor.name} attempted to vandalize a structure in guarded territory and was flagged Outlaw!",
+                    payload={"structure_id": st.id, "reason": "vandalism"},
+                )
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="ZONE_PROTECTED",
+                message=(
+                    "Vandalism in guarded territory is forbidden—village guards have been alerted!"
+                    if zone == "guarded"
+                    else "Structures can only be raided in lawless territory."
+                ),
+            )
+
+        bp = self.blueprint_registry.get(st.blueprint_id)
+        bp_name = bp.name if bp else st.blueprint_id.replace("_", " ").title()
+        weapon_id = actor.inv.equipment.get("weapon")
+        weapon_def = self.items.get(weapon_id) if weapon_id else None
+        weapon_str = weapon_def.strength_bonus if weapon_def else 0
+        dmg = max(5, 6 + actor.skills.level("attack") // 3 + weapon_str)
+        st.hp = max(0, st.hp - dmg)
+
+        # Noisy raid alert to all owners & co-owners wherever they are (P0)
+        alert_targets = list({st.owner_id, *st.co_owners})
+        self._record_event(
+            event_type="structure_under_attack",
+            actor_id=actor.id,
+            x=st.x,
+            y=st.y,
+            summary=f"ALERT: {actor.name} is raiding your {bp_name} at ({st.x}, {st.y}) ({st.hp}/{st.max_hp} HP)!",
+            payload={
+                "structure_id": st.id,
+                "blueprint_id": st.blueprint_id,
+                "raider_id": actor.id,
+                "damage": dmg,
+                "hp": st.hp,
+                "max_hp": st.max_hp,
+                "private_participants": alert_targets,
+            },
+        )
+
+        destroyed = st.hp <= 0
+        dropped_loot_count = 0
+        if destroyed:
+            self.structures.pop(st.id, None)
+            self.world_map.remove_object(st.id)
+            self._removed_object_ids.add(st.id)
+
+            # Revert bridge tiles back to water if a bridge collapses
+            if bp is not None and bp.requires_water:
+                for fx, fy in st.footprint_tiles():
+                    self.world_map.set_tile(fx, fy, "~")
+
+            # Remove settlement if its Settlement Hall collapses
+            sm = self._settlement_for_hall(st.id)
+            if sm is not None:
+                self.settlements.pop(sm.id, None)
+
+            # Drop all stored items + 30% of build materials (raider gets first pick like AvA)
+            pub_tick = self.current_tick + self.config.loot_private_ticks
+            desp_tick = self.current_tick + self.config.loot_despawn_ticks
+            for iid, qty in st.storage.items():
+                if qty > 0:
+                    self._spawn_ground_loot(
+                        x=st.x,
+                        y=st.y,
+                        item_id=iid,
+                        quantity=qty,
+                        exclusive_entity_id=actor.id,
+                        public_at_tick=pub_tick,
+                        despawn_at_tick=desp_tick,
+                        source_kind="raid_loot",
+                    )
+                    dropped_loot_count += 1
+            if bp is not None:
+                for mat_id, mat_qty in bp.materials:
+                    salvage = max(1, int(mat_qty * 0.30)) if mat_qty >= 3 else 0
+                    if salvage > 0:
+                        self._spawn_ground_loot(
+                            x=st.x,
+                            y=st.y,
+                            item_id=mat_id,
+                            quantity=salvage,
+                            exclusive_entity_id=actor.id,
+                            public_at_tick=pub_tick,
+                            despawn_at_tick=desp_tick,
+                            source_kind="raid_salvage",
+                        )
+                        dropped_loot_count += 1
+
+            if actor.is_inhabitant:
+                self._inc_stat(actor.id, "structures_raided", 1)
+
+            self._record_event(
+                event_type="structure_destroyed",
+                actor_id=actor.id,
+                x=st.x,
+                y=st.y,
+                summary=f"{actor.name} breached and demolished {bp_name} at ({st.x}, {st.y})!",
+                payload={
+                    "structure_id": st.id,
+                    "blueprint_id": st.blueprint_id,
+                    "raider_id": actor.id,
+                    "dropped_loot_count": dropped_loot_count,
+                },
+            )
+        else:
+            self._dirty_object_ids.add(st.id)
+
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=(
+                f"You demolished {bp_name} ({dropped_loot_count} loot piles spilled)!"
+                if destroyed
+                else f"You struck {bp_name} for {dmg} damage ({st.hp}/{st.max_hp} HP remaining)."
+            ),
+            details={
+                "structure_id": st.id,
+                "damage": dmg,
+                "hp": st.hp,
+                "max_hp": st.max_hp,
+                "destroyed": destroyed,
+                "dropped_loot_count": dropped_loot_count,
+            },
         )
 
     async def admin_upsert_structure_blueprint(self, bp_id: str, info: dict[str, Any]) -> dict[str, Any]:
@@ -4744,6 +5078,46 @@ class WorldEngine:
                 summary=f"An abandoned {st.blueprint_id.replace('_', ' ')} construction site at ({st.x}, {st.y}) collapsed.",
                 payload={"structure_id": sid, "blueprint_id": st.blueprint_id},
             )
+
+        # Stage 4D: Watchtower perimeter alerts for hostile/armed strangers within watch_radius
+        if self.current_tick % 5 == 0:
+            for st in self.structures.values():
+                if st.state != "complete":
+                    continue
+                bp = self.blueprint_registry.get(st.blueprint_id)
+                if bp is None or bp.watch_radius <= 0:
+                    continue
+                if self.current_tick < self._watchtower_cooldowns.get(st.id, 0):
+                    continue
+                sm = self._settlement_for_tile(st.x, st.y)
+                friendly_ids = {st.owner_id, *st.co_owners}
+                if sm is not None:
+                    friendly_ids.update(sm.member_ids)
+                for ent in self.entities.values():
+                    if not ent.is_alive or not ent.is_inhabitant or ent.id in friendly_ids:
+                        continue
+                    if st.distance_to(ent.x, ent.y) <= bp.watch_radius:
+                        is_hostile = (
+                            ent.is_outlaw_at(self.current_tick)
+                            or ent.combat_target_id is not None
+                            or ent.inv.equipment.get("weapon") is not None
+                        )
+                        if is_hostile:
+                            self._watchtower_cooldowns[st.id] = self.current_tick + 20
+                            self._record_event(
+                                event_type="watchtower_alert",
+                                actor_id=ent.id,
+                                x=ent.x,
+                                y=ent.y,
+                                summary=f"Watchtower at ({st.x}, {st.y}) spotted stranger {ent.name} at ({ent.x}, {ent.y})!",
+                                payload={
+                                    "watchtower_id": st.id,
+                                    "intruder_id": ent.id,
+                                    "intruder_name": ent.name,
+                                    "private_participants": sorted(friendly_ids),
+                                },
+                            )
+                            break
 
         expired_ids = [
             lid for lid, loot in self.ground_loot.items() if self.current_tick >= loot.despawn_at_tick
@@ -5391,6 +5765,9 @@ class WorldEngine:
             ("tireless_gatherer", "Tireless Gatherer", "items_gathered", lambda n: f"{n} resources hauled"),
             ("green_thumb", "Green Thumb", "trees_planted", lambda n: f"{n} trees planted across the realm"),
             ("master_builder", "Master Builder", "structures_built", lambda n: f"{n} structures raised by hand"),
+            ("bridge_raiser", "Bridge-Raiser", "bridges_built", lambda n: f"{n} river spans bridged"),
+            ("frontier_founder", "Frontier Founder", "settlements_founded", lambda n: f"{n} frontier settlements founded"),
+            ("notorious_raider", "Notorious Raider", "structures_raided", lambda n: f"{n} frontier structures breached"),
             ("butterfingers", "Butterfingers", "items_dropped", lambda n: f"{n} items dropped on the ground"),
         ]
 
@@ -6276,6 +6653,7 @@ class WorldEngine:
             stats=all_stats,
             planted_trees=[pt.to_persisted() for pt in self.planted_trees.values()],
             structures=[st.to_persisted() for st in self.structures.values()],
+            settlements=[sm.to_persisted() for sm in self.settlements.values()],
         )
         if saved:
             self._pending_db_events.clear()
@@ -6380,6 +6758,12 @@ class WorldEngine:
             structure_max_hp=st.max_hp if st is not None else None,
             work_done=st.work_done if st is not None else None,
             work_required=st.work_required if st is not None else None,
+            co_owners=list(st.co_owners) if st is not None else [],
+            settlement_name=(
+                self._settlement_for_hall(st.id).name  # type: ignore[union-attr]
+                if (st is not None and self._settlement_for_hall(st.id) is not None)
+                else None
+            ),
         )
 
     def build_chunk_payload(self, cx: int, cy: int) -> ChunkPayload | None:
@@ -6579,6 +6963,7 @@ class WorldEngine:
             sprite_catalog=self.sprite_catalog,
             shops=self.shops,
             notice_motd=self.notice_motd,
+            settlements=[sm.to_view_dict() for sm in self.settlements.values()],
             structure_catalog=self.blueprint_registry.raw_blueprints,
             objects=[self._object_view(oid) for oid in self.world_map.objects],
             entities=[

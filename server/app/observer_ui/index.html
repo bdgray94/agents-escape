@@ -1522,6 +1522,14 @@
                 <input id="bpMinBuilders" type="number" min="1" max="20" value="1" />
               </div>
               <div class="form-field">
+                <label>Watch Radius</label>
+                <input id="bpWatchRadius" type="number" min="0" max="32" value="0" />
+              </div>
+              <div class="form-field">
+                <label>Claim Radius</label>
+                <input id="bpClaimRadius" type="number" min="0" max="32" value="0" />
+              </div>
+              <div class="form-field">
                 <label>Allowed Zones</label>
                 <input id="bpZones" type="text" value="guarded, borderlands, lawless" />
               </div>
@@ -1539,6 +1547,7 @@
               <label><input id="bpBlocks" type="checkbox" checked /> Blocks Movement</label>
               <label><input id="bpIsHome" type="checkbox" /> Home Respawn</label>
               <label><input id="bpOwnerPassable" type="checkbox" /> Owner Passable Door</label>
+              <label><input id="bpReqWater" type="checkbox" /> Water Bridge Only</label>
             </div>
             <div class="form-row" style="justify-content:flex-end;gap:6px;">
               <button id="bpClearBtn">New / Clear</button>
@@ -2041,6 +2050,28 @@
           ctx.strokeRect(rx + 1, ry + 1, rw - 2, rh - 2);
           ctx.setLineDash([]);
         }
+      }
+
+      // 2.5 Frontier Settlement Claims (Stage 4D)
+      for (const sm of (state.settlements || [])) {
+        const r = sm.claim_radius || 16;
+        const x0 = (sm.center_x - r - camX) * tilePx;
+        const y0 = (sm.center_y - r - camY) * tilePx;
+        const span = (r * 2 + 1) * tilePx;
+        ctx.save();
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.06)';
+        ctx.fillRect(x0, y0, span, span);
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.72)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(x0, y0, span, span);
+        ctx.setLineDash([]);
+        if (tilePx >= 3) {
+          ctx.fillStyle = '#fde68a';
+          ctx.font = 'bold 11px ui-sans-serif, system-ui, sans-serif';
+          ctx.fillText(`★ ${sm.name} (${(sm.member_ids || []).length})`, x0 + 6, y0 + 14);
+        }
+        ctx.restore();
       }
 
       // 3. World objects (viewport-culled, supports multi-tile footprints)
@@ -4015,6 +4046,8 @@
       $('bpStorage').value = '0';
       $('bpRestBonus').value = '0';
       $('bpMinBuilders').value = '1';
+      $('bpWatchRadius').value = '0';
+      $('bpClaimRadius').value = '0';
       $('bpZones').value = 'guarded, borderlands, lawless';
       $('bpMaterials').value = 'plank:4, bronze_nails:6';
       $('bpDesc').value = '';
@@ -4023,6 +4056,7 @@
       $('bpBlocks').checked = true;
       $('bpIsHome').checked = false;
       $('bpOwnerPassable').checked = false;
+      $('bpReqWater').checked = false;
     }
 
     window.editBlueprint = (bpId) => {
@@ -4040,6 +4074,8 @@
       $('bpStorage').value = String(bp.storage_slots ?? 0);
       $('bpRestBonus').value = String(bp.rest_bonus ?? 0);
       $('bpMinBuilders').value = String(bp.min_builders ?? 1);
+      $('bpWatchRadius').value = String(bp.watch_radius ?? 0);
+      $('bpClaimRadius').value = String(bp.claim_radius ?? 0);
       $('bpZones').value = (bp.allowed_zones || ['guarded', 'borderlands', 'lawless']).join(', ');
       $('bpMaterials').value = formatBlueprintMaterials(bp.materials || {});
       $('bpDesc').value = bp.description || '';
@@ -4048,6 +4084,7 @@
       $('bpBlocks').checked = bp.blocks_movement !== false;
       $('bpIsHome').checked = !!bp.is_home;
       $('bpOwnerPassable').checked = !!bp.owner_passable;
+      $('bpReqWater').checked = !!bp.requires_water;
     };
 
     window.deleteBlueprint = async (bpId) => {
@@ -4073,6 +4110,8 @@
           storage_slots: parseInt($('bpStorage').value, 10) || 0,
           rest_bonus: parseInt($('bpRestBonus').value, 10) || 0,
           min_builders: parseInt($('bpMinBuilders').value, 10) || 1,
+          watch_radius: parseInt($('bpWatchRadius').value, 10) || 0,
+          claim_radius: parseInt($('bpClaimRadius').value, 10) || 0,
           allowed_zones: $('bpZones').value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
           materials: parseBlueprintMaterials($('bpMaterials').value),
           description: $('bpDesc').value.trim(),
@@ -4081,6 +4120,7 @@
           blocks_movement: $('bpBlocks').checked,
           is_home: $('bpIsHome').checked,
           owner_passable: $('bpOwnerPassable').checked,
+          requires_water: $('bpReqWater').checked,
         };
         const res = await fetch('/observer/api/admin/blueprints', {
           method: 'POST',

@@ -181,6 +181,9 @@ class AdminUpsertBlueprintPayload(BaseModel):
     is_home: bool = False
     owner_passable: bool = False
     min_builders: int = Field(default=1, ge=1, le=20)
+    requires_water: bool = False
+    watch_radius: int = Field(default=0, ge=0, le=32)
+    claim_radius: int = Field(default=0, ge=0, le=32)
     allowed_zones: list[str] = Field(default_factory=lambda: ["guarded", "borderlands", "lawless"])
     color: str = Field(default="#a16207", max_length=16)
     description: str = Field(default="", max_length=240)

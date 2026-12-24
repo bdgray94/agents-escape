@@ -781,6 +781,10 @@ func _draw_world_object(obj: Dictionary) -> void:
 			var hp_ratio := clampf(float(shp) / float(smax), 0.0, 1.0)
 			draw_rect(Rect2(crect.position.x + 1.0, crect.position.y - 3.0, crect.size.x - 2.0, 2.0), Color(0.1, 0.1, 0.12, 0.8), true)
 			draw_rect(Rect2(crect.position.x + 1.0, crect.position.y - 3.0, (crect.size.x - 2.0) * hp_ratio, 2.0), Color(0.30, 0.85, 0.42), true)
+		var sname := str(obj.get("settlement_name", "")) if obj.get("settlement_name") != null else ""
+		if sname != "":
+			var font := ThemeDB.fallback_font
+			draw_string(font, Vector2(crect.position.x, crect.position.y - 5.0), sname, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.99, 0.90, 0.54))
 		return
 
 	if planted_stage in ["seedling", "sapling", "young"]:

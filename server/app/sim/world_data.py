@@ -676,6 +676,9 @@ class StructureBlueprintDef:
     is_home: bool = False
     owner_passable: bool = False
     min_builders: int = 1
+    requires_water: bool = False
+    watch_radius: int = 0
+    claim_radius: int = 0
     allowed_zones: tuple[str, ...] = ("guarded", "borderlands", "lawless")
     color: str = "#a16207"
     description: str = ""
@@ -702,6 +705,9 @@ class StructureBlueprintDef:
             "is_home": self.is_home,
             "owner_passable": self.owner_passable,
             "min_builders": self.min_builders,
+            "requires_water": self.requires_water,
+            "watch_radius": self.watch_radius,
+            "claim_radius": self.claim_radius,
             "allowed_zones": list(self.allowed_zones),
             "color": self.color,
             "description": self.description,
@@ -752,6 +758,9 @@ class StructureBlueprintRegistry:
             is_home=bool(info.get("is_home", False)),
             owner_passable=bool(info.get("owner_passable", False)),
             min_builders=max(1, min(20, int(info.get("min_builders", 1)))),
+            requires_water=bool(info.get("requires_water", False)),
+            watch_radius=max(0, min(32, int(info.get("watch_radius", 0)))),
+            claim_radius=max(0, min(32, int(info.get("claim_radius", 0)))),
             allowed_zones=allowed_zones or ("guarded", "borderlands", "lawless"),
             color=str(info.get("color") or "#a16207").strip() or "#a16207",
             description=str(info.get("description", "")).strip(),

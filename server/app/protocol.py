@@ -37,6 +37,7 @@ ActionName = Literal[
     "repair",
     "store",
     "retrieve",
+    "attack_structure",
 ]
 EntityKind = Literal["player", "ai_inhabitant", "npc"]
 VisualRole = str
@@ -272,6 +273,8 @@ class WorldObjectView(BaseModel):
     structure_max_hp: int | None = None
     work_done: int | None = None
     work_required: int | None = None
+    co_owners: list[str] = Field(default_factory=list)
+    settlement_name: str | None = None
 
 
 class ObjectStateDelta(BaseModel):
@@ -390,6 +393,7 @@ class ObserverSnapshotPayload(BaseModel):
     structure_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
     shops: dict[str, Any] = Field(default_factory=dict)
     notice_motd: dict[str, Any] = Field(default_factory=dict)
+    settlements: list[dict[str, Any]] = Field(default_factory=list)
     objects: list[WorldObjectView]
     entities: list[EntityObserverView]
     ground_loot: list[GroundLootObserverView] = Field(default_factory=list)

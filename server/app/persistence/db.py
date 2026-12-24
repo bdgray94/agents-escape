@@ -292,6 +292,18 @@ CREATE TABLE IF NOT EXISTS custom_structures (
     blueprint_json TEXT NOT NULL,
     removed INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS settlements (
+    id TEXT PRIMARY KEY,
+    hall_structure_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    founder_id TEXT NOT NULL,
+    member_ids_json TEXT NOT NULL DEFAULT '[]',
+    center_x INTEGER NOT NULL,
+    center_y INTEGER NOT NULL,
+    claim_radius INTEGER NOT NULL DEFAULT 16,
+    created_tick INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -408,6 +420,19 @@ class PersistedStructure:
     last_worked_tick: int
     decay_at_tick: int
     storage: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class PersistedSettlement:
+    id: str
+    hall_structure_id: str
+    name: str
+    founder_id: str
+    member_ids: list[str]
+    center_x: int
+    center_y: int
+    claim_radius: int = 16
+    created_tick: int = 0
 
 
 @dataclass
@@ -782,6 +807,24 @@ class WorldDatabase:
             for row in rows
         ]
 
+    async def load_settlements(self) -> list[PersistedSettlement]:
+        cursor = await self.conn.execute("SELECT * FROM settlements")
+        rows = await cursor.fetchall()
+        return [
+            PersistedSettlement(
+                id=str(row["id"]),
+                hall_structure_id=str(row["hall_structure_id"]),
+                name=str(row["name"]),
+                founder_id=str(row["founder_id"]),
+                member_ids=list(json.loads(row["member_ids_json"] or "[]")),
+                center_x=int(row["center_x"]),
+                center_y=int(row["center_y"]),
+                claim_radius=int(row["claim_radius"]),
+                created_tick=int(row["created_tick"]),
+            )
+            for row in rows
+        ]
+
     async def delete_entity(self, entity_id: str) -> None:
         await self.conn.execute("DELETE FROM entities WHERE id = ?", (entity_id,))
         await self.conn.commit()
@@ -820,6 +863,7 @@ class WorldDatabase:
         stats: list[PersistedStat] | None = None,
         planted_trees: list[PersistedPlantedTree] | None = None,
         structures: list[PersistedStructure] | None = None,
+        settlements: list[PersistedSettlement] | None = None,
     ) -> list[PersistedEvent]:
         """Atomically persist world clock, entities, skills, stats, items/bank, resources, loot, and events."""
         now_utc = datetime.now(timezone.utc).isoformat()
@@ -1035,6 +1079,30 @@ class WorldDatabase:
                             """,
                             (st.id, iid, qty),
                         )
+
+        if settlements is not None:
+            await self.conn.execute("DELETE FROM settlements")
+            for sm in settlements:
+                await self.conn.execute(
+                    """
+                    INSERT INTO settlements (
+                        id, hall_structure_id, name, founder_id, member_ids_json,
+                        center_x, center_y, claim_radius, created_tick
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        sm.id,
+                        sm.hall_structure_id,
+                        sm.name,
+                        sm.founder_id,
+                        json.dumps(sm.member_ids),
+                        sm.center_x,
+                        sm.center_y,
+                        sm.claim_radius,
+                        sm.created_tick,
+                    ),
+                )
 
         saved_events: list[PersistedEvent] = []
         for ev in pending_events:

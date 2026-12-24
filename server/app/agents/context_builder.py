@@ -94,6 +94,8 @@ class EpistemicContextBuilder:
                     "structure_state": ov.structure_state,
                     "work_done": ov.work_done,
                     "work_required": ov.work_required,
+                    "co_owners": list(ov.co_owners),
+                    "settlement_name": ov.settlement_name,
                 }
             )
         visible_objects.sort(key=lambda o: int(o["distance"]))
@@ -150,6 +152,18 @@ class EpistemicContextBuilder:
             for st in self.engine.structures.values()
             if st.is_owner_or_co_owner(agent.id)
         ]
+        my_settlements = [
+            {
+                "id": sm.id,
+                "name": sm.name,
+                "center_x": sm.center_x,
+                "center_y": sm.center_y,
+                "claim_radius": sm.claim_radius,
+                "member_count": len(sm.member_ids),
+            }
+            for sm in self.engine.settlements.values()
+            if agent.id in sm.member_ids
+        ]
         self_info = {
             "id": agent.id,
             "name": agent.name,
@@ -169,6 +183,7 @@ class EpistemicContextBuilder:
             "skills": skill_levels,
             "my_planted_trees": my_planted,
             "my_structures": my_structures,
+            "my_settlements": my_settlements,
         }
 
         # Pending local trades involving this inhabitant
