@@ -736,6 +736,9 @@ class WorldEngine:
         self.entities: dict[str, SimEntity] = {}
         self.resource_states: dict[str, ResourceNodeState] = {}
         self.planted_trees: dict[str, PlantedTreeState] = {}
+        self.sprite_catalog: dict[str, Any] = {"assets": {}, "npcs": {}, "agent_skins": []}
+        self.shops: dict[str, dict[str, Any]] = {}
+        self.notice_motd: dict[str, Any] = {"message": "", "author": "Town Crier", "updated_tick": 0}
         self.ground_loot: dict[str, GroundLootItem] = {}
         self.inhabitant_stats: dict[str, dict[str, int]] = {}
         self.qc_tracked_items: dict[str, dict[str, Any]] = {}
@@ -836,6 +839,60 @@ class WorldEngine:
                 self.npc_types.remove_npc_type(npc_type_row["id"])
             else:
                 self.npc_types.upsert_npc_type(npc_type_row["id"], npc_type_row["npc_type"])
+
+        # Stage 4B.5: Load persisted sprite assignments, shop stock, and Notice Board MOTD
+        self.sprite_catalog = {"assets": {}, "npcs": {}, "agent_skins": []}
+        for srow in await self.db.load_sprite_assignments():
+            tk = srow["target_kind"]
+            tid = srow["target_id"]
+            if tk == "asset":
+                self.sprite_catalog["assets"][tid] = srow["data_url"]
+            elif tk == "npc":
+                self.sprite_catalog["npcs"][tid] = srow["data_url"]
+            elif tk == "agent_skin":
+                self.sprite_catalog["agent_skins"].append(
+                    {
+                        "id": tid,
+                        "data_url": srow["data_url"],
+                        "archetype": srow["archetype"],
+                        "primary_color": srow["primary_color"],
+                        "secondary_color": srow["secondary_color"],
+                    }
+                )
+
+        self.shops = {}
+        for sh_row in await self.db.load_shop_stock():
+            sid = sh_row["shop_id"]
+            shop = self.shops.setdefault(sid, {"shop_id": sid, "name": sh_row["shop_name"], "stock": {}})
+            shop["name"] = sh_row["shop_name"]
+            shop["stock"][sh_row["item_id"]] = {
+                "item_id": sh_row["item_id"],
+                "buy_price": sh_row["buy_price"],
+                "sell_price": sh_row["sell_price"],
+                "quantity": sh_row["quantity"],
+                "max_quantity": sh_row["max_quantity"],
+            }
+        if "barnaby_general" not in self.shops:
+            default_stock = [
+                ("bronze_axe", 25, 10, 5, 5),
+                ("bronze_pickaxe", 25, 10, 5, 5),
+                ("small_fishing_net", 15, 6, 5, 5),
+                ("bread", 14, 6, 12, 12),
+                ("pine_seed", 28, 12, 6, 6),
+            ]
+            barnaby = {"shop_id": "barnaby_general", "name": "Barnaby's General Store", "stock": {}}
+            for iid, bp, sp, qty, mqty in default_stock:
+                if self.items.get(iid) is not None:
+                    barnaby["stock"][iid] = {
+                        "item_id": iid,
+                        "buy_price": bp,
+                        "sell_price": sp,
+                        "quantity": qty,
+                        "max_quantity": mqty,
+                    }
+            self.shops["barnaby_general"] = barnaby
+
+        self.notice_motd = await self.db.load_notice_motd()
 
         self.meta, existed = await self.db.load_or_init_meta(
             self.config.time_scale,
@@ -1180,6 +1237,8 @@ class WorldEngine:
             "trade_decline": self._handle_trade_decline,
             "plant": self._handle_plant,
             "check_tree": self._handle_check_tree,
+            "buy": self._handle_buy,
+            "sell": self._handle_sell,
         }
         handler = handlers.get(req.action)
         if handler is None:
@@ -1552,8 +1611,24 @@ class WorldEngine:
             msg = f"You open the Ashbrook Bank Chest ({stored_total} items safely stored). Use the Bank tab to deposit or withdraw."
         elif obj.kind == "notice_board":
             chronicle = self.build_chronicle()
-            msg = self._format_notice_board_text(chronicle)
+            base_msg = self._format_notice_board_text(chronicle)
+            motd_text = str(self.notice_motd.get("message", "")).strip()
+            motd_author = str(self.notice_motd.get("author", "Town Crier")).strip() or "Town Crier"
+            if motd_text:
+                msg = f"Village Bulletin ({motd_author}): \"{motd_text}\" | {base_msg}"
+                extra_details["notice_motd"] = dict(self.notice_motd)
+            else:
+                msg = base_msg
             extra_details["chronicle"] = [c.model_dump() for c in chronicle]
+        elif obj.kind == "shop_counter":
+            shop = self.shops.get("barnaby_general")
+            if shop and shop.get("stock"):
+                lines = [
+                    f"{self.items.get(iid).name if self.items.get(iid) else iid} ({entry['buy_price']}c, qty {entry['quantity']})"
+                    for iid, entry in shop["stock"].items()
+                ]
+                msg = f"{shop['name']} Stock: " + ", ".join(lines) + ". Use 'buy' or 'sell' nearby."
+                extra_details["shop"] = shop
 
         self._record_event(
             event_type="object_interacted",
@@ -3290,6 +3365,269 @@ class WorldEngine:
                 "remaining_yield": pt.remaining_yield,
             },
         )
+
+    # ------------------------------------------------------------------
+    # Stage 4B.5: Shopkeeper Buy/Sell & Admin Sprites/Shops/Bulletin
+    # ------------------------------------------------------------------
+    def _is_near_shop(self, actor: SimEntity) -> bool:
+        for obj in self.world_map.objects_in_range(actor.x, actor.y, 3):
+            if obj.kind == "shop_counter" or "shop" in obj.tags:
+                return True
+        for other in self.entities.values():
+            if other.kind == "npc" and other.is_alive and other.visual_role == "shopkeeper":
+                if self.world_map.chebyshev_distance(actor.x, actor.y, other.x, other.y) <= 3:
+                    return True
+        return False
+
+    def _handle_buy(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        if not self._is_near_shop(actor):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NOT_NEAR_SHOP",
+                message="You must be near a shopkeeper or shop counter to buy items.",
+            )
+        shop_id = str(req.params.get("shop_id", "barnaby_general")).strip().lower() or "barnaby_general"
+        item_id = str(req.params.get("item_id", "")).strip().lower()
+        try:
+            qty = max(1, int(req.params.get("quantity", 1)))
+        except (TypeError, ValueError):
+            qty = 1
+        shop = self.shops.get(shop_id)
+        if shop is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="SHOP_NOT_FOUND",
+                message=f"Shop '{shop_id}' does not exist.",
+            )
+        entry = shop["stock"].get(item_id)
+        if entry is None or entry["quantity"] < qty:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_STOCK",
+                message=f"That shop does not have {qty}x '{item_id}' in stock.",
+            )
+        idef = self.items.get(item_id)
+        if idef is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="UNKNOWN_ITEM",
+                message=f"Unknown item '{item_id}'.",
+            )
+        total_cost = int(entry["buy_price"]) * qty
+        if actor.inv.count_item("coins") < total_cost:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INSUFFICIENT_COINS",
+                message=f"Need {total_cost} coins to buy {qty}x {idef.name}.",
+            )
+        if not actor.inv.can_add_item(self.items, item_id, qty):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVENTORY_FULL",
+                message="Your inventory does not have space for that purchase.",
+            )
+        actor.inv.remove_item("coins", total_cost)
+        actor.inv.add_item(self.items, item_id, qty)
+        actor.sync_coins()
+        entry["quantity"] -= qty
+        self._record_event(
+            event_type="shop_trade",
+            actor_id=actor.id,
+            x=actor.x,
+            y=actor.y,
+            summary=f"{actor.name} bought {qty}x {idef.name} from {shop['name']} for {total_cost} coins.",
+            payload={"shop_id": shop_id, "side": "buy", "item_id": item_id, "quantity": qty, "coins": total_cost},
+        )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Bought {qty}x {idef.name} for {total_cost} coins.",
+            details={"shop_id": shop_id, "item_id": item_id, "quantity": qty, "total_cost": total_cost},
+        )
+
+    def _handle_sell(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        if not self._is_near_shop(actor):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NOT_NEAR_SHOP",
+                message="You must be near a shopkeeper or shop counter to sell items.",
+            )
+        shop_id = str(req.params.get("shop_id", "barnaby_general")).strip().lower() or "barnaby_general"
+        item_id = str(req.params.get("item_id", "")).strip().lower()
+        try:
+            qty = max(1, int(req.params.get("quantity", 1)))
+        except (TypeError, ValueError):
+            qty = 1
+        if item_id == "coins":
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVALID_ITEM",
+                message="You cannot sell coins for coins.",
+            )
+        idef = self.items.get(item_id)
+        if idef is None or actor.inv.count_item(item_id) < qty:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INSUFFICIENT_ITEMS",
+                message=f"You do not have {qty}x '{item_id}' to sell.",
+            )
+        shop = self.shops.get(shop_id) or {"shop_id": shop_id, "name": "General Store", "stock": {}}
+        entry = shop["stock"].get(item_id)
+        unit_price = int(entry["sell_price"]) if entry is not None else max(1, idef.value // 2)
+        total_payout = unit_price * qty
+        actor.inv.remove_item(item_id, qty)
+        actor.inv.add_item(self.items, "coins", total_payout)
+        actor.sync_coins()
+        if entry is not None:
+            entry["quantity"] += qty
+        self._record_event(
+            event_type="shop_trade",
+            actor_id=actor.id,
+            x=actor.x,
+            y=actor.y,
+            summary=f"{actor.name} sold {qty}x {idef.name} at {shop['name']} for {total_payout} coins.",
+            payload={"shop_id": shop_id, "side": "sell", "item_id": item_id, "quantity": qty, "coins": total_payout},
+        )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Sold {qty}x {idef.name} for {total_payout} coins.",
+            details={"shop_id": shop_id, "item_id": item_id, "quantity": qty, "total_payout": total_payout},
+        )
+
+    async def admin_assign_sprite(
+        self,
+        target_kind: str,
+        target_id: str,
+        data_url: str,
+        archetype: str = "",
+        primary_color: str = "#ef4444",
+        secondary_color: str = "#f59e0b",
+    ) -> dict[str, Any]:
+        tk = target_kind.strip().lower()
+        tid = target_id.strip().lower()
+        if tk not in ("asset", "npc", "agent_skin"):
+            raise ValueError("target_kind must be 'asset', 'npc', or 'agent_skin'.")
+        if not tid or not data_url.startswith("data:image/png;base64,"):
+            raise ValueError("Valid target_id and PNG data_url are required.")
+        await self.db.upsert_sprite_assignment(tk, tid, data_url, archetype, primary_color, secondary_color)
+        if tk == "asset":
+            self.sprite_catalog["assets"][tid] = data_url
+        elif tk == "npc":
+            self.sprite_catalog["npcs"][tid] = data_url
+        else:
+            skins = [s for s in self.sprite_catalog["agent_skins"] if s["id"] != tid]
+            skins.append(
+                {
+                    "id": tid,
+                    "data_url": data_url,
+                    "archetype": archetype,
+                    "primary_color": primary_color,
+                    "secondary_color": secondary_color,
+                }
+            )
+            self.sprite_catalog["agent_skins"] = skins
+        return {"assigned": True, "target_kind": tk, "target_id": tid, "sprite_catalog": self.sprite_catalog}
+
+    async def admin_delete_sprite(self, target_kind: str, target_id: str) -> dict[str, Any]:
+        tk = target_kind.strip().lower()
+        tid = target_id.strip().lower()
+        await self.db.delete_sprite_assignment(tk, tid)
+        if tk == "asset":
+            self.sprite_catalog["assets"].pop(tid, None)
+        elif tk == "npc":
+            self.sprite_catalog["npcs"].pop(tid, None)
+        elif tk == "agent_skin":
+            self.sprite_catalog["agent_skins"] = [
+                s for s in self.sprite_catalog["agent_skins"] if s["id"] != tid
+            ]
+        return {"deleted": True, "target_kind": tk, "target_id": tid, "sprite_catalog": self.sprite_catalog}
+
+    async def admin_upsert_shop_stock(
+        self,
+        shop_id: str,
+        shop_name: str,
+        item_id: str,
+        buy_price: int,
+        sell_price: int,
+        quantity: int,
+        max_quantity: int,
+    ) -> dict[str, Any]:
+        sid = shop_id.strip().lower()
+        iid = item_id.strip().lower()
+        if not sid or self.items.get(iid) is None:
+            raise ValueError(f"Invalid shop_id '{sid}' or unknown item_id '{iid}'.")
+        sname = shop_name.strip() or sid.replace("_", " ").title()
+        bp = max(1, int(buy_price))
+        sp = max(0, int(sell_price))
+        qty = max(0, int(quantity))
+        mqty = max(qty, int(max_quantity))
+        await self.db.upsert_shop_stock(sid, sname, iid, bp, sp, qty, mqty)
+        shop = self.shops.setdefault(sid, {"shop_id": sid, "name": sname, "stock": {}})
+        shop["name"] = sname
+        shop["stock"][iid] = {
+            "item_id": iid,
+            "buy_price": bp,
+            "sell_price": sp,
+            "quantity": qty,
+            "max_quantity": mqty,
+        }
+        return {"saved": True, "shop": shop}
+
+    async def admin_delete_shop_stock(self, shop_id: str, item_id: str) -> dict[str, Any]:
+        sid = shop_id.strip().lower()
+        iid = item_id.strip().lower()
+        await self.db.delete_shop_stock(sid, iid)
+        if sid in self.shops:
+            self.shops[sid]["stock"].pop(iid, None)
+        return {"deleted": True, "shop_id": sid, "item_id": iid}
+
+    async def admin_set_notice_motd(self, message: str, author: str = "Town Crier") -> dict[str, Any]:
+        clean_msg = message.strip()[:280]
+        clean_author = author.strip()[:48] or "Town Crier"
+        self.notice_motd = {
+            "message": clean_msg,
+            "author": clean_author,
+            "updated_tick": self.current_tick,
+        }
+        await self.db.upsert_notice_motd(clean_msg, clean_author, self.current_tick)
+        self._record_event(
+            event_type="admin_notice_motd_updated",
+            summary=f"[Admin] Updated Village Notice Board bulletin ({clean_author}): {clean_msg or '(cleared)'}",
+            payload={"notice_motd": self.notice_motd, "observer_only": True},
+        )
+        return {"updated": True, "notice_motd": self.notice_motd}
 
     # ------------------------------------------------------------------
     # Authoritative 0.6s Tick Loop
@@ -5084,6 +5422,7 @@ class WorldEngine:
             initial_chunks=initial_chunks,
             security_zones=self.world_map.security_zone_views(),
             item_catalog=self.items.raw_items,
+            sprite_catalog=self.sprite_catalog,
             objects=init_objects,
             entities=visible_entities,
             ground_loot=visible_loot,
@@ -5191,6 +5530,9 @@ class WorldEngine:
             asset_catalog=self.asset_types.raw_assets,
             npc_catalog=self.npc_types.raw_npc_types,
             npc_templates=sorted(self.npc_types.npc_types.keys()),
+            sprite_catalog=self.sprite_catalog,
+            shops=self.shops,
+            notice_motd=self.notice_motd,
             objects=[self._object_view(oid) for oid in self.world_map.objects],
             entities=[
                 e.to_observer_view(self.current_tick, self.config.bank_combat_cooldown_ticks)

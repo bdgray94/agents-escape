@@ -17,6 +17,11 @@ server/data/snapshots/
 # Godot 4
 client/.godot/
 client/*.translation
+*.import
+
+# Local environment overrides
+.env
+server/.env
 
 # OS / Editor
 .DS_Store

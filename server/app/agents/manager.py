@@ -484,9 +484,18 @@ class AgentManager:
                     agent_id=agent.id,
                     sim_tick=self.engine.current_tick,
                     summary=f"Read the Village Notice Board: {res.message[:160]}",
-                    importance=0.4,
+                    importance=0.45,
                     valence=0.1,
                 )
+                motd = res.details.get("notice_motd")
+                if isinstance(motd, dict) and str(motd.get("message", "")).strip():
+                    author = str(motd.get("author", "Town Crier")).strip() or "Town Crier"
+                    await self.memory.record_discovered_knowledge(
+                        agent_id=agent.id,
+                        subject_key="village_bulletin",
+                        statement=f"Village Notice Board ({author}): {str(motd['message']).strip()}",
+                        tick=self.engine.current_tick,
+                    )
 
     def _record_pair_utterance(
         self, speaker_id: str, listener_id: str, current_tick: int, message: str

@@ -745,10 +745,34 @@
 
       <!-- TAB 3: VILLAGE NOTICE BOARD -->
       <div id="tab-chronicle" class="tab-pane">
+        <div class="panel-box" style="margin:8px 8px 0 8px;">
+          <div class="panel-box-header">
+            <span class="panel-box-title">Village Notice Board Bulletin (MOTD)</span>
+            <span class="badge info">Diegetic</span>
+          </div>
+          <div class="form-grid" style="margin-bottom:6px;">
+            <div class="form-field">
+              <label>Posted By (In-World Author)</label>
+              <input id="motdAuthorInput" type="text" value="Town Crier" placeholder="e.g. Town Crier, Barnaby" />
+            </div>
+            <div class="form-field">
+              <label>Current Bulletin</label>
+              <div id="motdCurrentPreview" class="card-sub" style="padding-top:4px;">(No active bulletin)</div>
+            </div>
+          </div>
+          <div class="form-row" style="margin-bottom:6px;">
+            <input id="motdMessageInput" type="text" maxlength="280" placeholder="e.g. Travelers report rich tin veins east of the river..." style="flex:1;" />
+          </div>
+          <div class="form-row" style="justify-content:space-between;">
+            <button id="motdClearBtn" class="small">Clear Bulletin</button>
+            <button id="motdSaveBtn" class="primary">Post to Notice Board</button>
+          </div>
+          <div id="motdStatus" class="status-msg">Inhabitants only learn this bulletin when they walk up and read the Village Notice Board.</div>
+        </div>
         <div class="section grow">
           <h2>Ashbrook Village Notice Board <span id="chronicleCount" class="badge">0</span></h2>
           <p class="card-sub" style="margin-bottom: 10px;">
-            Diegetic plaza chronicle. Inhabitants only see these tallies when they walk up and interact with the Village Notice Board at (18, 18).
+            Diegetic plaza chronicle. Inhabitants only see these tallies when they walk up and interact with the Village Notice Board.
           </p>
           <div id="chronicleList" class="list"></div>
         </div>
@@ -777,6 +801,7 @@
           <button class="sub-btn" data-admin-tab="items">Items</button>
           <button class="sub-btn" data-admin-tab="assets">Assets</button>
           <button class="sub-btn" data-admin-tab="npcs">NPCs</button>
+          <button class="sub-btn" data-admin-tab="shops">Shops</button>
           <button class="sub-btn" data-admin-tab="sprites">Sprites</button>
           <button class="sub-btn" data-admin-tab="snapshots">Snapshots</button>
         </div>
@@ -1377,7 +1402,57 @@
           </div>
         </div>
 
-        <!-- ADMIN SUB-TAB 5: 16PX PIXEL ART SPRITE GENERATOR -->
+        <!-- ADMIN SUB-TAB 5: SHOPKEEPER STOCK EDITOR -->
+        <div id="admin-shops" class="sub-pane">
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Shopkeeper Stock Editor</span>
+              <span class="badge info">Live Economy</span>
+            </div>
+            <div class="form-grid" style="margin-bottom:6px;">
+              <div class="form-field">
+                <label>Shop ID</label>
+                <input id="shopIdInput" type="text" value="barnaby_general" placeholder="barnaby_general" />
+              </div>
+              <div class="form-field">
+                <label>Shop Name</label>
+                <input id="shopNameInput" type="text" value="Barnaby's General Store" />
+              </div>
+            </div>
+            <div class="form-grid" style="margin-bottom:6px;">
+              <div class="form-field span-2">
+                <label>Item (from Item Forge)</label>
+                <select id="shopItemSelect"></select>
+              </div>
+            </div>
+            <div class="form-grid-3" style="margin-bottom:8px;">
+              <div class="form-field">
+                <label>Buy Price (c)</label>
+                <input id="shopBuyPrice" type="number" min="1" value="20" />
+              </div>
+              <div class="form-field">
+                <label>Sell Price (c)</label>
+                <input id="shopSellPrice" type="number" min="0" value="8" />
+              </div>
+              <div class="form-field">
+                <label>Stock Qty</label>
+                <input id="shopQty" type="number" min="0" value="10" />
+              </div>
+            </div>
+            <div class="form-row" style="justify-content:flex-end;">
+              <button id="shopSaveStockBtn" class="primary">Add / Update Stock</button>
+            </div>
+            <div id="shopStatus" class="status-msg">Edit Barnaby's stock or create new shopkeepers. Players &amp; agents can buy/sell nearby.</div>
+          </div>
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Current Shop Inventory <span id="shopStockCount" class="badge">0</span></span>
+            </div>
+            <div id="shopStockList" class="list" style="max-height:360px;"></div>
+          </div>
+        </div>
+
+        <!-- ADMIN SUB-TAB 6: 16PX PIXEL ART SPRITE GENERATOR & ASSIGNER -->
         <div id="admin-sprites" class="sub-pane">
           <div class="panel-box">
             <div class="panel-box-header">
@@ -1393,28 +1468,52 @@
                 </select>
               </label>
               <label>Template / Hint
-                <input id="spriteHintInput" type="text" value="dragon" placeholder="e.g. dragon, wolf, sword, seed" />
+                <input id="spriteHintInput" type="text" value="goblin" placeholder="e.g. dragon, goblin, cow, tree, humanoid" />
               </label>
               <label>Primary Color
-                <input id="spritePrimaryColor" type="color" value="#dc2626" />
+                <input id="spritePrimaryColor" type="color" value="#65a30d" />
               </label>
               <label>Accent Color
-                <input id="spriteSecondaryColor" type="color" value="#f59e0b" />
+                <input id="spriteSecondaryColor" type="color" value="#92400e" />
               </label>
             </div>
             <div class="form-row" style="margin-bottom:8px;">
-              <input id="spriteSeedInput" type="text" placeholder="Optional variant seed (e.g. elder_fire_dragon)" style="flex:1;" />
+              <input id="spriteSeedInput" type="text" placeholder="Optional variant seed (e.g. villager_blue)" style="flex:1;" />
               <button id="generateSpriteBtn" class="primary">Generate 16px Sprite</button>
             </div>
-            <div style="display:flex;align-items:center;gap:14px;padding:10px;background:#0b0f14;border:1px solid #263140;border-radius:6px;">
+            <div style="display:flex;align-items:center;gap:14px;padding:10px;background:#0b0f14;border:1px solid #263140;border-radius:6px;margin-bottom:10px;">
               <img id="spritePreviewImg" width="96" height="96" alt="16px Sprite Preview" style="image-rendering:pixelated;background:#161d26;border:1px solid #334155;border-radius:4px;" />
               <div style="flex:1;">
-                <div id="spriteMetaText" class="card-sub">Click Generate to render a crisp 16×16 pixel sprite on the spot (e.g. Fire Dragon, Goblin, Oak Seed, Sword).</div>
+                <div id="spriteMetaText" class="card-sub">Click Generate to render a crisp 16×16 pixel sprite, then assign it to any Asset, NPC type, or the Agent Skin Pool!</div>
                 <div class="form-row" style="margin-top:8px;">
                   <a id="spriteDownloadLink" class="badge info" style="text-decoration:none;display:none;" download="sprite_16px.png">Download PNG</a>
                 </div>
               </div>
             </div>
+            <div class="form-grid" style="margin-bottom:8px;">
+              <div class="form-field">
+                <label>Assign To</label>
+                <select id="spriteAssignKind">
+                  <option value="npc">NPC Type (goblin, cow, guard, dragon...)</option>
+                  <option value="asset">World Asset (tree, oak_tree, copper_rock...)</option>
+                  <option value="agent_skin">Agent Skin Pool (multi-skin variety)</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label>Target ID / Skin Name</label>
+                <input id="spriteAssignTarget" type="text" value="goblin" placeholder="e.g. goblin, tree, villager_1" />
+              </div>
+            </div>
+            <div class="form-row" style="justify-content:flex-end;">
+              <button id="assignSpriteBtn" class="primary">Assign Sprite to World</button>
+            </div>
+            <div id="spriteAssignStatus" class="status-msg">Assigned sprites render immediately on both the Observer map and Godot client!</div>
+          </div>
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Assigned World Sprites &amp; Agent Skins <span id="assignedSpritesCount" class="badge">0</span></span>
+            </div>
+            <div id="assignedSpritesList" class="list" style="max-height:280px;"></div>
           </div>
         </div>
 
@@ -1729,6 +1828,52 @@
       return { x, y };
     }
 
+    const spriteImgCache = new Map();
+    let lastGeneratedSpriteDataUrl = '';
+    let lastGeneratedSpriteMeta = { archetype: '', primary_color: '#65a30d', secondary_color: '#92400e' };
+
+    function getCachedSpriteImg(dataUrl) {
+      if (!dataUrl) return null;
+      let img = spriteImgCache.get(dataUrl);
+      if (!img) {
+        img = new Image();
+        img.src = dataUrl;
+        spriteImgCache.set(dataUrl, img);
+      }
+      return (img.complete && img.naturalWidth > 0) ? img : null;
+    }
+
+    function hashString(str) {
+      let h = 2166136261;
+      for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      return h >>> 0;
+    }
+
+    function spriteForEntity(ent) {
+      const cat = state && state.sprite_catalog;
+      if (!cat) return null;
+      if (ent.kind === 'npc') {
+        const key = (ent.npc_type || ent.visual_role || '').toLowerCase();
+        const url = (cat.npcs && (cat.npcs[key] || cat.npcs[(ent.visual_role || '').toLowerCase()])) || null;
+        return getCachedSpriteImg(url);
+      }
+      const skins = cat.agent_skins || [];
+      if (skins.length > 0) {
+        const idx = hashString(String(ent.id || ent.name || '0')) % skins.length;
+        return getCachedSpriteImg(skins[idx].data_url);
+      }
+      return null;
+    }
+
+    function spriteForObject(obj) {
+      const cat = state && state.sprite_catalog;
+      if (!cat || !cat.assets) return null;
+      return getCachedSpriteImg(cat.assets[(obj.kind || '').toLowerCase()] || null);
+    }
+
     function renderMap() {
       if (!state) return;
       clampCamera();
@@ -1816,6 +1961,11 @@
           ctx.beginPath();
           ctx.arc(cx, cy, Math.max(1.2, tilePx * 0.24), 0, Math.PI * 2);
           ctx.fill();
+          continue;
+        }
+        const objSprite = obj.available ? spriteForObject(obj) : null;
+        if (objSprite && tilePx >= 5) {
+          ctx.drawImage(objSprite, (obj.x - camX) * tilePx, (obj.y - camY) * tilePx, ow * tilePx, oh * tilePx);
           continue;
         }
         if (cat === 'tree') {
@@ -1909,13 +2059,24 @@
         const cx = (ent.x - camX + 0.5) * tilePx;
         const cy = (ent.y - camY + 0.5) * tilePx;
         const r = Math.max(ent.kind === 'npc' ? 2.8 : 4.0, tilePx * (ent.kind === 'npc' ? 0.32 : 0.38));
-        ctx.fillStyle = (ent.kind === 'npc' && ent.color) ? ent.color : (ROLE_COLORS[ent.visual_role] || '#f97316');
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = ent.is_outlaw ? '#ef4444' : (ent.in_combat ? '#f97316' : '#ffffff');
-        ctx.lineWidth = (ent.is_outlaw || ent.in_combat) ? 2.0 : 1.1;
-        ctx.stroke();
+        const entSprite = spriteForEntity(ent);
+        if (entSprite && tilePx >= 5) {
+          const sz = Math.max(10, tilePx * 1.15);
+          ctx.drawImage(entSprite, cx - sz / 2, cy - sz / 2, sz, sz);
+          if (ent.is_outlaw || ent.in_combat) {
+            ctx.strokeStyle = ent.is_outlaw ? '#ef4444' : '#f97316';
+            ctx.lineWidth = 1.6;
+            ctx.strokeRect(cx - sz / 2, cy - sz / 2, sz, sz);
+          }
+        } else {
+          ctx.fillStyle = (ent.kind === 'npc' && ent.color) ? ent.color : (ROLE_COLORS[ent.visual_role] || '#f97316');
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = ent.is_outlaw ? '#ef4444' : (ent.in_combat ? '#f97316' : '#ffffff');
+          ctx.lineWidth = (ent.is_outlaw || ent.in_combat) ? 2.0 : 1.1;
+          ctx.stroke();
+        }
 
         if (showLabels) {
           if (ent.hp < ent.max_hp) {
@@ -2018,6 +2179,7 @@
       populateSelectPreservingValue($('assetForgeSeedItem'), seedOpts);
       populateSelectPreservingValue($('npcTypeDropItem'), simpleItemOptionsHtml);
       populateSelectPreservingValue($('liveNpcDropItem'), simpleItemOptionsHtml);
+      if ($('shopItemSelect')) populateSelectPreservingValue($('shopItemSelect'), simpleItemOptionsHtml);
 
       renderItemCatalogList();
     }
@@ -3261,11 +3423,13 @@
           primary_color: primary,
           secondary_color: secondary,
           seed: seed || hint,
-          scale: 6,
+          scale: 2,
         }),
       });
       if (!res.ok) return;
       const data = await res.json();
+      lastGeneratedSpriteDataUrl = data.data_url;
+      lastGeneratedSpriteMeta = { archetype: data.archetype, primary_color: primary, secondary_color: secondary };
       $('spritePreviewImg').src = data.data_url;
       $('spriteMetaText').textContent = `Generated 16×16 '${data.archetype}' sprite (${primary} / ${secondary}).`;
       const dl = $('spriteDownloadLink');
@@ -3273,6 +3437,166 @@
       dl.download = `${(seed || data.archetype || 'sprite').replace(/[^a-z0-9_-]/gi, '_')}_16px.png`;
       dl.style.display = 'inline-block';
     });
+
+    $('assignSpriteBtn').addEventListener('click', async () => {
+      const st = $('spriteAssignStatus');
+      if (!lastGeneratedSpriteDataUrl) {
+        st.textContent = 'Generate a 16px sprite first!';
+        st.className = 'status-msg err';
+        return;
+      }
+      const target_kind = $('spriteAssignKind').value;
+      const target_id = $('spriteAssignTarget').value.trim();
+      const res = await fetch('/observer/api/admin/sprites/assign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          target_kind,
+          target_id,
+          data_url: lastGeneratedSpriteDataUrl,
+          archetype: lastGeneratedSpriteMeta.archetype,
+          primary_color: lastGeneratedSpriteMeta.primary_color,
+          secondary_color: lastGeneratedSpriteMeta.secondary_color,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        st.textContent = `Assigned sprite to ${target_kind} "${target_id}" — live on Observer & Godot!`;
+        st.className = 'status-msg ok';
+      } else {
+        st.textContent = data.detail || 'Could not assign sprite.';
+        st.className = 'status-msg err';
+      }
+    });
+
+    window.removeAssignedSprite = async (kind, id) => {
+      await fetch(`/observer/api/admin/sprites/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    };
+
+    $('shopSaveStockBtn').addEventListener('click', async () => {
+      const st = $('shopStatus');
+      const qty = Number($('shopQty').value) || 0;
+      const res = await fetch('/observer/api/admin/shops/stock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          shop_id: $('shopIdInput').value.trim() || 'barnaby_general',
+          shop_name: $('shopNameInput').value.trim() || "Barnaby's General Store",
+          item_id: $('shopItemSelect').value,
+          buy_price: Number($('shopBuyPrice').value) || 10,
+          sell_price: Number($('shopSellPrice').value) || 4,
+          quantity: qty,
+          max_quantity: Math.max(qty, 1),
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        st.textContent = `Updated stock in ${data.shop.name}!`;
+        st.className = 'status-msg ok';
+      } else {
+        st.textContent = data.detail || 'Could not update shop stock.';
+        st.className = 'status-msg err';
+      }
+    });
+
+    window.editShopStockEntry = (shopId, itemId) => {
+      const shop = state && state.shops && state.shops[shopId];
+      const entry = shop && shop.stock && shop.stock[itemId];
+      if (!entry) return;
+      $('shopIdInput').value = shopId;
+      $('shopNameInput').value = shop.name || shopId;
+      $('shopItemSelect').value = itemId;
+      $('shopBuyPrice').value = entry.buy_price;
+      $('shopSellPrice').value = entry.sell_price;
+      $('shopQty').value = entry.quantity;
+    };
+
+    window.deleteShopStockEntry = async (shopId, itemId) => {
+      await fetch(`/observer/api/admin/shops/${encodeURIComponent(shopId)}/stock/${encodeURIComponent(itemId)}`, { method: 'DELETE' });
+    };
+
+    $('motdSaveBtn').addEventListener('click', async () => {
+      const st = $('motdStatus');
+      const res = await fetch('/observer/api/admin/notice_board', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          author: $('motdAuthorInput').value.trim() || 'Town Crier',
+          message: $('motdMessageInput').value.trim(),
+        }),
+      });
+      if (res.ok) {
+        st.textContent = 'Posted bulletin to the Village Notice Board!';
+        st.className = 'status-msg ok';
+      }
+    });
+
+    $('motdClearBtn').addEventListener('click', async () => {
+      $('motdMessageInput').value = '';
+      await fetch('/observer/api/admin/notice_board', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ author: $('motdAuthorInput').value.trim() || 'Town Crier', message: '' }),
+      });
+      $('motdStatus').textContent = 'Cleared Village Notice Board bulletin.';
+      $('motdStatus').className = 'status-msg';
+    });
+
+    function syncStage4b5Panels() {
+      if (!state) return;
+      // 1. Notice Board MOTD preview
+      const motd = state.notice_motd || {};
+      const previewEl = $('motdCurrentPreview');
+      if (previewEl) {
+        previewEl.textContent = motd.message ? `${motd.author || 'Town Crier'}: "${motd.message}"` : '(No active bulletin)';
+      }
+
+      // 2. Shopkeeper Stock list
+      const shopId = ($('shopIdInput')?.value || 'barnaby_general').trim().toLowerCase();
+      const shop = (state.shops || {})[shopId];
+      const stockEntries = shop && shop.stock ? Object.values(shop.stock) : [];
+      if ($('shopStockCount')) $('shopStockCount').textContent = String(stockEntries.length);
+      if ($('shopStockList')) {
+        $('shopStockList').innerHTML = stockEntries.length === 0
+          ? '<div class="card"><div class="card-sub">No items stocked in this shop yet.</div></div>'
+          : stockEntries.map(s => {
+              const nm = state.item_catalog?.[s.item_id]?.name || s.item_id;
+              return `
+                <div class="card">
+                  <div class="card-top">
+                    <span class="card-name">${esc(nm)} <span class="badge">×${s.quantity}</span></span>
+                    <div class="card-actions">
+                      <button class="small" onclick="editShopStockEntry('${esc(shopId)}','${esc(s.item_id)}')">Edit</button>
+                      <button class="small danger" onclick="deleteShopStockEntry('${esc(shopId)}','${esc(s.item_id)}')">Del</button>
+                    </div>
+                  </div>
+                  <div class="card-sub">Buy: ${s.buy_price}c • Sell: ${s.sell_price}c</div>
+                </div>
+              `;
+            }).join('');
+      }
+
+      // 3. Assigned Sprites & Agent Skins list
+      const cat = state.sprite_catalog || { assets: {}, npcs: {}, agent_skins: [] };
+      const rows = [];
+      for (const [k, url] of Object.entries(cat.npcs || {})) rows.push({ kind: 'npc', id: k, url });
+      for (const [k, url] of Object.entries(cat.assets || {})) rows.push({ kind: 'asset', id: k, url });
+      for (const sk of (cat.agent_skins || [])) rows.push({ kind: 'agent_skin', id: sk.id, url: sk.data_url });
+      if ($('assignedSpritesCount')) $('assignedSpritesCount').textContent = String(rows.length);
+      if ($('assignedSpritesList')) {
+        $('assignedSpritesList').innerHTML = rows.length === 0
+          ? '<div class="card"><div class="card-sub">No sprites assigned yet. Generate a sprite above and click Assign!</div></div>'
+          : rows.map(r => `
+              <div class="card" style="display:flex;align-items:center;gap:10px;">
+                <img src="${r.url}" width="32" height="32" style="image-rendering:pixelated;background:#161d26;border:1px solid #334155;border-radius:4px;" />
+                <div style="flex:1;">
+                  <div class="card-name">${esc(r.id)} <span class="badge">${esc(r.kind)}</span></div>
+                </div>
+                <button class="small danger" onclick="removeAssignedSprite('${esc(r.kind)}','${esc(r.id)}')">Remove</button>
+              </div>
+            `).join('');
+      }
+    }
 
     $('togglePauseBtn').addEventListener('click', async () => {
       if (!state) return;
@@ -3524,6 +3848,7 @@
         ensureTerrainLoaded();
         renderMap();
         renderPanels();
+        syncStage4b5Panels();
         updateHoverText();
       };
       ws.onclose = () => {

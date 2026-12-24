@@ -199,6 +199,30 @@ class GenerateSpritePayload(BaseModel):
     scale: int = Field(default=4, ge=1, le=8)
 
 
+class AssignSpritePayload(BaseModel):
+    target_kind: str = Field(pattern="^(asset|npc|agent_skin)$")
+    target_id: str = Field(min_length=1, max_length=64)
+    data_url: str = Field(min_length=22, max_length=65536)
+    archetype: str = Field(default="", max_length=48)
+    primary_color: str = Field(default="#ef4444", max_length=16)
+    secondary_color: str = Field(default="#f59e0b", max_length=16)
+
+
+class UpsertShopStockPayload(BaseModel):
+    shop_id: str = Field(default="barnaby_general", min_length=2, max_length=48)
+    shop_name: str = Field(default="Barnaby's General Store", min_length=1, max_length=64)
+    item_id: str = Field(min_length=1, max_length=48)
+    buy_price: int = Field(default=15, ge=1, le=1_000_000)
+    sell_price: int = Field(default=6, ge=0, le=1_000_000)
+    quantity: int = Field(default=10, ge=0, le=100_000)
+    max_quantity: int = Field(default=10, ge=0, le=100_000)
+
+
+class SetNoticeMotdPayload(BaseModel):
+    message: str = Field(default="", max_length=280)
+    author: str = Field(default="Town Crier", max_length=48)
+
+
 class ObserverHub:
     """Broadcasts administrative snapshots to connected Observer dashboards (§11.2)."""
 
@@ -292,6 +316,63 @@ def create_observer_app(
             seed=body.seed,
             scale=body.scale,
         )
+
+    @app.post("/observer/api/admin/sprites/assign")
+    async def admin_assign_sprite(body: AssignSpritePayload) -> dict[str, Any]:
+        try:
+            res = await engine.admin_assign_sprite(
+                target_kind=body.target_kind,
+                target_id=body.target_id,
+                data_url=body.data_url,
+                archetype=body.archetype,
+                primary_color=body.primary_color,
+                secondary_color=body.secondary_color,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await game_manager.resync_all_clients()
+        await hub.broadcast_now()
+        return res
+
+    @app.delete("/observer/api/admin/sprites/{target_kind}/{target_id}")
+    async def admin_delete_sprite(target_kind: str, target_id: str) -> dict[str, Any]:
+        res = await engine.admin_delete_sprite(target_kind, target_id)
+        await game_manager.resync_all_clients()
+        await hub.broadcast_now()
+        return res
+
+    @app.get("/observer/api/admin/shops")
+    async def admin_list_shops() -> dict[str, Any]:
+        return {"shops": engine.shops}
+
+    @app.post("/observer/api/admin/shops/stock")
+    async def admin_upsert_shop_stock(body: UpsertShopStockPayload) -> dict[str, Any]:
+        try:
+            res = await engine.admin_upsert_shop_stock(
+                shop_id=body.shop_id,
+                shop_name=body.shop_name,
+                item_id=body.item_id,
+                buy_price=body.buy_price,
+                sell_price=body.sell_price,
+                quantity=body.quantity,
+                max_quantity=body.max_quantity,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await hub.broadcast_now()
+        return res
+
+    @app.delete("/observer/api/admin/shops/{shop_id}/stock/{item_id}")
+    async def admin_delete_shop_stock(shop_id: str, item_id: str) -> dict[str, Any]:
+        res = await engine.admin_delete_shop_stock(shop_id, item_id)
+        await hub.broadcast_now()
+        return res
+
+    @app.post("/observer/api/admin/notice_board")
+    async def admin_set_notice_board(body: SetNoticeMotdPayload) -> dict[str, Any]:
+        res = await engine.admin_set_notice_motd(message=body.message, author=body.author)
+        await hub.broadcast_now()
+        return res
 
     @app.get("/observer/api/chronicle")
     async def observer_chronicle() -> dict[str, Any]:

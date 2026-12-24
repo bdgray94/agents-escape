@@ -64,8 +64,45 @@ var _chunks_root: Node2D = null
 var _loaded_chunks: Dictionary = {}     # Vector2i(cx, cy) -> {"layer": TileMapLayer, "overview": Sprite2D, "version": int}
 var _requested_chunks: Dictionary = {}  # Vector2i(cx, cy) -> true
 var _last_center_chunk: Vector2i = Vector2i(-999, -999)
+var _sprite_assets: Dictionary = {}     # kind -> ImageTexture
+var _sprite_npcs: Dictionary = {}       # role -> ImageTexture
+var _sprite_agent_skins: Array = []     # Array[ImageTexture]
 
 @onready var camera: Camera2D = $Camera2D
+
+
+func _decode_data_url_texture(data_url: String) -> ImageTexture:
+	if not data_url.begins_with("data:image/png;base64,"):
+		return null
+	var b64 := data_url.substr("data:image/png;base64,".length())
+	var raw := Marshalls.base64_to_raw(b64)
+	if raw.is_empty():
+		return null
+	var img := Image.new()
+	if img.load_png_from_buffer(raw) != OK:
+		return null
+	return ImageTexture.create_from_image(img)
+
+
+func _load_sprite_catalog(cat: Dictionary) -> void:
+	_sprite_assets.clear()
+	_sprite_npcs.clear()
+	_sprite_agent_skins.clear()
+	var assets_map: Dictionary = cat.get("assets", {})
+	for k in assets_map.keys():
+		var tex := _decode_data_url_texture(str(assets_map[k]))
+		if tex != null:
+			_sprite_assets[str(k).to_lower()] = tex
+	var npcs_map: Dictionary = cat.get("npcs", {})
+	for k in npcs_map.keys():
+		var tex := _decode_data_url_texture(str(npcs_map[k]))
+		if tex != null:
+			_sprite_npcs[str(k).to_lower()] = tex
+	for sk in cat.get("agent_skins", []):
+		if typeof(sk) == TYPE_DICTIONARY:
+			var tex := _decode_data_url_texture(str(sk.get("data_url", "")))
+			if tex != null:
+				_sprite_agent_skins.append(tex)
 
 
 func _ready() -> void:
@@ -124,6 +161,7 @@ func load_world_init(payload: Dictionary) -> void:
 	is_chunked = bool(payload.get("chunked", false))
 	tick_duration_sec = maxf(0.05, float(payload.get("tick_duration_ms", 600)) / 1000.0)
 	security_zones = payload.get("security_zones", [])
+	_load_sprite_catalog(payload.get("sprite_catalog", {}))
 
 	var world_time: Dictionary = payload.get("world_time", {})
 	_day_phase = str(world_time.get("phase", "day"))
@@ -612,18 +650,32 @@ func _draw() -> void:
 		var is_outlaw: bool = bool(ent.get("is_outlaw", false))
 
 		draw_circle(pos + Vector2(0, 2.5), 5.0, Color(0, 0, 0, 0.34))
-		var custom_col = ent.get("color", null)
-		var body_color := _role_color(role, is_self)
-		if role != "inhabitant" and custom_col != null and str(custom_col) != "":
-			body_color = Color.html(str(custom_col))
-		var body_radius := 5.4 if role == "inhabitant" else 4.8
-		draw_circle(pos, body_radius, body_color)
+		var ent_tex: ImageTexture = null
+		if role == "inhabitant":
+			if _sprite_agent_skins.size() > 0:
+				var skin_idx := absi(str(ent["id"]).hash()) % _sprite_agent_skins.size()
+				ent_tex = _sprite_agent_skins[skin_idx]
+		elif _sprite_npcs.has(role.to_lower()):
+			ent_tex = _sprite_npcs[role.to_lower()]
 
-		var outline_color := Color(0.96, 0.22, 0.22) if is_outlaw else (Color(0.98, 0.48, 0.24) if in_combat else Color(0.96, 0.97, 1.0, 0.88))
-		draw_arc(pos, body_radius, 0.0, TAU, 16, outline_color, 1.4 if (in_combat or is_outlaw) else 0.9)
+		if ent_tex != null:
+			var srect := Rect2(pos.x - TILE_SIZE * 0.55, pos.y - TILE_SIZE * 0.55, TILE_SIZE * 1.1, TILE_SIZE * 1.1)
+			draw_texture_rect(ent_tex, srect, false)
+			if is_outlaw or in_combat:
+				draw_rect(srect, Color(0.96, 0.22, 0.22) if is_outlaw else Color(0.98, 0.48, 0.24), false, 1.2)
+		else:
+			var custom_col = ent.get("color", null)
+			var body_color := _role_color(role, is_self)
+			if role != "inhabitant" and custom_col != null and str(custom_col) != "":
+				body_color = Color.html(str(custom_col))
+			var body_radius := 5.4 if role == "inhabitant" else 4.8
+			draw_circle(pos, body_radius, body_color)
 
-		var facing_vec := _facing_to_vec(str(ent["facing"]))
-		draw_circle(pos + facing_vec * 3.0, 1.2, Color(0.98, 0.92, 0.72))
+			var outline_color := Color(0.96, 0.22, 0.22) if is_outlaw else (Color(0.98, 0.48, 0.24) if in_combat else Color(0.96, 0.97, 1.0, 0.88))
+			draw_arc(pos, body_radius, 0.0, TAU, 16, outline_color, 1.4 if (in_combat or is_outlaw) else 0.9)
+
+			var facing_vec := _facing_to_vec(str(ent["facing"]))
+			draw_circle(pos + facing_vec * 3.0, 1.2, Color(0.98, 0.92, 0.72))
 
 		if zoomed_out:
 			continue
@@ -715,6 +767,11 @@ func _draw_world_object(obj: Dictionary) -> void:
 			draw_circle(center + Vector2(0.5, 1.2), 4.8, Color(0.30, 0.31, 0.34))
 		elif kind == "fishing_spot" or cat == "fishing":
 			draw_arc(center, 2.5, 0.0, TAU, 12, Color(0.45, 0.68, 0.82, 0.35), 0.8)
+		return
+
+	if _sprite_assets.has(kind.to_lower()):
+		var orect := Rect2(tx * TILE_SIZE, ty * TILE_SIZE, ow * TILE_SIZE, oh * TILE_SIZE)
+		draw_texture_rect(_sprite_assets[kind.to_lower()], orect, false)
 		return
 
 	match kind:

@@ -28,6 +28,8 @@ ActionName = Literal[
     "trade_decline",
     "plant",
     "check_tree",
+    "buy",
+    "sell",
 ]
 EntityKind = Literal["player", "ai_inhabitant", "npc"]
 VisualRole = str
@@ -325,6 +327,7 @@ class WorldInitPayload(BaseModel):
     initial_chunks: list[ChunkPayload] = Field(default_factory=list)
     security_zones: list[SecurityZoneView] = Field(default_factory=list)
     item_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    sprite_catalog: dict[str, Any] = Field(default_factory=dict)
     objects: list[WorldObjectView]
     entities: list[EntityPublicView]
     ground_loot: list[GroundLootView] = Field(default_factory=list)
@@ -368,6 +371,9 @@ class ObserverSnapshotPayload(BaseModel):
     asset_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
     npc_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
     npc_templates: list[str] = Field(default_factory=list)
+    sprite_catalog: dict[str, Any] = Field(default_factory=dict)
+    shops: dict[str, Any] = Field(default_factory=dict)
+    notice_motd: dict[str, Any] = Field(default_factory=dict)
     objects: list[WorldObjectView]
     entities: list[EntityObserverView]
     ground_loot: list[GroundLootObserverView] = Field(default_factory=list)

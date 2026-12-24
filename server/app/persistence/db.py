@@ -229,6 +229,34 @@ CREATE TABLE IF NOT EXISTS planted_trees (
     remaining_yield INTEGER NOT NULL DEFAULT 0,
     max_yield INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS sprite_assignments (
+    target_kind TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    data_url TEXT NOT NULL,
+    archetype TEXT NOT NULL DEFAULT '',
+    primary_color TEXT NOT NULL DEFAULT '#ef4444',
+    secondary_color TEXT NOT NULL DEFAULT '#f59e0b',
+    PRIMARY KEY (target_kind, target_id)
+);
+
+CREATE TABLE IF NOT EXISTS shop_stock (
+    shop_id TEXT NOT NULL,
+    shop_name TEXT NOT NULL DEFAULT 'General Store',
+    item_id TEXT NOT NULL,
+    buy_price INTEGER NOT NULL DEFAULT 10,
+    sell_price INTEGER NOT NULL DEFAULT 5,
+    quantity INTEGER NOT NULL DEFAULT 10,
+    max_quantity INTEGER NOT NULL DEFAULT 10,
+    PRIMARY KEY (shop_id, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS notice_board_motd (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    message TEXT NOT NULL DEFAULT '',
+    author TEXT NOT NULL DEFAULT 'Town Crier',
+    updated_tick INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -1457,4 +1485,130 @@ class WorldDatabase:
             }
             for r in rows
         ]
+
+    # ------------------------------------------------------------------
+    # Stage 4B.5: Sprite Assignments, Shopkeeper Stock & Notice Board MOTD
+    # ------------------------------------------------------------------
+    async def upsert_sprite_assignment(
+        self,
+        target_kind: str,
+        target_id: str,
+        data_url: str,
+        archetype: str = "",
+        primary_color: str = "#ef4444",
+        secondary_color: str = "#f59e0b",
+    ) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO sprite_assignments (
+                target_kind, target_id, data_url, archetype, primary_color, secondary_color
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(target_kind, target_id) DO UPDATE SET
+                data_url = excluded.data_url,
+                archetype = excluded.archetype,
+                primary_color = excluded.primary_color,
+                secondary_color = excluded.secondary_color
+            """,
+            (target_kind, target_id, data_url, archetype, primary_color, secondary_color),
+        )
+        await self.conn.commit()
+
+    async def delete_sprite_assignment(self, target_kind: str, target_id: str) -> None:
+        await self.conn.execute(
+            "DELETE FROM sprite_assignments WHERE target_kind = ? AND target_id = ?",
+            (target_kind, target_id),
+        )
+        await self.conn.commit()
+
+    async def load_sprite_assignments(self) -> list[dict[str, Any]]:
+        cursor = await self.conn.execute("SELECT * FROM sprite_assignments ORDER BY target_kind, target_id")
+        rows = await cursor.fetchall()
+        return [
+            {
+                "target_kind": str(r["target_kind"]),
+                "target_id": str(r["target_id"]),
+                "data_url": str(r["data_url"]),
+                "archetype": str(r["archetype"]),
+                "primary_color": str(r["primary_color"]),
+                "secondary_color": str(r["secondary_color"]),
+            }
+            for r in rows
+        ]
+
+    async def upsert_shop_stock(
+        self,
+        shop_id: str,
+        shop_name: str,
+        item_id: str,
+        buy_price: int,
+        sell_price: int,
+        quantity: int,
+        max_quantity: int,
+    ) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO shop_stock (
+                shop_id, shop_name, item_id, buy_price, sell_price, quantity, max_quantity
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(shop_id, item_id) DO UPDATE SET
+                shop_name = excluded.shop_name,
+                buy_price = excluded.buy_price,
+                sell_price = excluded.sell_price,
+                quantity = excluded.quantity,
+                max_quantity = excluded.max_quantity
+            """,
+            (shop_id, shop_name, item_id, buy_price, sell_price, quantity, max_quantity),
+        )
+        await self.conn.commit()
+
+    async def delete_shop_stock(self, shop_id: str, item_id: str) -> None:
+        await self.conn.execute(
+            "DELETE FROM shop_stock WHERE shop_id = ? AND item_id = ?",
+            (shop_id, item_id),
+        )
+        await self.conn.commit()
+
+    async def load_shop_stock(self) -> list[dict[str, Any]]:
+        cursor = await self.conn.execute("SELECT * FROM shop_stock ORDER BY shop_id, item_id")
+        rows = await cursor.fetchall()
+        return [
+            {
+                "shop_id": str(r["shop_id"]),
+                "shop_name": str(r["shop_name"]),
+                "item_id": str(r["item_id"]),
+                "buy_price": int(r["buy_price"]),
+                "sell_price": int(r["sell_price"]),
+                "quantity": int(r["quantity"]),
+                "max_quantity": int(r["max_quantity"]),
+            }
+            for r in rows
+        ]
+
+    async def upsert_notice_motd(self, message: str, author: str, updated_tick: int) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO notice_board_motd (id, message, author, updated_tick)
+            VALUES (1, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                message = excluded.message,
+                author = excluded.author,
+                updated_tick = excluded.updated_tick
+            """,
+            (message, author, updated_tick),
+        )
+        await self.conn.commit()
+
+    async def load_notice_motd(self) -> dict[str, Any]:
+        cursor = await self.conn.execute("SELECT * FROM notice_board_motd WHERE id = 1")
+        row = await cursor.fetchone()
+        if row is None:
+            return {"message": "", "author": "Town Crier", "updated_tick": 0}
+        return {
+            "message": str(row["message"]),
+            "author": str(row["author"]),
+            "updated_tick": int(row["updated_tick"]),
+        }
+
 
