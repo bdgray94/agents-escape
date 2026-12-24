@@ -164,6 +164,23 @@ class EpistemicContextBuilder:
             for sm in self.engine.settlements.values()
             if agent.id in sm.member_ids
         ]
+        nearby_notes = [
+            {
+                "id": wn.id,
+                "title": wn.title,
+                "author_name": wn.author_name,
+                "x": wn.x,
+                "y": wn.y,
+                "distance": world_map.chebyshev_distance(agent.x, agent.y, wn.x, wn.y),
+            }
+            for wn in self.engine.world_notes.values()
+            if world_map.chebyshev_distance(agent.x, agent.y, wn.x, wn.y) <= INSPECT_MAX_RANGE
+        ]
+        local_market = (
+            [mo.to_view_dict(self.engine.items, self.engine.current_tick) for mo in list(self.engine.market_orders.values())[:10]]
+            if self.engine._is_near_market_point(agent)
+            else []
+        )
         self_info = {
             "id": agent.id,
             "name": agent.name,
@@ -184,6 +201,8 @@ class EpistemicContextBuilder:
             "my_planted_trees": my_planted,
             "my_structures": my_structures,
             "my_settlements": my_settlements,
+            "nearby_notes": nearby_notes,
+            "local_market_orders": local_market,
         }
 
         # Pending local trades involving this inhabitant

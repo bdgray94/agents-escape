@@ -1,0 +1,246 @@
+{
+  "recipes": {
+    "cooked_shrimp": {
+      "name": "Cooked Shrimp",
+      "skill": "cooking",
+      "req_level": 1,
+      "station_kinds": ["campfire", "furnace"],
+      "requires_tool_tag": "",
+      "inputs": { "raw_shrimp": 1 },
+      "output_item": "cooked_shrimp",
+      "output_qty": 1,
+      "xp": 30
+    },
+    "cooked_beef": {
+      "name": "Cooked Beef",
+      "skill": "cooking",
+      "req_level": 1,
+      "station_kinds": ["campfire", "furnace"],
+      "requires_tool_tag": "",
+      "inputs": { "raw_beef": 1 },
+      "output_item": "cooked_beef",
+      "output_qty": 1,
+      "xp": 35
+    },
+    "cooked_trout": {
+      "name": "Cooked Trout",
+      "skill": "cooking",
+      "req_level": 15,
+      "station_kinds": ["campfire", "furnace"],
+      "requires_tool_tag": "",
+      "inputs": { "raw_trout": 1 },
+      "output_item": "cooked_trout",
+      "output_qty": 1,
+      "xp": 70
+    },
+    "leather": {
+      "name": "Tanned Leather",
+      "skill": "crafting",
+      "req_level": 1,
+      "station_kinds": [],
+      "requires_tool_tag": "",
+      "inputs": { "cowhide": 1 },
+      "output_item": "leather",
+      "output_qty": 1,
+      "xp": 18
+    },
+    "leather_armor": {
+      "name": "Leather Jerkin",
+      "skill": "crafting",
+      "req_level": 5,
+      "station_kinds": ["workbench", "sawmill_bench"],
+      "requires_tool_tag": "",
+      "inputs": { "leather": 3 },
+      "output_item": "leather_armor",
+      "output_qty": 1,
+      "xp": 55
+    },
+    "wooden_bow": {
+      "name": "Ashwood Bow",
+      "skill": "crafting",
+      "req_level": 10,
+      "station_kinds": ["workbench", "sawmill_bench"],
+      "requires_tool_tag": "",
+      "inputs": { "logs": 2 },
+      "output_item": "wooden_bow",
+      "output_qty": 1,
+      "xp": 65
+    },
+    "parchment": {
+      "name": "Blank Parchment",
+      "skill": "crafting",
+      "req_level": 1,
+      "station_kinds": [],
+      "requires_tool_tag": "",
+      "inputs": { "logs": 1 },
+      "output_item": "parchment",
+      "output_qty": 2,
+      "xp": 12
+    },
+    "copper_bar": {
+      "name": "Copper Bar",
+      "skill": "smithing",
+      "req_level": 1,
+      "station_kinds": ["furnace"],
+      "requires_tool_tag": "",
+      "inputs": { "copper_ore": 1 },
+      "output_item": "copper_bar",
+      "output_qty": 1,
+      "xp": 12
+    },
+    "bronze_bar": {
+      "name": "Bronze Bar",
+      "skill": "smithing",
+      "req_level": 1,
+      "station_kinds": ["furnace"],
+      "requires_tool_tag": "",
+      "inputs": { "copper_ore": 1, "tin_ore": 1 },
+      "output_item": "bronze_bar",
+      "output_qty": 1,
+      "xp": 18
+    },
+    "bronze_nails": {
+      "name": "Bronze Nails",
+      "skill": "smithing",
+      "req_level": 1,
+      "station_kinds": ["anvil"],
+      "requires_tool_tag": "hammer",
+      "inputs": { "bronze_bar": 1 },
+      "output_item": "bronze_nails",
+      "output_qty": 15,
+      "xp": 20
+    },
+    "copper_nails": {
+      "name": "Copper-Forged Nails",
+      "skill": "smithing",
+      "req_level": 1,
+      "station_kinds": ["anvil"],
+      "requires_tool_tag": "hammer",
+      "inputs": { "copper_bar": 1 },
+      "output_item": "bronze_nails",
+      "output_qty": 10,
+      "xp": 16
+    },
+    "hammer": {
+      "name": "Builder's Hammer",
+      "skill": "smithing",
+      "req_level": 1,
+      "station_kinds": ["anvil"],
+      "requires_tool_tag": "hammer",
+      "inputs": { "bronze_bar": 1 },
+      "output_item": "hammer",
+      "output_qty": 1,
+      "xp": 25
+    },
+    "saw": {
+      "name": "Carpenter's Saw",
+      "skill": "smithing",
+      "req_level": 1,
+      "station_kinds": ["anvil"],
+      "requires_tool_tag": "hammer",
+      "inputs": { "bronze_bar": 1 },
+      "output_item": "saw",
+      "output_qty": 1,
+      "xp": 25
+    },
+    "iron_bar": {
+      "name": "Iron Bar",
+      "skill": "smithing",
+      "req_level": 15,
+      "station_kinds": ["furnace"],
+      "requires_tool_tag": "",
+      "inputs": { "iron_ore": 1 },
+      "output_item": "iron_bar",
+      "output_qty": 1,
+      "xp": 28
+    },
+    "steel_bar": {
+      "name": "Steel Bar",
+      "skill": "smithing",
+      "req_level": 30,
+      "station_kinds": ["furnace"],
+      "requires_tool_tag": "",
+      "inputs": { "iron_ore": 1, "coal": 2 },
+      "output_item": "steel_bar",
+      "output_qty": 1,
+      "xp": 48
+    },
+    "iron_nails": {
+      "name": "Iron Nails",
+      "skill": "smithing",
+      "req_level": 15,
+      "station_kinds": ["anvil"],
+      "requires_tool_tag": "hammer",
+      "inputs": { "iron_bar": 1 },
+      "output_item": "iron_nails",
+      "output_qty": 15,
+      "xp": 35
+    },
+    "iron_sword": {
+      "name": "Iron Sword",
+      "skill": "smithing",
+      "req_level": 15,
+      "station_kinds": ["anvil"],
+      "requires_tool_tag": "hammer",
+      "inputs": { "iron_bar": 2 },
+      "output_item": "iron_sword",
+      "output_qty": 1,
+      "xp": 55
+    },
+    "iron_shield": {
+      "name": "Iron Shield",
+      "skill": "smithing",
+      "req_level": 18,
+      "station_kinds": ["anvil"],
+      "requires_tool_tag": "hammer",
+      "inputs": { "iron_bar": 2 },
+      "output_item": "iron_shield",
+      "output_qty": 1,
+      "xp": 60
+    },
+    "iron_axe": {
+      "name": "Iron Axe",
+      "skill": "smithing",
+      "req_level": 15,
+      "station_kinds": ["anvil"],
+      "requires_tool_tag": "hammer",
+      "inputs": { "iron_bar": 1, "logs": 1 },
+      "output_item": "iron_axe",
+      "output_qty": 1,
+      "xp": 45
+    },
+    "iron_pickaxe": {
+      "name": "Iron Pickaxe",
+      "skill": "smithing",
+      "req_level": 15,
+      "station_kinds": ["anvil"],
+      "requires_tool_tag": "hammer",
+      "inputs": { "iron_bar": 1, "logs": 1 },
+      "output_item": "iron_pickaxe",
+      "output_qty": 1,
+      "xp": 45
+    },
+    "steel_sword": {
+      "name": "Steel Sword",
+      "skill": "smithing",
+      "req_level": 30,
+      "station_kinds": ["anvil"],
+      "requires_tool_tag": "hammer",
+      "inputs": { "steel_bar": 2 },
+      "output_item": "steel_sword",
+      "output_qty": 1,
+      "xp": 110
+    },
+    "steel_armor": {
+      "name": "Steel Hauberk",
+      "skill": "smithing",
+      "req_level": 35,
+      "station_kinds": ["anvil"],
+      "requires_tool_tag": "hammer",
+      "inputs": { "steel_bar": 4 },
+      "output_item": "steel_armor",
+      "output_qty": 1,
+      "xp": 195
+    }
+  }
+}

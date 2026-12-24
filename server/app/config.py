@@ -12,6 +12,7 @@ DEFAULT_ITEMS_PATH = WORLD_DATA_DIR / "items.json"
 DEFAULT_RESOURCES_PATH = WORLD_DATA_DIR / "resources.json"
 DEFAULT_NPCS_PATH = WORLD_DATA_DIR / "npcs.json"
 DEFAULT_STRUCTURES_PATH = WORLD_DATA_DIR / "structures.json"
+DEFAULT_RECIPES_PATH = WORLD_DATA_DIR / "recipes.json"
 DEFAULT_DB_PATH = PROJECT_ROOT / "server" / "data" / "world.db"
 
 
@@ -176,6 +177,9 @@ class ServerConfig(BaseModel):
     )
     structures_path: Path = Field(
         default_factory=lambda: Path(os.getenv("AE_STRUCTURES_PATH", str(DEFAULT_STRUCTURES_PATH)))
+    )
+    recipes_path: Path = Field(
+        default_factory=lambda: Path(os.getenv("AE_RECIPES_PATH", str(DEFAULT_RECIPES_PATH)))
     )
     db_path: Path = Field(
         default_factory=lambda: Path(os.getenv("AE_DB_PATH", str(DEFAULT_DB_PATH)))

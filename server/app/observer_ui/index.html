@@ -878,6 +878,7 @@
           <button class="sub-btn" data-admin-tab="items">Items</button>
           <button class="sub-btn" data-admin-tab="assets">Assets</button>
           <button class="sub-btn" data-admin-tab="blueprints">Blueprints</button>
+          <button class="sub-btn" data-admin-tab="recipes">Recipes</button>
           <button class="sub-btn" data-admin-tab="npcs">NPCs</button>
           <button class="sub-btn" data-admin-tab="shops">Shops</button>
           <button class="sub-btn" data-admin-tab="sprites">Sprites</button>
@@ -1532,7 +1533,15 @@
             <div class="panel-box-header">
               <span class="panel-box-title">Current Shop Inventory <span id="shopStockCount" class="badge">0</span></span>
             </div>
-            <div id="shopStockList" class="list" style="max-height:360px;"></div>
+            <div id="shopStockList" class="list" style="max-height:240px;"></div>
+          </div>
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Market &amp; Economy Analytics</span>
+              <span id="econCoinBadge" class="badge info">0c</span>
+            </div>
+            <div id="econSummary" class="card-sub" style="margin-bottom:6px;">Loading economy metrics…</div>
+            <div id="marketOrdersList" class="list" style="max-height:180px;"></div>
           </div>
         </div>
 
@@ -1637,6 +1646,75 @@
               <span class="panel-box-title">Structure Blueprints <span id="bpCount" class="badge">0</span></span>
             </div>
             <div id="bpList" class="list" style="max-height:340px;"></div>
+          </div>
+        </div>
+
+        <!-- ADMIN SUB-TAB: RECIPE FORGE (Stage 5) -->
+        <div id="admin-recipes" class="sub-pane">
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Cooking / Crafting / Smithing Recipe Forge</span>
+              <span class="badge info">Stage 5</span>
+            </div>
+            <div class="form-grid" style="margin-bottom:6px;">
+              <div class="form-field">
+                <label>Recipe ID</label>
+                <input id="recId" type="text" placeholder="cooked_shrimp" />
+              </div>
+              <div class="form-field">
+                <label>Display Name</label>
+                <input id="recName" type="text" placeholder="Cooked Shrimp" />
+              </div>
+            </div>
+            <div class="form-grid-3" style="margin-bottom:6px;">
+              <div class="form-field">
+                <label>Skill</label>
+                <select id="recSkill">
+                  <option value="cooking">cooking</option>
+                  <option value="crafting">crafting</option>
+                  <option value="smithing">smithing</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label>Req Level</label>
+                <input id="recReqLvl" type="number" min="1" max="99" value="1" />
+              </div>
+              <div class="form-field">
+                <label>XP</label>
+                <input id="recXp" type="number" min="0" max="50000" value="30" />
+              </div>
+              <div class="form-field">
+                <label>Output Item</label>
+                <input id="recOutItem" type="text" placeholder="cooked_shrimp" />
+              </div>
+              <div class="form-field">
+                <label>Output Qty</label>
+                <input id="recOutQty" type="number" min="1" max="100" value="1" />
+              </div>
+              <div class="form-field">
+                <label>Tool Tag</label>
+                <input id="recToolTag" type="text" placeholder="hammer (optional)" />
+              </div>
+            </div>
+            <div class="form-field" style="margin-bottom:6px;">
+              <label>Inputs (item_id:qty, e.g. iron_ore:1, coal:2)</label>
+              <input id="recInputs" type="text" value="raw_shrimp:1" />
+            </div>
+            <div class="form-field" style="margin-bottom:8px;">
+              <label>Stations (comma-separated, e.g. campfire, furnace — blank = anywhere)</label>
+              <input id="recStations" type="text" value="campfire, furnace" />
+            </div>
+            <div class="form-row" style="justify-content:flex-end;gap:6px;">
+              <button id="recClearBtn">New / Clear</button>
+              <button id="recSaveBtn" class="primary">Save Recipe</button>
+            </div>
+            <div id="recStatus" class="status-msg">Create or customize Cooking, Crafting, and Smithing recipes live.</div>
+          </div>
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Recipes <span id="recCount" class="badge">0</span></span>
+            </div>
+            <div id="recList" class="list" style="max-height:340px;"></div>
           </div>
         </div>
 
@@ -4444,6 +4522,105 @@
     }
 
     // ------------------------------------------------------------------
+    // Stage 5: Recipe Forge & Economy Analytics UI
+    // ------------------------------------------------------------------
+    function clearRecipeForm() {
+      $('recId').value = '';
+      $('recName').value = '';
+      $('recSkill').value = 'cooking';
+      $('recReqLvl').value = '1';
+      $('recXp').value = '30';
+      $('recOutItem').value = '';
+      $('recOutQty').value = '1';
+      $('recToolTag').value = '';
+      $('recInputs').value = '';
+      $('recStations').value = '';
+    }
+
+    window.editRecipe = (rid) => {
+      const r = (state?.recipe_catalog || {})[rid];
+      if (!r) return;
+      $('recId').value = r.id || rid;
+      $('recName').value = r.name || '';
+      $('recSkill').value = r.skill || 'crafting';
+      $('recReqLvl').value = String(r.req_level ?? 1);
+      $('recXp').value = String(r.xp ?? 20);
+      $('recOutItem').value = r.output_item || '';
+      $('recOutQty').value = String(r.output_qty ?? 1);
+      $('recToolTag').value = r.requires_tool_tag || '';
+      $('recInputs').value = formatBlueprintMaterials(r.inputs || {});
+      $('recStations').value = (r.station_kinds || []).join(', ');
+    };
+
+    window.deleteRecipe = async (rid) => {
+      if (!confirm(`Delete recipe "${rid}"?`)) return;
+      const res = await fetch(`/observer/api/admin/recipes/${encodeURIComponent(rid)}`, { method: 'DELETE' });
+      const data = await res.json();
+      $('recStatus').textContent = res.ok ? `Removed recipe "${rid}".` : (data.detail || 'Delete failed.');
+    };
+
+    if ($('recClearBtn')) $('recClearBtn').addEventListener('click', clearRecipeForm);
+    if ($('recSaveBtn')) {
+      $('recSaveBtn').addEventListener('click', async () => {
+        const body = {
+          recipe_id: $('recId').value.trim().toLowerCase(),
+          name: $('recName').value.trim(),
+          skill: $('recSkill').value,
+          req_level: parseInt($('recReqLvl').value, 10) || 1,
+          xp: parseInt($('recXp').value, 10) || 0,
+          output_item: $('recOutItem').value.trim().toLowerCase(),
+          output_qty: parseInt($('recOutQty').value, 10) || 1,
+          requires_tool_tag: $('recToolTag').value.trim().toLowerCase(),
+          inputs: parseBlueprintMaterials($('recInputs').value),
+          station_kinds: $('recStations').value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
+        };
+        const res = await fetch('/observer/api/admin/recipes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        $('recStatus').textContent = res.ok
+          ? `Saved ${body.skill} recipe "${data.recipe?.name || body.recipe_id}".`
+          : (data.detail || 'Failed to save recipe.');
+      });
+    }
+
+    function syncStage5Panels() {
+      const rcat = state?.recipe_catalog || {};
+      const rlist = Object.values(rcat).sort((a, b) => (a.skill || '').localeCompare(b.skill || '') || (a.req_level || 1) - (b.req_level || 1));
+      if ($('recCount')) $('recCount').textContent = String(rlist.length);
+      if ($('recList')) {
+        $('recList').innerHTML = rlist.map(r => `
+          <div class="card" style="padding:6px 8px;">
+            <div class="row" style="justify-content:space-between;align-items:center;">
+              <div><strong>${escapeHtml(r.name)}</strong> <span class="badge">${escapeHtml(r.skill)} L${r.req_level}</span></div>
+              <div class="row" style="gap:4px;">
+                <button class="tiny" onclick="editRecipe('${r.id}')">Edit</button>
+                <button class="tiny danger" onclick="deleteRecipe('${r.id}')">Del</button>
+              </div>
+            </div>
+            <div class="card-sub">${escapeHtml(formatBlueprintMaterials(r.inputs))} → ${r.output_qty}× ${escapeHtml(r.output_item)} (+${r.xp} XP)</div>
+          </div>
+        `).join('') || '<div class="card"><div class="card-sub">No recipes.</div></div>';
+      }
+      const em = state?.economy_metrics || {};
+      if ($('econCoinBadge')) $('econCoinBadge').textContent = `${em.total_coins || 0}c`;
+      if ($('econSummary')) {
+        $('econSummary').textContent = `Carried: ${em.carried_coins || 0}c · Banked: ${em.bank_coins || 0}c · Market Vol: ${em.market_volume_coins || 0}c (${em.market_trade_count || 0} trades) · Notes: ${(state?.world_notes || []).length}`;
+      }
+      if ($('marketOrdersList')) {
+        const orders = state?.market_orders || [];
+        $('marketOrdersList').innerHTML = orders.map(o => `
+          <div class="card" style="padding:5px 7px;">
+            <strong>${escapeHtml(o.item_name || o.item_id)}</strong> ×${o.quantity} @ ${o.price_per_unit}c
+            <span class="card-sub">by ${escapeHtml(o.seller_name)}</span>
+          </div>
+        `).join('') || '<div class="card"><div class="card-sub">No active market listings.</div></div>';
+      }
+    }
+
+    // ------------------------------------------------------------------
     // WebSocket Live Connection
     // ------------------------------------------------------------------
     function connectWS() {
@@ -4456,6 +4633,7 @@
         renderPanels();
         syncStage4b5Panels();
         syncBlueprintForge();
+        syncStage5Panels();
         updateHoverText();
       };
       ws.onclose = () => {

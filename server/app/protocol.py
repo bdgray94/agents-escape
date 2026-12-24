@@ -38,6 +38,13 @@ ActionName = Literal[
     "store",
     "retrieve",
     "attack_structure",
+    "cook",
+    "craft",
+    "market_list",
+    "market_buy",
+    "market_cancel",
+    "write_note",
+    "read_note",
 ]
 EntityKind = Literal["player", "ai_inhabitant", "npc"]
 VisualRole = str
@@ -391,9 +398,13 @@ class ObserverSnapshotPayload(BaseModel):
     npc_templates: list[str] = Field(default_factory=list)
     sprite_catalog: dict[str, Any] = Field(default_factory=dict)
     structure_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    recipe_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
     shops: dict[str, Any] = Field(default_factory=dict)
     notice_motd: dict[str, Any] = Field(default_factory=dict)
     settlements: list[dict[str, Any]] = Field(default_factory=list)
+    market_orders: list[dict[str, Any]] = Field(default_factory=list)
+    world_notes: list[dict[str, Any]] = Field(default_factory=list)
+    economy_metrics: dict[str, Any] = Field(default_factory=dict)
     objects: list[WorldObjectView]
     entities: list[EntityObserverView]
     ground_loot: list[GroundLootObserverView] = Field(default_factory=list)

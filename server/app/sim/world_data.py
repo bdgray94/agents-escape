@@ -805,3 +805,116 @@ class StructureBlueprintRegistry:
         self.blueprints = dict(self._base_blueprints)
         self.raw_blueprints = {k: dict(v) for k, v in self._base_raw_blueprints.items()}
 
+
+@dataclass(frozen=True)
+class RecipeDef:
+    id: str
+    name: str
+    skill: str = "crafting"  # 'cooking' | 'crafting' | 'smithing'
+    req_level: int = 1
+    station_kinds: tuple[str, ...] = ()
+    requires_tool_tag: str = ""
+    inputs: tuple[tuple[str, int], ...] = ()
+    output_item: str = ""
+    output_qty: int = 1
+    xp: int = 20
+
+    def inputs_dict(self) -> dict[str, int]:
+        return {k: v for k, v in self.inputs}
+
+    def to_dict(self, *, is_custom: bool = False) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "skill": self.skill,
+            "req_level": self.req_level,
+            "station_kinds": list(self.station_kinds),
+            "requires_tool_tag": self.requires_tool_tag,
+            "inputs": self.inputs_dict(),
+            "output_item": self.output_item,
+            "output_qty": self.output_qty,
+            "xp": self.xp,
+            "is_custom": is_custom,
+        }
+
+
+class RecipeRegistry:
+    """Editable catalog of Cooking, Crafting, and Smithing recipes loaded from recipes.json + Admin QC overrides."""
+
+    def __init__(
+        self,
+        recipes: dict[str, RecipeDef],
+        raw_recipes: dict[str, dict[str, Any]],
+    ) -> None:
+        self.recipes = recipes
+        self.raw_recipes = raw_recipes
+        self._base_recipes: dict[str, RecipeDef] = dict(recipes)
+        self._base_raw_recipes: dict[str, dict[str, Any]] = {
+            k: dict(v) for k, v in raw_recipes.items()
+        }
+
+    @classmethod
+    def _build_def(cls, rid: str, info: dict[str, Any]) -> RecipeDef:
+        raw_inputs = info.get("inputs") or {}
+        inputs: list[tuple[str, int]] = []
+        if isinstance(raw_inputs, dict):
+            for k, v in raw_inputs.items():
+                inputs.append((str(k).strip().lower(), max(1, int(v))))
+        raw_stations = info.get("station_kinds") or []
+        stations = tuple(str(s).strip().lower() for s in raw_stations if str(s).strip())
+        skill = str(info.get("skill", "crafting")).strip().lower()
+        if skill not in ("cooking", "crafting", "smithing"):
+            skill = "crafting"
+        return RecipeDef(
+            id=rid,
+            name=str(info.get("name") or rid.replace("_", " ").title()).strip(),
+            skill=skill,
+            req_level=max(1, min(99, int(info.get("req_level", 1)))),
+            station_kinds=stations,
+            requires_tool_tag=str(info.get("requires_tool_tag") or "").strip().lower(),
+            inputs=tuple(inputs),
+            output_item=str(info.get("output_item") or rid).strip().lower(),
+            output_qty=max(1, min(100, int(info.get("output_qty", 1)))),
+            xp=max(0, min(50000, int(info.get("xp", 20)))),
+        )
+
+    @classmethod
+    def from_json_file(cls, path: Path) -> RecipeRegistry:
+        if not path.exists():
+            return cls({}, {})
+        data = json.loads(path.read_text(encoding="utf-8"))
+        recipes: dict[str, RecipeDef] = {}
+        raw_recipes: dict[str, dict[str, Any]] = {}
+        for rid, info in data.get("recipes", {}).items():
+            cid = str(rid).strip().lower()
+            rdef = cls._build_def(cid, info)
+            recipes[cid] = rdef
+            raw_recipes[cid] = rdef.to_dict(is_custom=False)
+        return cls(recipes, raw_recipes)
+
+    def get(self, rid: str) -> RecipeDef | None:
+        return self.recipes.get(rid.strip().lower())
+
+    def is_base(self, rid: str) -> bool:
+        return rid in self._base_recipes
+
+    def upsert(self, rid: str, info: dict[str, Any]) -> RecipeDef:
+        cid = rid.strip().lower()
+        rdef = self._build_def(cid, info)
+        self.recipes[cid] = rdef
+        self.raw_recipes[cid] = rdef.to_dict(is_custom=not self.is_base(cid))
+        return rdef
+
+    def remove(self, rid: str) -> bool:
+        cid = rid.strip().lower()
+        if cid not in self.recipes:
+            return False
+        self.recipes.pop(cid, None)
+        self.raw_recipes.pop(cid, None)
+        return True
+
+    def reset_to_base(self) -> None:
+        self.recipes = dict(self._base_recipes)
+        self.raw_recipes = {k: dict(v) for k, v in self._base_raw_recipes.items()}
+
+

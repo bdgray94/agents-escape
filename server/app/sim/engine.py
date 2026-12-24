@@ -15,6 +15,7 @@ from app.persistence.db import (
     PersistedEvent,
     PersistedGroundLoot,
     PersistedItem,
+    PersistedMarketOrder,
     PersistedPlantedTree,
     PersistedResourceState,
     PersistedSkill,
@@ -22,6 +23,7 @@ from app.persistence.db import (
     PersistedSettlement,
     PersistedStructure,
     PersistedWorldMeta,
+    PersistedWorldNote,
     WorldDatabase,
 )
 from app.protocol import (
@@ -61,6 +63,8 @@ from app.sim.world_data import (
     NpcSpawnDef,
     NpcTypeDef,
     NpcTypeRegistry,
+    RecipeDef,
+    RecipeRegistry,
     ResourceTypeDef,
     StructureBlueprintDef,
     StructureBlueprintRegistry,
@@ -381,6 +385,87 @@ class SettlementState:
             "center_y": self.center_y,
             "claim_radius": self.claim_radius,
             "created_tick": self.created_tick,
+        }
+
+
+MARKET_ORDER_EXPIRY_TICKS = 6_000  # 1 simulated day
+
+
+@dataclass
+class MarketOrderState:
+    id: str
+    seller_id: str
+    seller_name: str
+    item_id: str
+    quantity: int
+    price_per_unit: int
+    created_tick: int = 0
+    expires_at_tick: int = 0
+
+    def to_persisted(self) -> PersistedMarketOrder:
+        return PersistedMarketOrder(
+            id=self.id,
+            seller_id=self.seller_id,
+            seller_name=self.seller_name,
+            item_id=self.item_id,
+            quantity=self.quantity,
+            price_per_unit=self.price_per_unit,
+            created_tick=self.created_tick,
+            expires_at_tick=self.expires_at_tick,
+        )
+
+    def to_view_dict(self, items: ItemRegistry, current_tick: int) -> dict[str, Any]:
+        idef = items.get(self.item_id)
+        return {
+            "id": self.id,
+            "seller_id": self.seller_id,
+            "seller_name": self.seller_name,
+            "item_id": self.item_id,
+            "item_name": idef.name if idef else self.item_id,
+            "quantity": self.quantity,
+            "price_per_unit": self.price_per_unit,
+            "total_price": self.quantity * self.price_per_unit,
+            "created_tick": self.created_tick,
+            "expires_in_ticks": max(0, self.expires_at_tick - current_tick),
+        }
+
+
+@dataclass
+class WorldNoteState:
+    id: str
+    author_id: str
+    author_name: str
+    title: str
+    body: str
+    x: int
+    y: int
+    created_tick: int = 0
+    read_count: int = 0
+
+    def to_persisted(self) -> PersistedWorldNote:
+        return PersistedWorldNote(
+            id=self.id,
+            author_id=self.author_id,
+            author_name=self.author_name,
+            title=self.title,
+            body=self.body,
+            tile_x=self.x,
+            tile_y=self.y,
+            created_tick=self.created_tick,
+            read_count=self.read_count,
+        )
+
+    def to_view_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "author_id": self.author_id,
+            "author_name": self.author_name,
+            "title": self.title,
+            "body": self.body,
+            "x": self.x,
+            "y": self.y,
+            "created_tick": self.created_tick,
+            "read_count": self.read_count,
         }
 
 
@@ -799,6 +884,7 @@ class WorldEngine:
         self.items = ItemRegistry.from_json_file(config.items_path)
         self.asset_types = AssetTypeRegistry.from_json_file(config.resources_path)
         self.blueprint_registry = StructureBlueprintRegistry.from_json_file(config.structures_path)
+        self.recipes = RecipeRegistry.from_json_file(config.recipes_path)
         self.resource_types: dict[str, ResourceTypeDef] = self.asset_types.resource_types_dict()
         raw_npc_spawns: list[NpcSpawnDef] = load_npc_spawns(config.npcs_path)
         ox, oy = world_map.legacy_offset
@@ -850,6 +936,11 @@ class WorldEngine:
         self.planted_trees: dict[str, PlantedTreeState] = {}
         self.structures: dict[str, StructureState] = {}
         self.settlements: dict[str, SettlementState] = {}
+        self.market_orders: dict[str, MarketOrderState] = {}
+        self.world_notes: dict[str, WorldNoteState] = {}
+        self._market_volume_coins: int = 0
+        self._market_trade_count: int = 0
+        self._market_item_volume: dict[str, int] = {}
         self._watchtower_cooldowns: dict[str, int] = {}
         self.sprite_catalog: dict[str, Any] = {"assets": {}, "npcs": {}, "agent_skins": []}
         self.shops: dict[str, dict[str, Any]] = {}
@@ -921,6 +1012,8 @@ class WorldEngine:
         self.planted_trees.clear()
         self.structures.clear()
         self.settlements.clear()
+        self.market_orders.clear()
+        self.world_notes.clear()
         self._watchtower_cooldowns.clear()
         self.ground_loot.clear()
         self.inhabitant_stats.clear()
@@ -933,12 +1026,13 @@ class WorldEngine:
         self._dirty_object_ids.clear()
         self._removed_object_ids.clear()
 
-        # Reset and replay persisted custom items, asset types, NPC types, blueprints, and world objects
+        # Reset and replay persisted custom items, asset types, NPC types, blueprints, recipes, and world objects
         self.world_map.reset_to_base_objects()
         self.items.reset_to_base_items()
         self.asset_types.reset_to_base_assets()
         self.npc_types.reset_to_base_npc_types()
         self.blueprint_registry.reset_to_base()
+        self.recipes.reset_to_base()
 
         for item_row in await self.db.load_custom_items():
             if item_row["removed"]:
@@ -964,6 +1058,12 @@ class WorldEngine:
                 self.blueprint_registry.remove(bp_row["id"])
             else:
                 self.blueprint_registry.upsert(bp_row["id"], bp_row["blueprint"])
+
+        for rec_row in await self.db.load_custom_recipes():
+            if rec_row["removed"]:
+                self.recipes.remove(rec_row["id"])
+            else:
+                self.recipes.upsert(rec_row["id"], rec_row["recipe"])
 
         # Stage 4B.5: Load persisted sprite assignments, shop stock, and Notice Board MOTD
         self.sprite_catalog = {"assets": {}, "npcs": {}, "agent_skins": []}
@@ -1005,6 +1105,7 @@ class WorldEngine:
                 ("saw", 30, 12, 5, 5),
                 ("hammer", 25, 10, 5, 5),
                 ("bronze_nails", 2, 1, 100, 100),
+                ("parchment", 6, 2, 20, 20),
                 ("bread", 14, 6, 12, 12),
                 ("pine_seed", 28, 12, 6, 6),
             ]
@@ -1137,6 +1238,35 @@ class WorldEngine:
                 created_tick=sm_row.created_tick,
             )
             self.settlements[sm.id] = sm
+
+        for mo_row in await self.db.load_market_orders():
+            self.market_orders[mo_row.id] = MarketOrderState(
+                id=mo_row.id,
+                seller_id=mo_row.seller_id,
+                seller_name=mo_row.seller_name,
+                item_id=mo_row.item_id,
+                quantity=mo_row.quantity,
+                price_per_unit=mo_row.price_per_unit,
+                created_tick=mo_row.created_tick,
+                expires_at_tick=mo_row.expires_at_tick,
+            )
+
+        for wn_row in await self.db.load_world_notes():
+            if not self.world_map.in_bounds(wn_row.tile_x, wn_row.tile_y):
+                continue
+            wn = WorldNoteState(
+                id=wn_row.id,
+                author_id=wn_row.author_id,
+                author_name=wn_row.author_name,
+                title=wn_row.title,
+                body=wn_row.body,
+                x=wn_row.tile_x,
+                y=wn_row.tile_y,
+                created_tick=wn_row.created_tick,
+                read_count=wn_row.read_count,
+            )
+            self.world_notes[wn.id] = wn
+            self._attach_note_object(wn)
 
         self.resource_states = {
             obj.id: ResourceNodeState(object_id=obj.id)
@@ -1422,6 +1552,13 @@ class WorldEngine:
             "store": self._handle_store,
             "retrieve": self._handle_retrieve,
             "attack_structure": self._handle_attack_structure,
+            "cook": self._handle_cook,
+            "craft": self._handle_craft,
+            "market_list": self._handle_market_list,
+            "market_buy": self._handle_market_buy,
+            "market_cancel": self._handle_market_cancel,
+            "write_note": self._handle_write_note,
+            "read_note": self._handle_read_note,
         }
         handler = handlers.get(req.action)
         if handler is None:
@@ -3918,61 +4055,62 @@ class WorldEngine:
             details={"item_id": out_item_id, "quantity": qty, "xp_gained": gained_xp, "level": new_lvl},
         )
 
-    def _handle_smith(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+    def _execute_recipe(
+        self, actor: SimEntity, req: ActionRequest, expected_skill: str
+    ) -> ActionResult:
         recipe_id = str(req.params.get("recipe", req.params.get("item_id", ""))).strip().lower()
         try:
             qty = max(1, min(20, int(req.params.get("quantity", 1))))
         except (TypeError, ValueError):
             qty = 1
 
-        # (station_kind, requires_hammer, inputs_dict, out_item, out_qty, xp_each, req_lvl)
-        smith_recipes: dict[str, tuple[str, bool, dict[str, int], str, int, int, int]] = {
-            "copper_bar": ("furnace", False, {"copper_ore": 1}, "copper_bar", 1, 12, 1),
-            "bronze_bar": ("furnace", False, {"copper_ore": 1, "tin_ore": 1}, "bronze_bar", 1, 18, 1),
-            "bronze_nails": ("anvil", True, {"bronze_bar": 1}, "bronze_nails", 15, 20, 1),
-            "copper_nails": ("anvil", True, {"copper_bar": 1}, "bronze_nails", 10, 16, 1),
-            "hammer": ("anvil", True, {"bronze_bar": 1}, "hammer", 1, 25, 1),
-            "saw": ("anvil", True, {"bronze_bar": 1}, "saw", 1, 25, 1),
-        }
-        if recipe_id not in smith_recipes:
+        rdef = self.recipes.get(recipe_id)
+        if rdef is None or rdef.skill != expected_skill:
             return ActionResult(
                 request_id=req.request_id,
                 actor_id=actor.id,
                 tick_resolved=self.current_tick,
                 status="rejected",
                 reason_code="INVALID_RECIPE",
-                message=f"Unknown smithing recipe '{recipe_id}'. Try copper_bar, bronze_bar, bronze_nails, hammer, or saw.",
+                message=f"Unknown {expected_skill} recipe '{recipe_id}'.",
             )
-        station_kind, req_hammer, inputs, out_item, out_qty, xp_each, req_lvl = smith_recipes[recipe_id]
-        station = self._is_near_object_kind(actor, {station_kind}, max_range=2)
-        if station is None:
-            return ActionResult(
-                request_id=req.request_id,
-                actor_id=actor.id,
-                tick_resolved=self.current_tick,
-                status="rejected",
-                reason_code="NOT_NEAR_STATION",
-                message=f"You must be near a {station_kind} to smith {recipe_id.replace('_', ' ')}.",
-            )
-        if actor.skills.level("smithing") < req_lvl:
+
+        station_name = "hand"
+        if rdef.station_kinds:
+            station = self._is_near_object_kind(actor, set(rdef.station_kinds), max_range=2)
+            if station is None:
+                stations_txt = " or ".join(k.replace("_", " ") for k in rdef.station_kinds)
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="NOT_NEAR_STATION",
+                    message=f"You must be near a {stations_txt} to make {rdef.name}.",
+                )
+            station_name = station.name
+
+        if actor.skills.level(expected_skill) < rdef.req_level:
             return ActionResult(
                 request_id=req.request_id,
                 actor_id=actor.id,
                 tick_resolved=self.current_tick,
                 status="rejected",
                 reason_code="LEVEL_TOO_LOW",
-                message=f"Requires Smithing level {req_lvl}.",
+                message=f"Requires {expected_skill.capitalize()} level {rdef.req_level}.",
             )
-        if req_hammer and actor.inv.has_tool_tag(self.items, "hammer") is None:
+
+        if rdef.requires_tool_tag and actor.inv.has_tool_tag(self.items, rdef.requires_tool_tag) is None:
             return ActionResult(
                 request_id=req.request_id,
                 actor_id=actor.id,
                 tick_resolved=self.current_tick,
                 status="rejected",
                 reason_code="MISSING_TOOL",
-                message="You need a hammer to forge at the anvil.",
+                message=f"You need a {rdef.requires_tool_tag.replace('_', ' ')} for {rdef.name}.",
             )
-        for mat_id, mat_need in inputs.items():
+
+        for mat_id, mat_need in rdef.inputs:
             if actor.inv.count_item(mat_id) < mat_need * qty:
                 return ActionResult(
                     request_id=req.request_id,
@@ -3980,24 +4118,48 @@ class WorldEngine:
                     tick_resolved=self.current_tick,
                     status="rejected",
                     reason_code="INSUFFICIENT_ITEMS",
-                    message=f"You need {mat_need * qty}x {mat_id} to smith {qty}x {recipe_id}.",
+                    message=f"You need {mat_need * qty}x {mat_id} to make {qty}x {rdef.name}.",
                 )
-        for mat_id, mat_need in inputs.items():
+
+        total_out = rdef.output_qty * qty
+        for mat_id, mat_need in rdef.inputs:
             actor.inv.remove_item(mat_id, mat_need * qty)
-        total_out = out_qty * qty
-        actor.inv.add_item(self.items, out_item, total_out)
+        if not actor.inv.add_item(self.items, rdef.output_item, total_out):
+            # Refund inputs if inventory cannot hold output
+            for mat_id, mat_need in rdef.inputs:
+                actor.inv.add_item(self.items, mat_id, mat_need * qty)
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVENTORY_FULL",
+                message="Your inventory does not have space for the crafted items.",
+            )
+
         gained_xp, leveled_up, new_lvl = actor.skills.add_xp(
-            "smithing", xp_each * qty, self.config.xp_rate_multiplier
+            expected_skill, rdef.xp * qty, self.config.xp_rate_multiplier
         )
-        out_def = self.items.get(out_item)
-        out_name = out_def.name if out_def else out_item
+        out_def = self.items.get(rdef.output_item)
+        out_name = out_def.name if out_def else rdef.output_item
+
+        if actor.is_inhabitant:
+            stat_key = {
+                "cooking": "food_cooked",
+                "crafting": "items_crafted",
+                "smithing": "items_smithed",
+            }.get(expected_skill, "items_crafted")
+            self._inc_stat(actor.id, stat_key, total_out)
+
+        verb = {"cooking": "cooked", "crafting": "crafted", "smithing": "smithed"}[expected_skill]
+        ev_type = {"cooking": "food_cooked", "crafting": "item_crafted", "smithing": "item_smithed"}[expected_skill]
         self._record_event(
-            event_type="item_smithed",
+            event_type=ev_type,
             actor_id=actor.id,
             x=actor.x,
             y=actor.y,
-            summary=f"{actor.name} smithed {total_out}x {out_name} at {station.name}.",
-            payload={"recipe": recipe_id, "output_item": out_item, "quantity": total_out, "xp_gained": gained_xp},
+            summary=f"{actor.name} {verb} {total_out}x {out_name} (at {station_name}).",
+            payload={"recipe": rdef.id, "output_item": rdef.output_item, "quantity": total_out, "xp_gained": gained_xp},
         )
         if leveled_up:
             self._record_event(
@@ -4005,17 +4167,26 @@ class WorldEngine:
                 actor_id=actor.id,
                 x=actor.x,
                 y=actor.y,
-                summary=f"{actor.name} reached Smithing level {new_lvl}!",
-                payload={"skill": "smithing", "level": new_lvl},
+                summary=f"{actor.name} reached {expected_skill.capitalize()} level {new_lvl}!",
+                payload={"skill": expected_skill, "level": new_lvl},
             )
         return ActionResult(
             request_id=req.request_id,
             actor_id=actor.id,
             tick_resolved=self.current_tick,
             status="completed",
-            message=f"Smithed {total_out}x {out_name} (+{gained_xp} Smithing XP).",
-            details={"item_id": out_item, "quantity": total_out, "xp_gained": gained_xp, "level": new_lvl},
+            message=f"{verb.capitalize()} {total_out}x {out_name} (+{gained_xp} {expected_skill.capitalize()} XP).",
+            details={"recipe": rdef.id, "item_id": rdef.output_item, "quantity": total_out, "xp_gained": gained_xp, "level": new_lvl},
         )
+
+    def _handle_smith(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        return self._execute_recipe(actor, req, "smithing")
+
+    def _handle_cook(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        return self._execute_recipe(actor, req, "cooking")
+
+    def _handle_craft(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        return self._execute_recipe(actor, req, "crafting")
 
     def _handle_place_blueprint(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
         bp_id = str(req.params.get("blueprint_id", "")).strip().lower()
@@ -4847,6 +5018,411 @@ class WorldEngine:
         )
         return {"removed": True, "id": slug, "name": existing.name}
 
+    # ------------------------------------------------------------------
+    # Stage 5: Local Market Order Book, Persistent Notes & Recipe Forge
+    # ------------------------------------------------------------------
+    def _is_near_market_point(self, actor: SimEntity) -> bool:
+        if self._is_near_shop(actor):
+            return True
+        if self._is_near_object_kind(actor, {"settlement_hall", "bank_chest"}, max_range=3) is not None:
+            return True
+        return False
+
+    def _handle_market_list(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        if not self._is_near_market_point(actor):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NOT_NEAR_MARKET",
+                message="You must be near a shop, bank, or Settlement Hall to list items on the market.",
+            )
+        item_id = str(req.params.get("item_id", "")).strip().lower()
+        try:
+            qty = max(1, int(req.params.get("quantity", 1)))
+            price = max(1, int(req.params.get("price_per_unit", 1)))
+        except (TypeError, ValueError):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVALID_PARAMS",
+                message="market_list requires positive integer 'quantity' and 'price_per_unit'.",
+            )
+        if item_id == "coins":
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVALID_ITEM",
+                message="You cannot list coins on the market.",
+            )
+        idef = self.items.get(item_id)
+        if idef is None or actor.inv.count_item(item_id) < qty:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INSUFFICIENT_ITEMS",
+                message=f"You do not have {qty}x '{item_id}' to list.",
+            )
+        actor.inv.remove_item(item_id, qty)
+        order = MarketOrderState(
+            id=f"mkt_{uuid.uuid4().hex[:8]}",
+            seller_id=actor.id,
+            seller_name=actor.name,
+            item_id=item_id,
+            quantity=qty,
+            price_per_unit=price,
+            created_tick=self.current_tick,
+            expires_at_tick=self.current_tick + MARKET_ORDER_EXPIRY_TICKS,
+        )
+        self.market_orders[order.id] = order
+        self._record_event(
+            event_type="market_listed",
+            actor_id=actor.id,
+            x=actor.x,
+            y=actor.y,
+            summary=f"{actor.name} listed {qty}x {idef.name} on the market at {price}c each.",
+            payload={"order_id": order.id, "item_id": item_id, "quantity": qty, "price_per_unit": price},
+        )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Listed {qty}x {idef.name} at {price} coins each.",
+            details={"order_id": order.id, "item_id": item_id, "quantity": qty, "price_per_unit": price},
+        )
+
+    def _handle_market_buy(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        if not self._is_near_market_point(actor):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NOT_NEAR_MARKET",
+                message="You must be near a shop, bank, or Settlement Hall to buy from the market.",
+            )
+        order_id = str(req.params.get("order_id", req.params.get("target_id", ""))).strip()
+        order = self.market_orders.get(order_id)
+        if order is None or order.quantity <= 0:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="ORDER_NOT_FOUND",
+                message="That market listing is no longer available.",
+            )
+        if order.seller_id == actor.id:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="SELF_PURCHASE",
+                message="Use market_cancel to reclaim your own listing.",
+            )
+        try:
+            qty = max(1, min(order.quantity, int(req.params.get("quantity", order.quantity))))
+        except (TypeError, ValueError):
+            qty = order.quantity
+        total_cost = qty * order.price_per_unit
+        if actor.inv.count_item("coins") < total_cost:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INSUFFICIENT_COINS",
+                message=f"You need {total_cost} coins to buy {qty}x {order.item_id}.",
+            )
+        if not actor.inv.can_add_item(self.items, order.item_id, qty):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVENTORY_FULL",
+                message="Your inventory does not have space for that purchase.",
+            )
+
+        actor.inv.remove_item("coins", total_cost)
+        actor.inv.add_item(self.items, order.item_id, qty)
+        actor.sync_coins()
+
+        # Credit seller's personal bank (always safe even if seller is away or inventory is full)
+        seller = self.entities.get(order.seller_id)
+        if seller is not None:
+            seller.inv.bank["coins"] = seller.inv.bank.get("coins", 0) + total_cost
+            if seller.is_inhabitant:
+                self._inc_stat(seller.id, "market_sales", qty)
+
+        order.quantity -= qty
+        if order.quantity <= 0:
+            self.market_orders.pop(order.id, None)
+
+        self._market_volume_coins += total_cost
+        self._market_trade_count += 1
+        self._market_item_volume[order.item_id] = self._market_item_volume.get(order.item_id, 0) + qty
+
+        idef = self.items.get(order.item_id)
+        iname = idef.name if idef else order.item_id
+        self._record_event(
+            event_type="market_sale",
+            actor_id=actor.id,
+            x=actor.x,
+            y=actor.y,
+            summary=f"{actor.name} bought {qty}x {iname} from {order.seller_name} on the market for {total_cost} coins.",
+            payload={
+                "order_id": order.id,
+                "seller_id": order.seller_id,
+                "buyer_id": actor.id,
+                "item_id": order.item_id,
+                "quantity": qty,
+                "total_cost": total_cost,
+            },
+        )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Bought {qty}x {iname} from {order.seller_name} for {total_cost} coins.",
+            details={"order_id": order.id, "item_id": order.item_id, "quantity": qty, "total_cost": total_cost},
+        )
+
+    def _handle_market_cancel(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        order_id = str(req.params.get("order_id", req.params.get("target_id", ""))).strip()
+        order = self.market_orders.get(order_id)
+        if order is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="ORDER_NOT_FOUND",
+                message="Market listing not found.",
+            )
+        if order.seller_id != actor.id:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="NOT_SELLER",
+                message="You can only cancel your own market listings.",
+            )
+        self.market_orders.pop(order.id, None)
+        if not actor.inv.add_item(self.items, order.item_id, order.quantity):
+            actor.inv.bank[order.item_id] = actor.inv.bank.get(order.item_id, 0) + order.quantity
+            dest = "your personal bank"
+        else:
+            dest = "your inventory"
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"Cancelled market listing; {order.quantity}x {order.item_id} returned to {dest}.",
+            details={"order_id": order.id, "item_id": order.item_id, "quantity": order.quantity},
+        )
+
+    def _attach_note_object(self, wn: WorldNoteState) -> WorldObject:
+        obj = WorldObject(
+            id=wn.id,
+            kind="note",
+            name=f"Note: {wn.title}",
+            x=wn.x,
+            y=wn.y,
+            width=1,
+            height=1,
+            blocks_movement=False,
+            interact_range=2,
+            tags=["note", f"author:{wn.author_id}"],
+            description=f'A written note titled "{wn.title}" left by {wn.author_name}.',
+            interact_message=f'"{wn.title}" — {wn.body} (signed {wn.author_name})',
+        )
+        if wn.id in self.world_map.objects:
+            self.world_map.remove_object(wn.id)
+        self.world_map.add_object(obj)
+        return obj
+
+    def _handle_write_note(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        title = str(req.params.get("title", "")).strip()[:64]
+        body = str(req.params.get("body", req.params.get("text", ""))).strip()[:400]
+        if not title or not body:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVALID_PARAMS",
+                message="write_note requires non-empty 'title' and 'body'.",
+            )
+        if actor.inv.count_item("parchment") >= 1:
+            actor.inv.remove_item("parchment", 1)
+        elif actor.inv.count_item("logs") >= 1:
+            actor.inv.remove_item("logs", 1)
+        else:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INSUFFICIENT_ITEMS",
+                message="You need 1x parchment (or 1x logs for a wooden slate) to leave a persistent note.",
+            )
+
+        wn = WorldNoteState(
+            id=f"note_{uuid.uuid4().hex[:8]}",
+            author_id=actor.id,
+            author_name=actor.name,
+            title=title,
+            body=body,
+            x=actor.x,
+            y=actor.y,
+            created_tick=self.current_tick,
+            read_count=0,
+        )
+        self.world_notes[wn.id] = wn
+        self._attach_note_object(wn)
+        self._dirty_object_ids.add(wn.id)
+        self._record_event(
+            event_type="note_written",
+            actor_id=actor.id,
+            x=wn.x,
+            y=wn.y,
+            summary=f'{actor.name} left a written note "{title}" at ({wn.x}, {wn.y}).',
+            payload={"note_id": wn.id, "title": title},
+        )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f'Left written note "{title}" at ({wn.x}, {wn.y}).',
+            details={"note_id": wn.id, "title": title, "x": wn.x, "y": wn.y},
+        )
+
+    def _handle_read_note(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        note_id = str(req.params.get("target_id", req.params.get("note_id", ""))).strip()
+        wn = self.world_notes.get(note_id)
+        if wn is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NOT_FOUND",
+                message="No written note found with that ID.",
+            )
+        if self.world_map.chebyshev_distance(actor.x, actor.y, wn.x, wn.y) > 2:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message="Move closer to read that note.",
+            )
+        wn.read_count += 1
+        self._record_event(
+            event_type="note_read",
+            actor_id=actor.id,
+            x=wn.x,
+            y=wn.y,
+            summary=f'{actor.name} read "{wn.title}" (by {wn.author_name}).',
+            payload={"note_id": wn.id, "title": wn.title, "author_name": wn.author_name, "body": wn.body},
+        )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f'"{wn.title}" (by {wn.author_name}): {wn.body}',
+            details={"note_id": wn.id, "title": wn.title, "author_name": wn.author_name, "body": wn.body, "read_count": wn.read_count},
+        )
+
+    def build_economy_metrics(self) -> dict[str, Any]:
+        """Compute live Observer Economic Analytics (coin supply, wealth concentration, market volume)."""
+        carried_total = 0
+        bank_total = 0
+        wealth_rows: list[dict[str, Any]] = []
+        for ent in self.entities.values():
+            if not ent.is_inhabitant:
+                continue
+            c = ent.inv.count_item("coins")
+            b = ent.inv.bank.get("coins", 0)
+            carried_total += c
+            bank_total += b
+            wealth_rows.append({"id": ent.id, "name": ent.name, "coins": c + b, "carried": c, "bank": b})
+        wealth_rows.sort(key=lambda r: int(r["coins"]), reverse=True)
+        top_items = sorted(self._market_item_volume.items(), key=lambda kv: kv[1], reverse=True)[:5]
+        return {
+            "total_coins": carried_total + bank_total,
+            "carried_coins": carried_total,
+            "bank_coins": bank_total,
+            "active_orders": len(self.market_orders),
+            "market_trade_count": self._market_trade_count,
+            "market_volume_coins": self._market_volume_coins,
+            "top_richest": wealth_rows[:5],
+            "top_traded_items": [{"item_id": k, "quantity": v} for k, v in top_items],
+        }
+
+    async def admin_upsert_recipe(self, rid: str, info: dict[str, Any]) -> dict[str, Any]:
+        """Create or update a Cooking, Crafting, or Smithing recipe (Admin QC Recipe Forge)."""
+        slug = re.sub(r"[^a-z0-9_]+", "_", rid.strip().lower()).strip("_")
+        if len(slug) < 2 or len(slug) > 48:
+            raise ValueError("Recipe ID must be 2–48 lowercase letters, digits, or underscores.")
+        name = str(info.get("name", "")).strip()
+        if not name:
+            raise ValueError("Recipe display name is required.")
+        out_item = str(info.get("output_item", "")).strip().lower()
+        if not out_item or self.items.get(out_item) is None:
+            raise ValueError(f"Unknown output_item '{out_item}'. Create it in Item Forge first.")
+        raw_inputs = info.get("inputs") or {}
+        if not isinstance(raw_inputs, dict) or not raw_inputs:
+            raise ValueError("Recipe requires at least one input item.")
+        for mid in raw_inputs:
+            if self.items.get(str(mid).strip().lower()) is None:
+                raise ValueError(f"Unknown input item '{mid}'. Create it in Item Forge first.")
+        rdef = self.recipes.upsert(slug, info)
+        raw_saved = dict(self.recipes.raw_recipes[slug])
+        await self.db.upsert_custom_recipe(slug, raw_saved, removed=False)
+        self._record_event(
+            event_type="admin_upsert_recipe",
+            actor_id=None,
+            summary=f"[Admin] Saved {rdef.skill} recipe '{rdef.name}' ({slug}, L{rdef.req_level} → {rdef.output_qty}x {rdef.output_item}).",
+            payload={"recipe_id": slug, "observer_only": True},
+        )
+        return {"saved": True, "id": slug, "recipe": raw_saved}
+
+    async def admin_delete_recipe(self, rid: str) -> dict[str, Any]:
+        """Remove a Cooking/Crafting/Smithing recipe from the catalog."""
+        slug = rid.strip().lower()
+        existing = self.recipes.get(slug)
+        if existing is None:
+            raise KeyError(f"Recipe '{slug}' not found.")
+        self.recipes.remove(slug)
+        if self.recipes.is_base(slug):
+            await self.db.upsert_custom_recipe(slug, {"name": existing.name}, removed=True)
+        else:
+            await self.db.delete_custom_recipe(slug)
+        self._record_event(
+            event_type="admin_delete_recipe",
+            actor_id=None,
+            summary=f"[Admin] Removed {existing.skill} recipe '{existing.name}' ({slug}).",
+            payload={"recipe_id": slug, "observer_only": True},
+        )
+        return {"removed": True, "id": slug, "name": existing.name}
+
     async def admin_assign_sprite(
         self,
         target_kind: str,
@@ -5118,6 +5694,16 @@ class WorldEngine:
                                 },
                             )
                             break
+
+        # Stage 5: Expire stale market orders and refund unsold items to seller's bank
+        expired_order_ids = [
+            oid for oid, mo in self.market_orders.items() if mo.expires_at_tick > 0 and self.current_tick >= mo.expires_at_tick
+        ]
+        for oid in expired_order_ids:
+            mo = self.market_orders.pop(oid)
+            seller = self.entities.get(mo.seller_id)
+            if seller is not None and mo.quantity > 0:
+                seller.inv.bank[mo.item_id] = seller.inv.bank.get(mo.item_id, 0) + mo.quantity
 
         expired_ids = [
             lid for lid, loot in self.ground_loot.items() if self.current_tick >= loot.despawn_at_tick
@@ -5768,6 +6354,9 @@ class WorldEngine:
             ("bridge_raiser", "Bridge-Raiser", "bridges_built", lambda n: f"{n} river spans bridged"),
             ("frontier_founder", "Frontier Founder", "settlements_founded", lambda n: f"{n} frontier settlements founded"),
             ("notorious_raider", "Notorious Raider", "structures_raided", lambda n: f"{n} frontier structures breached"),
+            ("master_chef", "Master Chef", "food_cooked", lambda n: f"{n} hot meals cooked"),
+            ("artisan", "Master Artisan", "items_crafted", lambda n: f"{n} goods crafted by hand"),
+            ("merchant_prince", "Merchant Prince", "market_sales", lambda n: f"{n} items sold on the market"),
             ("butterfingers", "Butterfingers", "items_dropped", lambda n: f"{n} items dropped on the ground"),
         ]
 
@@ -6654,6 +7243,8 @@ class WorldEngine:
             planted_trees=[pt.to_persisted() for pt in self.planted_trees.values()],
             structures=[st.to_persisted() for st in self.structures.values()],
             settlements=[sm.to_persisted() for sm in self.settlements.values()],
+            market_orders=[mo.to_persisted() for mo in self.market_orders.values()],
+            world_notes=[wn.to_persisted() for wn in self.world_notes.values()],
         )
         if saved:
             self._pending_db_events.clear()
@@ -6965,6 +7556,10 @@ class WorldEngine:
             notice_motd=self.notice_motd,
             settlements=[sm.to_view_dict() for sm in self.settlements.values()],
             structure_catalog=self.blueprint_registry.raw_blueprints,
+            recipe_catalog=self.recipes.raw_recipes,
+            market_orders=[mo.to_view_dict(self.items, self.current_tick) for mo in self.market_orders.values()],
+            world_notes=[wn.to_view_dict() for wn in self.world_notes.values()],
+            economy_metrics=self.build_economy_metrics(),
             objects=[self._object_view(oid) for oid in self.world_map.objects],
             entities=[
                 e.to_observer_view(self.current_tick, self.config.bank_combat_cooldown_ticks)

@@ -228,6 +228,19 @@ class AdminUpsertBlueprintPayload(BaseModel):
     description: str = Field(default="", max_length=240)
 
 
+class AdminUpsertRecipePayload(BaseModel):
+    recipe_id: str = Field(min_length=2, max_length=48)
+    name: str = Field(min_length=1, max_length=64)
+    skill: str = Field(default="crafting", pattern="^(cooking|crafting|smithing)$")
+    req_level: int = Field(default=1, ge=1, le=99)
+    station_kinds: list[str] = Field(default_factory=list)
+    requires_tool_tag: str = Field(default="", max_length=32)
+    inputs: dict[str, int] = Field(default_factory=dict)
+    output_item: str = Field(min_length=1, max_length=64)
+    output_qty: int = Field(default=1, ge=1, le=100)
+    xp: int = Field(default=25, ge=0, le=50000)
+
+
 class AdminUpsertItemPayload(BaseModel):
     item_id: str = Field(min_length=2, max_length=48)
     name: str = Field(min_length=1, max_length=64)
@@ -595,6 +608,29 @@ def create_observer_app(
     async def admin_delete_blueprint(bp_id: str) -> dict[str, Any]:
         try:
             res = await engine.admin_delete_structure_blueprint(bp_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        await hub.broadcast_now()
+        return res
+
+    @app.get("/observer/api/admin/recipes")
+    async def admin_list_recipes() -> dict[str, Any]:
+        return {"recipes": engine.recipes.raw_recipes}
+
+    @app.post("/observer/api/admin/recipes")
+    async def admin_upsert_recipe(body: AdminUpsertRecipePayload) -> dict[str, Any]:
+        try:
+            info = body.model_dump(exclude={"recipe_id"})
+            res = await engine.admin_upsert_recipe(body.recipe_id, info)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await hub.broadcast_now()
+        return res
+
+    @app.delete("/observer/api/admin/recipes/{recipe_id}")
+    async def admin_delete_recipe(recipe_id: str) -> dict[str, Any]:
+        try:
+            res = await engine.admin_delete_recipe(recipe_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         await hub.broadcast_now()

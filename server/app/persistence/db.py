@@ -304,6 +304,35 @@ CREATE TABLE IF NOT EXISTS settlements (
     claim_radius INTEGER NOT NULL DEFAULT 16,
     created_tick INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS market_orders (
+    id TEXT PRIMARY KEY,
+    seller_id TEXT NOT NULL,
+    seller_name TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    quantity INTEGER NOT NULL,
+    price_per_unit INTEGER NOT NULL,
+    created_tick INTEGER NOT NULL DEFAULT 0,
+    expires_at_tick INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS world_notes (
+    id TEXT PRIMARY KEY,
+    author_id TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    tile_x INTEGER NOT NULL,
+    tile_y INTEGER NOT NULL,
+    created_tick INTEGER NOT NULL DEFAULT 0,
+    read_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS custom_recipes (
+    id TEXT PRIMARY KEY,
+    recipe_json TEXT NOT NULL,
+    removed INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -433,6 +462,31 @@ class PersistedSettlement:
     center_y: int
     claim_radius: int = 16
     created_tick: int = 0
+
+
+@dataclass
+class PersistedMarketOrder:
+    id: str
+    seller_id: str
+    seller_name: str
+    item_id: str
+    quantity: int
+    price_per_unit: int
+    created_tick: int = 0
+    expires_at_tick: int = 0
+
+
+@dataclass
+class PersistedWorldNote:
+    id: str
+    author_id: str
+    author_name: str
+    title: str
+    body: str
+    tile_x: int
+    tile_y: int
+    created_tick: int = 0
+    read_count: int = 0
 
 
 @dataclass
@@ -825,6 +879,41 @@ class WorldDatabase:
             for row in rows
         ]
 
+    async def load_market_orders(self) -> list[PersistedMarketOrder]:
+        cursor = await self.conn.execute("SELECT * FROM market_orders ORDER BY created_tick ASC")
+        rows = await cursor.fetchall()
+        return [
+            PersistedMarketOrder(
+                id=str(row["id"]),
+                seller_id=str(row["seller_id"]),
+                seller_name=str(row["seller_name"]),
+                item_id=str(row["item_id"]),
+                quantity=int(row["quantity"]),
+                price_per_unit=int(row["price_per_unit"]),
+                created_tick=int(row["created_tick"]),
+                expires_at_tick=int(row["expires_at_tick"]),
+            )
+            for row in rows
+        ]
+
+    async def load_world_notes(self) -> list[PersistedWorldNote]:
+        cursor = await self.conn.execute("SELECT * FROM world_notes ORDER BY created_tick ASC")
+        rows = await cursor.fetchall()
+        return [
+            PersistedWorldNote(
+                id=str(row["id"]),
+                author_id=str(row["author_id"]),
+                author_name=str(row["author_name"]),
+                title=str(row["title"]),
+                body=str(row["body"]),
+                tile_x=int(row["tile_x"]),
+                tile_y=int(row["tile_y"]),
+                created_tick=int(row["created_tick"]),
+                read_count=int(row["read_count"]),
+            )
+            for row in rows
+        ]
+
     async def delete_entity(self, entity_id: str) -> None:
         await self.conn.execute("DELETE FROM entities WHERE id = ?", (entity_id,))
         await self.conn.commit()
@@ -864,6 +953,8 @@ class WorldDatabase:
         planted_trees: list[PersistedPlantedTree] | None = None,
         structures: list[PersistedStructure] | None = None,
         settlements: list[PersistedSettlement] | None = None,
+        market_orders: list[PersistedMarketOrder] | None = None,
+        world_notes: list[PersistedWorldNote] | None = None,
     ) -> list[PersistedEvent]:
         """Atomically persist world clock, entities, skills, stats, items/bank, resources, loot, and events."""
         now_utc = datetime.now(timezone.utc).isoformat()
@@ -1101,6 +1192,53 @@ class WorldDatabase:
                         sm.center_y,
                         sm.claim_radius,
                         sm.created_tick,
+                    ),
+                )
+
+        if market_orders is not None:
+            await self.conn.execute("DELETE FROM market_orders")
+            for mo in market_orders:
+                await self.conn.execute(
+                    """
+                    INSERT INTO market_orders (
+                        id, seller_id, seller_name, item_id, quantity, price_per_unit,
+                        created_tick, expires_at_tick
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        mo.id,
+                        mo.seller_id,
+                        mo.seller_name,
+                        mo.item_id,
+                        mo.quantity,
+                        mo.price_per_unit,
+                        mo.created_tick,
+                        mo.expires_at_tick,
+                    ),
+                )
+
+        if world_notes is not None:
+            await self.conn.execute("DELETE FROM world_notes")
+            for wn in world_notes:
+                await self.conn.execute(
+                    """
+                    INSERT INTO world_notes (
+                        id, author_id, author_name, title, body,
+                        tile_x, tile_y, created_tick, read_count
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        wn.id,
+                        wn.author_id,
+                        wn.author_name,
+                        wn.title,
+                        wn.body,
+                        wn.tile_x,
+                        wn.tile_y,
+                        wn.created_tick,
+                        wn.read_count,
                     ),
                 )
 
@@ -1856,5 +1994,40 @@ class WorldDatabase:
             }
             for r in rows
         ]
+
+    # ------------------------------------------------------------------
+    # Stage 5: Custom Crafting / Cooking / Smithing Recipes (Admin QC)
+    # ------------------------------------------------------------------
+    async def upsert_custom_recipe(
+        self, rid: str, recipe_info: dict[str, Any], removed: bool = False
+    ) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO custom_recipes (id, recipe_json, removed)
+            VALUES (?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                recipe_json = excluded.recipe_json,
+                removed = excluded.removed
+            """,
+            (rid, json.dumps(recipe_info), 1 if removed else 0),
+        )
+        await self.conn.commit()
+
+    async def delete_custom_recipe(self, rid: str) -> None:
+        await self.conn.execute("DELETE FROM custom_recipes WHERE id = ?", (rid,))
+        await self.conn.commit()
+
+    async def load_custom_recipes(self) -> list[dict[str, Any]]:
+        cursor = await self.conn.execute("SELECT * FROM custom_recipes")
+        rows = await cursor.fetchall()
+        return [
+            {
+                "id": str(r["id"]),
+                "recipe": json.loads(r["recipe_json"] or "{}"),
+                "removed": bool(r["removed"]),
+            }
+            for r in rows
+        ]
+
 
 

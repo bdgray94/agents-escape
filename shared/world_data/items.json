@@ -247,6 +247,180 @@
       "stackable": true,
       "value": 3,
       "description": "Sturdy bronze nails hammered at an anvil for joining planks."
+    },
+    "cooked_shrimp": {
+      "name": "Cooked Shrimp",
+      "category": "food",
+      "stackable": false,
+      "heal_hp": 4,
+      "value": 8,
+      "description": "Lightly seared river shrimp that restores 4 HP."
+    },
+    "cooked_beef": {
+      "name": "Cooked Beef",
+      "category": "food",
+      "stackable": false,
+      "heal_hp": 7,
+      "value": 16,
+      "description": "Savory roasted beef restoring 7 HP."
+    },
+    "raw_trout": {
+      "name": "Raw Trout",
+      "category": "resource",
+      "stackable": false,
+      "value": 10,
+      "description": "Fresh river trout ready to be cooked over a fire."
+    },
+    "cooked_trout": {
+      "name": "Cooked Trout",
+      "category": "food",
+      "stackable": false,
+      "heal_hp": 9,
+      "value": 22,
+      "description": "Crisp pan-seared trout restoring 9 HP."
+    },
+    "iron_ore": {
+      "name": "Iron Ore",
+      "category": "resource",
+      "stackable": false,
+      "value": 18,
+      "description": "Heavy iron-rich ore smelted into iron or steel bars."
+    },
+    "coal": {
+      "name": "Coal",
+      "category": "resource",
+      "stackable": false,
+      "value": 20,
+      "description": "High-heat coal paired with iron ore to smelt steel."
+    },
+    "iron_bar": {
+      "name": "Iron Bar",
+      "category": "material",
+      "stackable": true,
+      "value": 45,
+      "description": "A forged bar of iron for tier-2 tools, weapons, and armor."
+    },
+    "steel_bar": {
+      "name": "Steel Bar",
+      "category": "material",
+      "stackable": true,
+      "value": 85,
+      "description": "A tempered steel ingot prized by frontier smiths."
+    },
+    "iron_nails": {
+      "name": "Iron Nails",
+      "category": "material",
+      "stackable": true,
+      "value": 5,
+      "description": "Heavy iron nails forged at an anvil."
+    },
+    "iron_sword": {
+      "name": "Iron Sword",
+      "category": "weapon",
+      "stackable": false,
+      "equip_slot": "weapon",
+      "attack_bonus": 8,
+      "strength_bonus": 9,
+      "attack_speed_ticks": 4,
+      "req_skill": "attack",
+      "req_level": 5,
+      "value": 95,
+      "description": "A keen iron blade requiring Attack level 5."
+    },
+    "iron_shield": {
+      "name": "Iron Shield",
+      "category": "armor",
+      "stackable": false,
+      "equip_slot": "shield",
+      "defense_bonus": 8,
+      "req_skill": "defense",
+      "req_level": 5,
+      "value": 85,
+      "description": "A riveted iron kite shield requiring Defense level 5."
+    },
+    "iron_axe": {
+      "name": "Iron Axe",
+      "category": "tool",
+      "stackable": false,
+      "tool_tags": ["axe"],
+      "tool_tier": 2,
+      "req_skill": "woodcutting",
+      "req_level": 5,
+      "value": 75,
+      "description": "A sharp iron woodcutting axe (tier 2)."
+    },
+    "iron_pickaxe": {
+      "name": "Iron Pickaxe",
+      "category": "tool",
+      "stackable": false,
+      "tool_tags": ["pickaxe"],
+      "tool_tier": 2,
+      "req_skill": "mining",
+      "req_level": 5,
+      "value": 75,
+      "description": "A sturdy iron mining pickaxe (tier 2)."
+    },
+    "steel_sword": {
+      "name": "Steel Sword",
+      "category": "weapon",
+      "stackable": false,
+      "equip_slot": "weapon",
+      "attack_bonus": 14,
+      "strength_bonus": 15,
+      "attack_speed_ticks": 4,
+      "req_skill": "attack",
+      "req_level": 20,
+      "value": 240,
+      "description": "A finely balanced steel longsword requiring Attack level 20."
+    },
+    "steel_armor": {
+      "name": "Steel Hauberk",
+      "category": "armor",
+      "stackable": false,
+      "equip_slot": "armor",
+      "defense_bonus": 16,
+      "req_skill": "defense",
+      "req_level": 20,
+      "value": 280,
+      "description": "Interlocking steel plates requiring Defense level 20."
+    },
+    "leather": {
+      "name": "Tanned Leather",
+      "category": "material",
+      "stackable": true,
+      "value": 16,
+      "description": "Supple cured leather ready to be stitched into armor or pouches."
+    },
+    "leather_armor": {
+      "name": "Leather Jerkin",
+      "category": "armor",
+      "stackable": false,
+      "equip_slot": "armor",
+      "defense_bonus": 5,
+      "req_skill": "defense",
+      "req_level": 1,
+      "value": 55,
+      "description": "Light cured leather armor crafted from hides."
+    },
+    "wooden_bow": {
+      "name": "Ashwood Bow",
+      "category": "weapon",
+      "stackable": false,
+      "equip_slot": "weapon",
+      "attack_bonus": 6,
+      "strength_bonus": 7,
+      "attack_speed_ticks": 4,
+      "req_skill": "attack",
+      "req_level": 1,
+      "value": 60,
+      "description": "A carved ashwood bow strung for frontier hunting."
+    },
+    "parchment": {
+      "name": "Blank Parchment",
+      "category": "material",
+      "stackable": true,
+      "value": 5,
+      "description": "A sheet of prepared parchment for writing persistent notes and ledgers."
     }
   }
 }
