@@ -209,3 +209,54 @@ async def test_persistent_notes_and_admin_recipe_forge(tmp_path: Path) -> None:
         assert engine2.recipes.get("trail_rations") is None
     finally:
         await engine2.db.close()
+
+
+async def test_observer_unclaimed_structure_and_claim(tmp_path: Path) -> None:
+    db_path = tmp_path / "unclaimed_struct.db"
+    cfg = ServerConfig(map_path=DEFAULT_MAP_PATH, db_path=db_path)
+    wm = WorldMap.load(cfg.map_path)
+    engine = WorldEngine(cfg, wm, WorldDatabase(db_path), rng_seed=61)
+    await engine.initialize()
+    gm = GameConnectionManager(engine)
+    app = create_observer_app(engine, gm)
+
+    try:
+        client = TestClient(app)
+        resp = client.post(
+            "/observer/api/admin/place_structure",
+            json={"blueprint_id": "small_hut", "x": 14, "y": 15, "state": "complete"},
+        )
+        assert resp.status_code == 200
+        sid = resp.json()["structure_id"]
+        assert engine.structures[sid].owner_id == ""
+        assert "unclaimed" in engine.world_map.objects[sid].tags
+
+        # Verify WorldInitPayload exposes shops, recipe_catalog, and structure_catalog for Play mode
+        p1 = engine.ensure_entity("p1", "Kael", kind="player")
+        p2 = engine.ensure_entity("p2", "Mira", kind="player")
+        winit = engine.build_world_init(p1.id)
+        assert "barnaby_general" in winit.shops
+        assert "cooked_shrimp" in winit.recipe_catalog
+        assert "small_hut" in winit.structure_catalog
+
+        # p1 claims the observer-placed unclaimed Small Hut
+        p1.x, p1.y = 13, 15
+        r_claim = engine.submit_action(
+            p1.id, ActionRequest(request_id="cl1", action="claim_structure", params={"target_id": sid})
+        )
+        assert r_claim.status == "completed"
+        assert engine.structures[sid].owner_id == p1.id
+        assert "unclaimed" not in engine.world_map.objects[sid].tags
+        assert engine.world_map.is_walkable(14, 15, entity_id=p1.id) is True
+        assert engine.world_map.is_walkable(14, 15, entity_id=p2.id) is False
+
+        # p2 cannot claim an already-claimed structure
+        p2.x, p2.y = 13, 16
+        r_claim2 = engine.submit_action(
+            p2.id, ActionRequest(request_id="cl2", action="claim_structure", params={"target_id": sid})
+        )
+        assert r_claim2.status == "rejected"
+        assert r_claim2.reason_code == "ALREADY_CLAIMED"
+    finally:
+        await engine.db.close()
+

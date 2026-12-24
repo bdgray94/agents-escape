@@ -17,6 +17,11 @@ signal bank_withdraw_requested(item_id: String, quantity: int)
 signal trade_offer_requested(target_id: String, offer_item_id: String, offer_qty: int, offer_coins: int, request_item_id: String, request_qty: int, request_coins: int)
 signal trade_accept_requested(trade_id: String)
 signal trade_decline_requested(trade_id: String)
+signal shop_buy_requested(shop_id: String, item_id: String, quantity: int)
+signal shop_sell_requested(shop_id: String, item_id: String, quantity: int)
+signal saw_plank_requested(item_id: String, quantity: int)
+signal recipe_requested(skill: String, recipe_id: String, quantity: int)
+signal place_blueprint_armed(blueprint_id: String)
 
 var _status_label: Label
 var _region_label: Label
@@ -50,8 +55,18 @@ var _trade_offer_coins: SpinBox
 var _trade_req_item_opt: OptionButton
 var _trade_req_qty: SpinBox
 var _trade_req_coins: SpinBox
+var _shop_buy_list: VBoxContainer
+var _shop_sell_list: VBoxContainer
+var _craft_header: Label
+var _craft_recipes_list: VBoxContainer
+var _craft_blueprints_list: VBoxContainer
 
 var _item_catalog: Dictionary = {}
+var _shops_catalog: Dictionary = {}
+var _recipe_catalog: Dictionary = {}
+var _structure_catalog: Dictionary = {}
+var _active_station_filter: String = ""
+var _last_inventory: Array = []
 var _last_state_hash: String = ""
 var _last_traders_hash: String = ""
 var _last_bag_items_hash: String = ""
@@ -310,6 +325,104 @@ func _build_ui() -> void:
 
 	_tabs.add_child(trade_scroll)
 
+	# Tab 5: Shop (Buy / Sell with Barnaby or nearby shopkeeper)
+	var shop_scroll := ScrollContainer.new()
+	shop_scroll.name = "Shop"
+	var shop_vbox := VBoxContainer.new()
+	shop_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	shop_vbox.add_theme_constant_override("separation", 6)
+	shop_scroll.add_child(shop_vbox)
+
+	var shop_hint := Label.new()
+	shop_hint.text = "Stand near Barnaby's Shop Counter to buy or sell."
+	shop_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	shop_hint.add_theme_color_override("font_color", Color(0.64, 0.72, 0.82))
+	shop_hint.add_theme_font_size_override("font_size", 11)
+	shop_vbox.add_child(shop_hint)
+
+	var buy_hdr := Label.new()
+	buy_hdr.text = "Shop Stock (Buy)"
+	buy_hdr.add_theme_color_override("font_color", Color(0.95, 0.84, 0.48))
+	shop_vbox.add_child(buy_hdr)
+
+	_shop_buy_list = VBoxContainer.new()
+	_shop_buy_list.add_theme_constant_override("separation", 4)
+	shop_vbox.add_child(_shop_buy_list)
+
+	var sell_hdr := Label.new()
+	sell_hdr.text = "Your Bag (Sell)"
+	sell_hdr.add_theme_color_override("font_color", Color(0.58, 0.90, 0.68))
+	shop_vbox.add_child(sell_hdr)
+
+	_shop_sell_list = VBoxContainer.new()
+	_shop_sell_list.add_theme_constant_override("separation", 4)
+	shop_vbox.add_child(_shop_sell_list)
+
+	_tabs.add_child(shop_scroll)
+
+	# Tab 6: Craft, Cook, Smith & Build
+	var craft_scroll := ScrollContainer.new()
+	craft_scroll.name = "Craft"
+	var craft_vbox := VBoxContainer.new()
+	craft_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	craft_vbox.add_theme_constant_override("separation", 6)
+	craft_scroll.add_child(craft_vbox)
+
+	var craft_hdr_row := HBoxContainer.new()
+	craft_hdr_row.add_theme_constant_override("separation", 6)
+	craft_vbox.add_child(craft_hdr_row)
+
+	_craft_header = Label.new()
+	_craft_header.text = "All Recipes & Blueprints"
+	_craft_header.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_craft_header.add_theme_color_override("font_color", Color(0.95, 0.84, 0.48))
+	craft_hdr_row.add_child(_craft_header)
+
+	var show_all_btn := Button.new()
+	show_all_btn.text = "Show All"
+	show_all_btn.pressed.connect(func() -> void:
+		_active_station_filter = ""
+		_rebuild_craft_panel()
+	)
+	craft_hdr_row.add_child(show_all_btn)
+
+	var saw_row := HBoxContainer.new()
+	saw_row.add_theme_constant_override("separation", 4)
+	craft_vbox.add_child(saw_row)
+
+	var saw_pine_btn := Button.new()
+	saw_pine_btn.text = "Saw Pine→Plank"
+	saw_pine_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	saw_pine_btn.pressed.connect(func() -> void: saw_plank_requested.emit("logs", 1))
+	saw_row.add_child(saw_pine_btn)
+
+	var saw_oak_btn := Button.new()
+	saw_oak_btn.text = "Saw Oak→Plank"
+	saw_oak_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	saw_oak_btn.pressed.connect(func() -> void: saw_plank_requested.emit("oak_logs", 1))
+	saw_row.add_child(saw_oak_btn)
+
+	var rec_hdr := Label.new()
+	rec_hdr.text = "Cooking, Crafting & Smithing"
+	rec_hdr.add_theme_color_override("font_color", Color(0.55, 0.85, 0.98))
+	craft_vbox.add_child(rec_hdr)
+
+	_craft_recipes_list = VBoxContainer.new()
+	_craft_recipes_list.add_theme_constant_override("separation", 4)
+	craft_vbox.add_child(_craft_recipes_list)
+
+	var bp_hdr := Label.new()
+	bp_hdr.text = "Construction Blueprints (Click Place, then click map tile)"
+	bp_hdr.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	bp_hdr.add_theme_color_override("font_color", Color(0.96, 0.72, 0.36))
+	craft_vbox.add_child(bp_hdr)
+
+	_craft_blueprints_list = VBoxContainer.new()
+	_craft_blueprints_list.add_theme_constant_override("separation", 4)
+	craft_vbox.add_child(_craft_blueprints_list)
+
+	_tabs.add_child(craft_scroll)
+
 	# Bottom-left separated Chat / Events / All log panel
 	var log_panel := PanelContainer.new()
 	log_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
@@ -413,6 +526,164 @@ func set_item_catalog(catalog: Dictionary) -> void:
 
 func open_bank_tab() -> void:
 	_tabs.current_tab = 3
+
+
+func open_shop_tab() -> void:
+	_rebuild_shop_panel()
+	_tabs.current_tab = 5
+
+
+func open_craft_tab(station_kind: String = "") -> void:
+	_active_station_filter = station_kind
+	_rebuild_craft_panel()
+	_tabs.current_tab = 6
+
+
+func set_world_catalogs(shops: Dictionary, recipes: Dictionary, structures: Dictionary) -> void:
+	_shops_catalog = shops
+	_recipe_catalog = recipes
+	_structure_catalog = structures
+	_rebuild_shop_panel()
+	_rebuild_craft_panel()
+
+
+func _rebuild_shop_panel() -> void:
+	if _shop_buy_list == null or _shop_sell_list == null:
+		return
+	for c in _shop_buy_list.get_children():
+		c.queue_free()
+	for c in _shop_sell_list.get_children():
+		c.queue_free()
+
+	var shop_id := "barnaby_general"
+	var shop: Dictionary = _shops_catalog.get(shop_id, {})
+	if shop.is_empty() and _shops_catalog.size() > 0:
+		shop_id = str(_shops_catalog.keys()[0])
+		shop = _shops_catalog[shop_id]
+	var stock: Dictionary = shop.get("stock", {})
+	if stock.is_empty():
+		var empty_lbl := Label.new()
+		empty_lbl.text = "  Shop stock is empty."
+		empty_lbl.add_theme_font_size_override("font_size", 11)
+		_shop_buy_list.add_child(empty_lbl)
+	else:
+		var sids := stock.keys()
+		sids.sort()
+		for iid_raw in sids:
+			var iid := str(iid_raw)
+			var entry: Dictionary = stock[iid]
+			var idef: Dictionary = _item_catalog.get(iid, {})
+			var iname := str(idef.get("name", iid))
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 4)
+			var lbl := Label.new()
+			lbl.text = "%s (%dc, x%d)" % [iname, int(entry.get("buy_price", 1)), int(entry.get("quantity", 0))]
+			lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			lbl.add_theme_font_size_override("font_size", 11)
+			row.add_child(lbl)
+			var b1 := Button.new()
+			b1.text = "Buy 1"
+			b1.pressed.connect(func() -> void: shop_buy_requested.emit(shop_id, iid, 1))
+			row.add_child(b1)
+			var b5 := Button.new()
+			b5.text = "5"
+			b5.pressed.connect(func() -> void: shop_buy_requested.emit(shop_id, iid, 5))
+			row.add_child(b5)
+			_shop_buy_list.add_child(row)
+
+	var sold_any := false
+	for slot in _last_inventory:
+		var iid := str(slot.get("item_id", ""))
+		var qty := int(slot.get("quantity", 0))
+		if iid == "" or iid == "coins" or qty <= 0:
+			continue
+		sold_any = true
+		var iname := str(slot.get("name", iid))
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		var lbl := Label.new()
+		lbl.text = "%s x%d" % [iname, qty]
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.add_theme_font_size_override("font_size", 11)
+		row.add_child(lbl)
+		var s1 := Button.new()
+		s1.text = "Sell 1"
+		s1.pressed.connect(func() -> void: shop_sell_requested.emit(shop_id, iid, 1))
+		row.add_child(s1)
+		if qty > 1:
+			var sa := Button.new()
+			sa.text = "All"
+			sa.pressed.connect(func() -> void: shop_sell_requested.emit(shop_id, iid, qty))
+			row.add_child(sa)
+		_shop_sell_list.add_child(row)
+	if not sold_any:
+		var none_lbl := Label.new()
+		none_lbl.text = "  No sellable items in bag."
+		none_lbl.add_theme_font_size_override("font_size", 11)
+		_shop_sell_list.add_child(none_lbl)
+
+
+func _rebuild_craft_panel() -> void:
+	if _craft_recipes_list == null or _craft_blueprints_list == null:
+		return
+	for c in _craft_recipes_list.get_children():
+		c.queue_free()
+	for c in _craft_blueprints_list.get_children():
+		c.queue_free()
+
+	_craft_header.text = (
+		"Station: %s" % _active_station_filter.replace("_", " ").capitalize()
+		if _active_station_filter != ""
+		else "All Recipes & Blueprints"
+	)
+
+	var rids := _recipe_catalog.keys()
+	rids.sort()
+	for rid_raw in rids:
+		var rid := str(rid_raw)
+		var r: Dictionary = _recipe_catalog[rid]
+		var stations: Array = r.get("station_kinds", [])
+		if _active_station_filter != "" and stations.size() > 0 and not stations.has(_active_station_filter):
+			continue
+		var skill := str(r.get("skill", "crafting"))
+		var rname := str(r.get("name", rid))
+		var req_lvl := int(r.get("req_level", 1))
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		var lbl := Label.new()
+		lbl.text = "%s (%s L%d)" % [rname, skill.capitalize(), req_lvl]
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.add_theme_font_size_override("font_size", 11)
+		row.add_child(lbl)
+		var m1 := Button.new()
+		m1.text = "Make"
+		m1.pressed.connect(func() -> void: recipe_requested.emit(skill, rid, 1))
+		row.add_child(m1)
+		var m5 := Button.new()
+		m5.text = "5"
+		m5.pressed.connect(func() -> void: recipe_requested.emit(skill, rid, 5))
+		row.add_child(m5)
+		_craft_recipes_list.add_child(row)
+
+	var bpids := _structure_catalog.keys()
+	bpids.sort()
+	for bpid_raw in bpids:
+		var bpid := str(bpid_raw)
+		var bp: Dictionary = _structure_catalog[bpid]
+		var bname := str(bp.get("name", bpid))
+		var req_lvl := int(bp.get("req_level", 1))
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		var lbl := Label.new()
+		lbl.text = "%s (L%d, %dx%d)" % [bname, req_lvl, int(bp.get("width", 1)), int(bp.get("height", 1))]
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.add_theme_font_size_override("font_size", 11)
+		row.add_child(lbl)
+		var pbtn := Button.new()
+		pbtn.text = "Place"
+		pbtn.pressed.connect(func() -> void: place_blueprint_armed.emit(bpid))
+		row.add_child(pbtn)
+		_craft_blueprints_list.add_child(row)
 
 
 func set_connection_status(text: String, ok: bool) -> void:
@@ -527,11 +798,13 @@ func update_self_state(self_state: Dictionary) -> void:
 		return
 	_last_state_hash = state_hash
 
+	_last_inventory = self_state.get("inventory", [])
 	_rebuild_bag(self_state)
 	_rebuild_skills(self_state)
 	_rebuild_gear(self_state)
 	_rebuild_bank(self_state)
 	_rebuild_trade(self_state)
+	_rebuild_shop_panel()
 
 
 func _clear_children(node: Node) -> void:

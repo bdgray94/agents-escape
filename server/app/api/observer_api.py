@@ -241,6 +241,13 @@ class AdminUpsertRecipePayload(BaseModel):
     xp: int = Field(default=25, ge=0, le=50000)
 
 
+class AdminPlaceStructurePayload(BaseModel):
+    blueprint_id: str = Field(min_length=2, max_length=48)
+    x: int
+    y: int
+    state: str = Field(default="complete", pattern="^(complete|site)$")
+
+
 class AdminUpsertItemPayload(BaseModel):
     item_id: str = Field(min_length=2, max_length=48)
     name: str = Field(min_length=1, max_length=64)
@@ -633,6 +640,21 @@ def create_observer_app(
             res = await engine.admin_delete_recipe(recipe_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        await hub.broadcast_now()
+        return res
+
+    @app.post("/observer/api/admin/place_structure")
+    async def admin_place_structure(body: AdminPlaceStructurePayload) -> dict[str, Any]:
+        try:
+            res = await engine.admin_place_structure(
+                blueprint_id=body.blueprint_id,
+                x=body.x,
+                y=body.y,
+                state=body.state,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await game_manager.resync_all_clients()
         await hub.broadcast_now()
         return res
 

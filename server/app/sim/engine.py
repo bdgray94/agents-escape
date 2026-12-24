@@ -1559,6 +1559,7 @@ class WorldEngine:
             "market_cancel": self._handle_market_cancel,
             "write_note": self._handle_write_note,
             "read_note": self._handle_read_note,
+            "claim_structure": self._handle_claim_structure,
         }
         handler = handlers.get(req.action)
         if handler is None:
@@ -3852,21 +3853,31 @@ class WorldEngine:
     def _attach_structure_object(self, st: StructureState) -> WorldObject:
         bp = self.blueprint_registry.get(st.blueprint_id)
         base_name = bp.name if bp else st.blueprint_id.replace("_", " ").title()
+        is_unclaimed = not bool(st.owner_id)
         if st.state == "site":
-            name = f"{base_name} (Site {st.work_done}/{st.work_required})"
+            name = f"{base_name} (Unclaimed Site {st.work_done}/{st.work_required})" if is_unclaimed else f"{base_name} (Site {st.work_done}/{st.work_required})"
         else:
-            name = base_name
+            name = f"{base_name} (Unclaimed)" if is_unclaimed else base_name
         blocks = bp.blocks_movement if bp else True
         passable_by: frozenset[str] = (
             frozenset({st.owner_id, *st.co_owners})
-            if (st.state == "complete" and bp is not None and bp.owner_passable)
+            if (st.state == "complete" and not is_unclaimed and bp is not None and bp.owner_passable)
             else frozenset()
         )
         desc = (
-            f"A construction site for a {base_name} ({st.work_done}/{st.work_required} work completed)."
-            if st.state == "site"
-            else (bp.description if bp and bp.description else f"A player-built {base_name}.")
+            f"An unclaimed {base_name} waiting for an inhabitant to claim it."
+            if is_unclaimed
+            else (
+                f"A construction site for a {base_name} ({st.work_done}/{st.work_required} work completed)."
+                if st.state == "site"
+                else (bp.description if bp and bp.description else f"A player-built {base_name}.")
+            )
         )
+        tags = ["structure", f"blueprint:{st.blueprint_id}", f"state:{st.state}"]
+        if is_unclaimed:
+            tags.append("unclaimed")
+        else:
+            tags.append(f"owner:{st.owner_id}")
         obj = WorldObject(
             id=st.id,
             kind=st.blueprint_id,
@@ -3877,9 +3888,13 @@ class WorldEngine:
             height=st.height,
             blocks_movement=blocks,
             interact_range=1,
-            tags=["structure", f"blueprint:{st.blueprint_id}", f"owner:{st.owner_id}", f"state:{st.state}"],
+            tags=tags,
             description=desc,
-            interact_message=f"You inspect the {name}.",
+            interact_message=(
+                f"This {base_name} is unclaimed! Claim it to make it yours."
+                if is_unclaimed
+                else f"You inspect the {name}."
+            ),
             passable_by=passable_by,
         )
         if st.id in self.world_map.objects:
@@ -5422,6 +5437,112 @@ class WorldEngine:
             payload={"recipe_id": slug, "observer_only": True},
         )
         return {"removed": True, "id": slug, "name": existing.name}
+
+    def _handle_claim_structure(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
+        target_id = str(req.params.get("target_id", req.params.get("structure_id", ""))).strip()
+        st = self.structures.get(target_id)
+        if st is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="TARGET_NOT_FOUND",
+                message="No structure found with that ID.",
+            )
+        if st.owner_id:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="ALREADY_CLAIMED",
+                message="That structure is already owned by someone.",
+            )
+        if st.distance_to(actor.x, actor.y) > 2:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="OUT_OF_RANGE",
+                message="Move within 2 tiles of the structure to claim it.",
+            )
+        st.owner_id = actor.id
+        self._attach_structure_object(st)
+        self._dirty_object_ids.add(st.id)
+        bp = self.blueprint_registry.get(st.blueprint_id)
+        bp_name = bp.name if bp else st.blueprint_id.replace("_", " ").title()
+        self._record_event(
+            event_type="structure_claimed",
+            actor_id=actor.id,
+            x=st.x,
+            y=st.y,
+            summary=f"{actor.name} claimed an abandoned {bp_name} at ({st.x}, {st.y})!",
+            payload={"structure_id": st.id, "blueprint_id": st.blueprint_id},
+        )
+        return ActionResult(
+            request_id=req.request_id,
+            actor_id=actor.id,
+            tick_resolved=self.current_tick,
+            status="completed",
+            message=f"You claimed the {bp_name} at ({st.x}, {st.y})!",
+            details={"structure_id": st.id, "blueprint_id": st.blueprint_id, "owner_id": actor.id},
+        )
+
+    async def admin_place_structure(
+        self, blueprint_id: str, x: int, y: int, state: str = "complete"
+    ) -> dict[str, Any]:
+        """Observer Admin QC: Place an unclaimed structure from any blueprint on the map."""
+        bp = self.blueprint_registry.get(blueprint_id)
+        if bp is None:
+            raise ValueError(f"Unknown blueprint '{blueprint_id}'.")
+        st_state = "site" if state == "site" else "complete"
+        footprint = [(x + dx, y + dy) for dy in range(bp.height) for dx in range(bp.width)]
+        for fx, fy in footprint:
+            if not self.world_map.in_bounds(fx, fy):
+                raise ValueError(f"Footprint tile ({fx}, {fy}) is out of bounds.")
+            if self.world_map.get_object_at(fx, fy) is not None:
+                raise ValueError(f"Tile ({fx}, {fy}) already has an object on it.")
+
+        st_id = f"struct_{bp.id}_{uuid.uuid4().hex[:8]}"
+        st = StructureState(
+            id=st_id,
+            blueprint_id=bp.id,
+            owner_id="",  # Unclaimed — any inhabitant may claim it!
+            co_owners=[],
+            x=x,
+            y=y,
+            width=bp.width,
+            height=bp.height,
+            state=st_state,
+            hp=bp.max_hp if st_state == "complete" else max(10, bp.max_hp // 4),
+            max_hp=bp.max_hp,
+            work_done=bp.work_ticks if st_state == "complete" else 0,
+            work_required=bp.work_ticks,
+            materials_delivered=bp.materials_dict() if st_state == "complete" else {},
+            contributors={},
+            created_tick=self.current_tick,
+            last_worked_tick=self.current_tick,
+            decay_at_tick=0,  # Observer-placed structures do not auto-decay
+            storage={},
+        )
+        self.structures[st.id] = st
+        if st_state == "complete" and bp.requires_water:
+            for fx, fy in footprint:
+                self.world_map.set_tile(fx, fy, "b")
+        self._attach_structure_object(st)
+        self._dirty_object_ids.add(st.id)
+        await self.save_checkpoint()
+        self._record_event(
+            event_type="admin_place_structure",
+            actor_id=None,
+            x=x,
+            y=y,
+            summary=f"[Admin] Placed unclaimed {bp.name} ({st_state}) at ({x}, {y}).",
+            payload={"structure_id": st.id, "blueprint_id": bp.id, "observer_only": True},
+        )
+        return {"placed": True, "structure_id": st.id, "blueprint_id": bp.id, "x": x, "y": y, "state": st_state}
 
     async def admin_assign_sprite(
         self,
@@ -7442,6 +7563,9 @@ class WorldEngine:
             security_zones=self.world_map.security_zone_views(),
             item_catalog=self.items.raw_items,
             sprite_catalog=self.sprite_catalog,
+            structure_catalog=self.blueprint_registry.raw_blueprints,
+            recipe_catalog=self.recipes.raw_recipes,
+            shops=self.shops,
             objects=init_objects,
             entities=visible_entities,
             ground_loot=visible_loot,

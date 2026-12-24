@@ -45,6 +45,7 @@ ActionName = Literal[
     "market_cancel",
     "write_note",
     "read_note",
+    "claim_structure",
 ]
 EntityKind = Literal["player", "ai_inhabitant", "npc"]
 VisualRole = str
@@ -353,6 +354,9 @@ class WorldInitPayload(BaseModel):
     security_zones: list[SecurityZoneView] = Field(default_factory=list)
     item_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
     sprite_catalog: dict[str, Any] = Field(default_factory=dict)
+    structure_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    recipe_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    shops: dict[str, Any] = Field(default_factory=dict)
     objects: list[WorldObjectView]
     entities: list[EntityPublicView]
     ground_loot: list[GroundLootView] = Field(default_factory=list)

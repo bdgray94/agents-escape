@@ -75,8 +75,25 @@ func _ready() -> void:
 	hud.trade_decline_requested.connect(func(trade_id: String) -> void:
 		net.send_action("trade_decline", {"trade_id": trade_id})
 	)
+	hud.shop_buy_requested.connect(func(shop_id: String, item_id: String, qty: int) -> void:
+		net.send_action("buy", {"shop_id": shop_id, "item_id": item_id, "quantity": qty})
+	)
+	hud.shop_sell_requested.connect(func(shop_id: String, item_id: String, qty: int) -> void:
+		net.send_action("sell", {"shop_id": shop_id, "item_id": item_id, "quantity": qty})
+	)
+	hud.saw_plank_requested.connect(func(item_id: String, qty: int) -> void:
+		net.send_action("saw_plank", {"item_id": item_id, "quantity": qty})
+	)
+	hud.recipe_requested.connect(func(skill: String, recipe_id: String, qty: int) -> void:
+		var act := "cook" if skill == "cooking" else ("smith" if skill == "smithing" else "craft")
+		net.send_action(act, {"recipe": recipe_id, "quantity": qty})
+	)
+	hud.place_blueprint_armed.connect(func(bp_id: String) -> void:
+		set_meta("pending_blueprint_id", bp_id)
+		hud.append_log("Blueprint '%s' armed — left-click a nearby map tile to place the construction site." % bp_id, "#fde68a")
+	)
 
-	hud.append_log("Welcome to Agent's Escape (Stage 3 — Ashbrook Vale).", "#f6d58e")
+	hud.append_log("Welcome to Agent's Escape (Ashbrook Vale).", "#f6d58e")
 
 
 func _on_connection_changed(state_text: String, ok: bool) -> void:
@@ -89,6 +106,11 @@ func _on_world_init(payload: Dictionary) -> void:
 	_region_name = str(payload.get("region_name", "Ashbrook Vale"))
 	_self_id = str(payload.get("self_entity_id", ""))
 	hud.set_item_catalog(payload.get("item_catalog", {}))
+	hud.set_world_catalogs(
+		payload.get("shops", {}),
+		payload.get("recipe_catalog", {}),
+		payload.get("structure_catalog", {}),
+	)
 	world_view.load_world_init(payload)
 
 	var wt: Dictionary = payload.get("world_time", {})
@@ -163,8 +185,14 @@ func _on_action_result(payload: Dictionary) -> void:
 	var status := str(payload.get("status", ""))
 	var msg := str(payload.get("message", ""))
 	var details: Dictionary = payload.get("details", {})
-	if str(details.get("kind", "")) == "bank_chest" and status == "completed":
-		hud.open_bank_tab()
+	if status == "completed":
+		var dkind := str(details.get("kind", ""))
+		if dkind == "bank_chest":
+			hud.open_bank_tab()
+		elif dkind == "shop_counter":
+			hud.open_shop_tab()
+		elif dkind in ["sawmill_bench", "workbench", "furnace", "anvil", "campfire"]:
+			hud.open_craft_tab(dkind)
 	if msg == "":
 		return
 	match status:
@@ -178,10 +206,29 @@ func _on_action_result(payload: Dictionary) -> void:
 
 
 func _on_tile_left_clicked(tile: Vector2i, world_object: Dictionary) -> void:
+	var pending_bp := str(get_meta("pending_blueprint_id", ""))
+	if pending_bp != "":
+		set_meta("pending_blueprint_id", "")
+		net.send_action("place_blueprint", {
+			"blueprint_id": pending_bp,
+			"x": tile.x,
+			"y": tile.y,
+		})
+		return
+
 	if not world_object.is_empty():
+		var tags: Array = world_object.get("tags", [])
+		var sstate := str(world_object.get("structure_state", "")) if world_object.get("structure_state") != null else ""
+		var oid := str(world_object["id"])
+		if tags.has("unclaimed"):
+			net.send_action("claim_structure", {"target_id": oid})
+			return
+		if sstate == "site":
+			net.send_action("build", {"target_id": oid})
+			return
 		var action_name := "gather" if world_object.get("resource_skill") != null else "interact"
 		net.send_action(action_name, {
-			"target_id": str(world_object["id"]),
+			"target_id": oid,
 			"auto_approach": true,
 		})
 	else:
