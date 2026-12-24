@@ -3,6 +3,151 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
+
+
+ASSET_CATEGORIES: tuple[str, ...] = ("tree", "ore", "fishing", "structure")
+
+DEFAULT_ASSET_COLORS: dict[str, str] = {
+    "tree": "#1e5428",
+    "oak_tree": "#143d1d",
+    "copper_rock": "#d97742",
+    "tin_rock": "#cbd5e1",
+    "fishing_spot": "#38bdf8",
+    "bank_chest": "#eab308",
+    "anvil": "#94a3b8",
+    "furnace": "#ef4444",
+    "signpost": "#e6c57f",
+    "lantern": "#fef08a",
+    "notice_board": "#fcd34d",
+    "shrine": "#b794f4",
+    "shop_counter": "#d97706",
+}
+
+DEFAULT_NPC_COLORS: dict[str, str] = {
+    "cow": "#a16207",
+    "goblin": "#84cc16",
+    "guard": "#94a3b8",
+    "shopkeeper": "#f59e0b",
+}
+
+BASE_STRUCTURE_ASSETS: dict[str, dict[str, Any]] = {
+    "bank_chest": {
+        "name": "Bank Chest",
+        "asset_category": "structure",
+        "color": "#eab308",
+        "blocks_movement": True,
+        "interact_range": 1,
+        "description": "A reinforced community vault chest.",
+        "interact_message": "The heavy chest latch clicks open.",
+    },
+    "anvil": {
+        "name": "Anvil",
+        "asset_category": "structure",
+        "color": "#94a3b8",
+        "blocks_movement": True,
+        "interact_range": 1,
+        "description": "A heavy blacksmithing anvil.",
+        "interact_message": "The iron anvil rings faintly when tapped.",
+    },
+    "furnace": {
+        "name": "Furnace",
+        "asset_category": "structure",
+        "color": "#ef4444",
+        "blocks_movement": True,
+        "interact_range": 1,
+        "description": "A glowing stone smelting furnace.",
+        "interact_message": "Warm embers glow inside the stone furnace.",
+    },
+    "signpost": {
+        "name": "Wooden Signpost",
+        "asset_category": "structure",
+        "color": "#e6c57f",
+        "blocks_movement": True,
+        "interact_range": 1,
+        "description": "A weathered wooden trail signpost.",
+        "interact_message": "The weathered boards point toward Ashbrook's roads.",
+    },
+    "lantern": {
+        "name": "Village Lantern",
+        "asset_category": "structure",
+        "color": "#fef08a",
+        "blocks_movement": True,
+        "interact_range": 1,
+        "description": "A warm iron street lantern.",
+        "interact_message": "A steady amber flame burns inside the glass housing.",
+    },
+    "notice_board": {
+        "name": "Village Notice Board",
+        "asset_category": "structure",
+        "color": "#fcd34d",
+        "blocks_movement": True,
+        "interact_range": 1,
+        "description": "Chalked village tallies and notes.",
+        "interact_message": "",
+    },
+    "shrine": {
+        "name": "Shrine of the Oath",
+        "asset_category": "structure",
+        "color": "#b794f4",
+        "blocks_movement": True,
+        "interact_range": 1,
+        "description": "An ancient stone sanctuary shrine.",
+        "interact_message": "You rest your hand on the cool stone of the shrine.",
+    },
+    "shop_counter": {
+        "name": "Shop Counter",
+        "asset_category": "structure",
+        "color": "#d97706",
+        "blocks_movement": True,
+        "interact_range": 1,
+        "description": "A sturdy merchant trading counter.",
+        "interact_message": "Goods and ledger sheets line the polished timber counter.",
+    },
+}
+
+BASE_RESOURCE_META: dict[str, dict[str, Any]] = {
+    "tree": {
+        "name": "Pine Tree",
+        "asset_category": "tree",
+        "color": "#1e5428",
+        "blocks_movement": True,
+        "interact_range": 1,
+        "description": "A tall pine tree ready for chopping.",
+    },
+    "oak_tree": {
+        "name": "Oak Tree",
+        "asset_category": "tree",
+        "color": "#143d1d",
+        "blocks_movement": True,
+        "interact_range": 1,
+        "description": "A sturdy oak tree requiring Woodcutting 15.",
+    },
+    "copper_rock": {
+        "name": "Copper Vein",
+        "asset_category": "ore",
+        "color": "#d97742",
+        "blocks_movement": True,
+        "interact_range": 1,
+        "description": "Stone streaked with raw copper ore.",
+    },
+    "tin_rock": {
+        "name": "Tin Vein",
+        "asset_category": "ore",
+        "color": "#cbd5e1",
+        "blocks_movement": True,
+        "interact_range": 1,
+        "description": "Pale rock laced with tin ore.",
+    },
+    "fishing_spot": {
+        "name": "Fishing Spot",
+        "asset_category": "fishing",
+        "color": "#38bdf8",
+        "blocks_movement": False,
+        "interact_range": 1,
+        "description": "Rippling water teeming with river shrimp.",
+    },
+}
 
 
 @dataclass(frozen=True)
@@ -19,6 +164,212 @@ class ResourceTypeDef:
     deplete_chance: float
     respawn_ticks: int
     depleted_name: str
+
+
+@dataclass(frozen=True)
+class AssetTypeDef:
+    kind: str
+    name: str
+    asset_category: str = "structure"  # 'tree' | 'ore' | 'fishing' | 'structure'
+    color: str = "#d9a441"
+    blocks_movement: bool = True
+    interact_range: int = 1
+    description: str = ""
+    interact_message: str = ""
+    # Gatherable resource fields (None/empty when decorative or non-gatherable structure)
+    skill: str | None = None
+    req_level: int = 1
+    tool_tag: str = ""
+    yield_item: str = ""
+    xp: int = 0
+    cycle_ticks: int = 3
+    base_success: float = 0.45
+    level_bonus_per_lvl: float = 0.012
+    deplete_chance: float = 0.35
+    respawn_ticks: int = 25
+    depleted_name: str = ""
+
+    @property
+    def is_gatherable(self) -> bool:
+        return bool(self.skill and self.yield_item)
+
+    def to_resource_type_def(self) -> ResourceTypeDef | None:
+        if not self.is_gatherable or not self.skill:
+            return None
+        return ResourceTypeDef(
+            object_kind=self.kind,
+            skill=self.skill,
+            req_level=self.req_level,
+            tool_tag=self.tool_tag,
+            yield_item=self.yield_item,
+            xp=self.xp,
+            cycle_ticks=self.cycle_ticks,
+            base_success=self.base_success,
+            level_bonus_per_lvl=self.level_bonus_per_lvl,
+            deplete_chance=self.deplete_chance,
+            respawn_ticks=self.respawn_ticks,
+            depleted_name=self.depleted_name or f"Depleted {self.name}",
+        )
+
+    def to_dict(self, *, is_custom: bool = False) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "name": self.name,
+            "asset_category": self.asset_category,
+            "color": self.color,
+            "blocks_movement": self.blocks_movement,
+            "interact_range": self.interact_range,
+            "description": self.description,
+            "interact_message": self.interact_message,
+            "skill": self.skill,
+            "req_level": self.req_level,
+            "tool_tag": self.tool_tag,
+            "yield_item": self.yield_item,
+            "xp": self.xp,
+            "cycle_ticks": self.cycle_ticks,
+            "base_success": self.base_success,
+            "level_bonus_per_lvl": self.level_bonus_per_lvl,
+            "deplete_chance": self.deplete_chance,
+            "respawn_ticks": self.respawn_ticks,
+            "depleted_name": self.depleted_name,
+            "is_gatherable": self.is_gatherable,
+            "is_custom": is_custom,
+        }
+
+
+class AssetTypeRegistry:
+    """Editable catalog of all world asset types (trees, ores, fishing spots, structures)."""
+
+    def __init__(
+        self,
+        assets: dict[str, AssetTypeDef],
+        raw_assets: dict[str, dict[str, Any]],
+    ) -> None:
+        self.assets = assets
+        self.raw_assets = raw_assets
+        self._base_assets: dict[str, AssetTypeDef] = dict(assets)
+        self._base_raw_assets: dict[str, dict[str, Any]] = {
+            k: dict(v) for k, v in raw_assets.items()
+        }
+
+    @staticmethod
+    def _infer_category(kind: str, skill: str | None) -> str:
+        if skill == "woodcutting" or "tree" in kind:
+            return "tree"
+        if skill == "mining" or "rock" in kind or "ore" in kind or "vein" in kind:
+            return "ore"
+        if skill == "fishing" or "fish" in kind:
+            return "fishing"
+        return "structure"
+
+    @classmethod
+    def _build_asset_def(cls, kind: str, info: dict[str, Any]) -> AssetTypeDef:
+        skill_raw = info.get("skill")
+        skill = str(skill_raw).strip().lower() if skill_raw else None
+        if skill == "":
+            skill = None
+        cat_raw = str(info.get("asset_category") or "").strip().lower()
+        cat = cat_raw if cat_raw in ASSET_CATEGORIES else cls._infer_category(kind, skill)
+
+        default_color = DEFAULT_ASSET_COLORS.get(
+            kind,
+            {
+                "tree": "#2d6a4f",
+                "ore": "#9ca3af",
+                "fishing": "#38bdf8",
+                "structure": "#d9a441",
+            }.get(cat, "#d9a441"),
+        )
+        color = str(info.get("color") or default_color).strip() or default_color
+        default_blocks = cat != "fishing"
+        blocks = bool(info.get("blocks_movement", default_blocks))
+        default_tool = {
+            "woodcutting": "axe",
+            "mining": "pickaxe",
+            "fishing": "fishing_net",
+        }.get(skill or "", "")
+        tool_tag = str(info.get("tool_tag") if info.get("tool_tag") is not None else default_tool).strip()
+        name = str(info.get("name") or kind.replace("_", " ").title()).strip()
+        default_depleted = (
+            f"{name} Stump"
+            if cat == "tree"
+            else ("Calm Water" if cat == "fishing" else f"Depleted {name}")
+        )
+        return AssetTypeDef(
+            kind=kind,
+            name=name,
+            asset_category=cat,
+            color=color,
+            blocks_movement=blocks,
+            interact_range=max(1, min(5, int(info.get("interact_range", 1)))),
+            description=str(info.get("description", "")).strip(),
+            interact_message=str(info.get("interact_message", "")).strip(),
+            skill=skill,
+            req_level=max(1, min(99, int(info.get("req_level", 1)))),
+            tool_tag=tool_tag,
+            yield_item=str(info.get("yield_item", "")).strip(),
+            xp=max(0, int(info.get("xp", 0))),
+            cycle_ticks=max(1, min(20, int(info.get("cycle_ticks", 3)))),
+            base_success=max(0.05, min(1.0, float(info.get("base_success", 0.45)))),
+            level_bonus_per_lvl=max(0.0, min(0.1, float(info.get("level_bonus_per_lvl", 0.012)))),
+            deplete_chance=max(0.0, min(1.0, float(info.get("deplete_chance", 0.35)))),
+            respawn_ticks=max(1, min(10000, int(info.get("respawn_ticks", 25)))),
+            depleted_name=str(info.get("depleted_name") or default_depleted).strip()
+            if skill
+            else "",
+        )
+
+    @classmethod
+    def from_json_file(cls, path: Path) -> AssetTypeRegistry:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assets: dict[str, AssetTypeDef] = {}
+        raw_assets: dict[str, dict[str, Any]] = {}
+
+        for kind, info in data.get("resource_types", {}).items():
+            merged = dict(BASE_RESOURCE_META.get(str(kind), {}))
+            merged.update(info)
+            adef = cls._build_asset_def(str(kind), merged)
+            assets[adef.kind] = adef
+            raw_assets[adef.kind] = adef.to_dict(is_custom=False)
+
+        for kind, info in BASE_STRUCTURE_ASSETS.items():
+            if kind not in assets:
+                adef = cls._build_asset_def(kind, info)
+                assets[adef.kind] = adef
+                raw_assets[adef.kind] = adef.to_dict(is_custom=False)
+
+        return cls(assets, raw_assets)
+
+    def get(self, kind: str) -> AssetTypeDef | None:
+        return self.assets.get(kind)
+
+    def is_base_asset(self, kind: str) -> bool:
+        return kind in self._base_assets
+
+    def upsert_asset(self, kind: str, info: dict[str, Any]) -> AssetTypeDef:
+        adef = self._build_asset_def(kind, info)
+        self.assets[kind] = adef
+        self.raw_assets[kind] = adef.to_dict(is_custom=not self.is_base_asset(kind))
+        return adef
+
+    def remove_asset(self, kind: str) -> bool:
+        if kind not in self.assets:
+            return False
+        self.assets.pop(kind, None)
+        self.raw_assets.pop(kind, None)
+        return True
+
+    def reset_to_base_assets(self) -> None:
+        self.assets = dict(self._base_assets)
+        self.raw_assets = {k: dict(v) for k, v in self._base_raw_assets.items()}
+
+    def resource_types_dict(self) -> dict[str, ResourceTypeDef]:
+        out: dict[str, ResourceTypeDef] = {}
+        for kind, adef in self.assets.items():
+            rdef = adef.to_resource_type_def()
+            if rdef is not None:
+                out[kind] = rdef
+        return out
 
 
 @dataclass(frozen=True)
@@ -50,6 +401,176 @@ class NpcSpawnDef:
     respawn_ticks: int = 30
     description: str = ""
     drops: tuple[DropEntry, ...] = field(default_factory=tuple)
+    visual_role: str = ""
+    color: str | None = None
+
+
+@dataclass(frozen=True)
+class NpcTypeDef:
+    type_id: str
+    name: str
+    visual_role: str = "goblin"
+    color: str = "#84cc16"
+    behavior: str = "wander"
+    wander_radius: int = 3
+    aggressive: bool = False
+    aggro_radius: int = 3
+    combat_capable: bool = True
+    max_hp: int = 10
+    attack_lvl: int = 1
+    defense_lvl: int = 1
+    max_hit: int = 1
+    attack_speed_ticks: int = 4
+    respawn_ticks: int = 30
+    description: str = ""
+    drops: tuple[DropEntry, ...] = field(default_factory=tuple)
+
+    @property
+    def combat_level(self) -> int:
+        if not self.combat_capable:
+            return 0
+        return max(1, round((self.attack_lvl + self.defense_lvl + self.max_hp * 0.4) / 2.2))
+
+    def to_dict(self, *, is_custom: bool = False) -> dict[str, Any]:
+        return {
+            "type_id": self.type_id,
+            "name": self.name,
+            "visual_role": self.visual_role,
+            "color": self.color,
+            "behavior": self.behavior,
+            "wander_radius": self.wander_radius,
+            "aggressive": self.aggressive,
+            "aggro_radius": self.aggro_radius,
+            "combat_capable": self.combat_capable,
+            "max_hp": self.max_hp,
+            "attack_lvl": self.attack_lvl,
+            "defense_lvl": self.defense_lvl,
+            "max_hit": self.max_hit,
+            "attack_speed_ticks": self.attack_speed_ticks,
+            "respawn_ticks": self.respawn_ticks,
+            "combat_level": self.combat_level,
+            "description": self.description,
+            "drops": [
+                {
+                    "item_id": d.item_id,
+                    "min_qty": d.min_qty,
+                    "max_qty": d.max_qty,
+                    "chance": d.chance,
+                }
+                for d in self.drops
+            ],
+            "is_custom": is_custom,
+        }
+
+
+class NpcTypeRegistry:
+    """Editable library of reusable NPC types with stats, appearance, and drop tables."""
+
+    def __init__(
+        self,
+        npc_types: dict[str, NpcTypeDef],
+        raw_npc_types: dict[str, dict[str, Any]],
+    ) -> None:
+        self.npc_types = npc_types
+        self.raw_npc_types = raw_npc_types
+        self._base_npc_types: dict[str, NpcTypeDef] = dict(npc_types)
+        self._base_raw_npc_types: dict[str, dict[str, Any]] = {
+            k: dict(v) for k, v in raw_npc_types.items()
+        }
+
+    @staticmethod
+    def _build_npc_type_def(type_id: str, info: dict[str, Any]) -> NpcTypeDef:
+        raw_role = str(info.get("visual_role") or type_id).strip().lower()
+        if not raw_role or raw_role == "inhabitant":
+            raw_role = "beast"
+        color = str(
+            info.get("color") or DEFAULT_NPC_COLORS.get(raw_role, "#f97316")
+        ).strip() or "#f97316"
+        behavior = str(info.get("behavior") or "wander").strip().lower()
+        if behavior not in ("wander", "patrol", "stationary"):
+            behavior = "wander"
+        drops_list: list[DropEntry] = []
+        for d in info.get("drops", []) or []:
+            iid = str(d.get("item_id", "")).strip()
+            if not iid:
+                continue
+            min_q = max(1, int(d.get("min_qty", 1)))
+            max_q = max(min_q, int(d.get("max_qty", min_q)))
+            chance = max(0.0, min(1.0, float(d.get("chance", 1.0))))
+            drops_list.append(DropEntry(item_id=iid, min_qty=min_q, max_qty=max_q, chance=chance))
+        return NpcTypeDef(
+            type_id=type_id,
+            name=str(info.get("name") or type_id.replace("_", " ").title()).strip(),
+            visual_role=raw_role,
+            color=color,
+            behavior=behavior,
+            wander_radius=max(0, min(15, int(info.get("wander_radius", 3)))),
+            aggressive=bool(info.get("aggressive", False)),
+            aggro_radius=max(1, min(15, int(info.get("aggro_radius", 3)))),
+            combat_capable=bool(info.get("combat_capable", True)),
+            max_hp=max(1, min(10000, int(info.get("max_hp", 10)))),
+            attack_lvl=max(1, min(99, int(info.get("attack_lvl", 1)))),
+            defense_lvl=max(1, min(99, int(info.get("defense_lvl", 1)))),
+            max_hit=max(1, min(500, int(info.get("max_hit", 1)))),
+            attack_speed_ticks=max(1, min(30, int(info.get("attack_speed_ticks", 4)))),
+            respawn_ticks=max(0, min(10000, int(info.get("respawn_ticks", 30)))),
+            description=str(info.get("description", "")).strip(),
+            drops=tuple(drops_list),
+        )
+
+    @classmethod
+    def from_npc_spawns(cls, spawns: list[NpcSpawnDef]) -> NpcTypeRegistry:
+        npc_types: dict[str, NpcTypeDef] = {}
+        raw_npc_types: dict[str, dict[str, Any]] = {}
+        for ndef in spawns:
+            tid = ndef.template
+            if tid in npc_types:
+                continue
+            tdef = NpcTypeDef(
+                type_id=tid,
+                name=ndef.name,
+                visual_role=ndef.visual_role or tid,
+                color=ndef.color or DEFAULT_NPC_COLORS.get(tid, "#f97316"),
+                behavior=ndef.behavior,
+                wander_radius=ndef.wander_radius,
+                aggressive=ndef.aggressive,
+                aggro_radius=ndef.aggro_radius,
+                combat_capable=ndef.combat_capable,
+                max_hp=ndef.max_hp,
+                attack_lvl=ndef.attack_lvl,
+                defense_lvl=ndef.defense_lvl,
+                max_hit=ndef.max_hit,
+                attack_speed_ticks=ndef.attack_speed_ticks,
+                respawn_ticks=ndef.respawn_ticks,
+                description=ndef.description,
+                drops=ndef.drops,
+            )
+            npc_types[tid] = tdef
+            raw_npc_types[tid] = tdef.to_dict(is_custom=False)
+        return cls(npc_types, raw_npc_types)
+
+    def get(self, type_id: str) -> NpcTypeDef | None:
+        return self.npc_types.get(type_id)
+
+    def is_base_npc_type(self, type_id: str) -> bool:
+        return type_id in self._base_npc_types
+
+    def upsert_npc_type(self, type_id: str, info: dict[str, Any]) -> NpcTypeDef:
+        tdef = self._build_npc_type_def(type_id, info)
+        self.npc_types[type_id] = tdef
+        self.raw_npc_types[type_id] = tdef.to_dict(is_custom=not self.is_base_npc_type(type_id))
+        return tdef
+
+    def remove_npc_type(self, type_id: str) -> bool:
+        if type_id not in self.npc_types:
+            return False
+        self.npc_types.pop(type_id, None)
+        self.raw_npc_types.pop(type_id, None)
+        return True
+
+    def reset_to_base_npc_types(self) -> None:
+        self.npc_types = dict(self._base_npc_types)
+        self.raw_npc_types = {k: dict(v) for k, v in self._base_raw_npc_types.items()}
 
 
 def load_resource_types(path: Path) -> dict[str, ResourceTypeDef]:
@@ -87,10 +608,11 @@ def load_npc_spawns(path: Path) -> list[NpcSpawnDef]:
             )
             for d in raw.get("drops", [])
         )
+        tpl = str(raw["template"])
         out.append(
             NpcSpawnDef(
                 id=str(raw["id"]),
-                template=str(raw["template"]),
+                template=tpl,
                 name=str(raw["name"]),
                 x=int(raw["x"]),
                 y=int(raw["y"]),
@@ -108,6 +630,8 @@ def load_npc_spawns(path: Path) -> list[NpcSpawnDef]:
                 respawn_ticks=int(raw.get("respawn_ticks", 30)),
                 description=str(raw.get("description", "")),
                 drops=drops,
+                visual_role=str(raw.get("visual_role") or tpl),
+                color=raw.get("color") or DEFAULT_NPC_COLORS.get(tpl),
             )
         )
     return out

@@ -50,11 +50,15 @@ from app.sim.inventory import EQUIP_SLOTS, INVENTORY_CAPACITY, InventorySlot, In
 from app.sim.pathfinding import find_path, find_path_to_any
 from app.sim.skills import SkillBook
 from app.sim.world_data import (
+    AssetTypeDef,
+    AssetTypeRegistry,
+    DEFAULT_NPC_COLORS,
     DropEntry,
     NpcSpawnDef,
+    NpcTypeDef,
+    NpcTypeRegistry,
     ResourceTypeDef,
     load_npc_spawns,
-    load_resource_types,
 )
 from app.sim.world_map import WorldMap, WorldObject
 
@@ -153,6 +157,8 @@ def _npc_def_to_dict(ndef: NpcSpawnDef) -> dict[str, Any]:
         "attack_speed_ticks": ndef.attack_speed_ticks,
         "respawn_ticks": ndef.respawn_ticks,
         "description": ndef.description,
+        "visual_role": ndef.visual_role or ndef.template,
+        "color": ndef.color,
         "drops": [
             {
                 "item_id": d.item_id,
@@ -166,9 +172,10 @@ def _npc_def_to_dict(ndef: NpcSpawnDef) -> dict[str, Any]:
 
 
 def _npc_def_from_dict(raw: dict[str, Any]) -> NpcSpawnDef:
+    tpl = str(raw.get("template", "goblin"))
     return NpcSpawnDef(
         id=str(raw["id"]),
-        template=str(raw.get("template", "goblin")),
+        template=tpl,
         name=str(raw.get("name", "Wanderer")),
         x=int(raw["x"]),
         y=int(raw["y"]),
@@ -185,6 +192,8 @@ def _npc_def_from_dict(raw: dict[str, Any]) -> NpcSpawnDef:
         attack_speed_ticks=int(raw.get("attack_speed_ticks", 4)),
         respawn_ticks=int(raw.get("respawn_ticks", 30)),
         description=str(raw.get("description", "")),
+        visual_role=str(raw.get("visual_role") or tpl),
+        color=raw.get("color") or DEFAULT_NPC_COLORS.get(tpl),
         drops=tuple(
             DropEntry(
                 item_id=str(d["item_id"]),
@@ -320,6 +329,7 @@ class SimEntity:
 
     # Traditional NPC fields (None for human players & autonomous AI inhabitants)
     npc_def: NpcSpawnDef | None = None
+    npc_def_customized: bool = False
     patrol_index: int = 0
     npc_next_move_tick: int = 0
 
@@ -349,10 +359,16 @@ class SimEntity:
         return max(0, (self.last_ava_combat_tick + cooldown_ticks) - current_tick)
 
     def to_public_view(self, current_tick: int = 0) -> EntityPublicView:
+        npc_color = (
+            self.npc_def.color
+            if (self.kind == "npc" and self.npc_def is not None)
+            else None
+        )
         return EntityPublicView(
             id=self.id,
             name=self.name,
             visual_role=self.visual_role,
+            color=npc_color,
             combat_capable=self.combat_capable,
             x=self.x,
             y=self.y,
@@ -370,10 +386,12 @@ class SimEntity:
     def to_observer_view(
         self, current_tick: int = 0, bank_cooldown_ticks: int = 0
     ) -> EntityObserverView:
+        ndef = self.npc_def if self.kind == "npc" else None
         return EntityObserverView(
             id=self.id,
             name=self.name,
             visual_role=self.visual_role,
+            color=ndef.color if ndef is not None else None,
             combat_capable=self.combat_capable,
             x=self.x,
             y=self.y,
@@ -399,6 +417,28 @@ class SimEntity:
             bank_cooldown_ticks_remaining=self.bank_cooldown_remaining_at(
                 current_tick, bank_cooldown_ticks
             ),
+            npc_type=ndef.template if ndef is not None else None,
+            attack_lvl=ndef.attack_lvl if ndef is not None else None,
+            defense_lvl=ndef.defense_lvl if ndef is not None else None,
+            max_hit=ndef.max_hit if ndef is not None else None,
+            attack_speed_ticks=ndef.attack_speed_ticks if ndef is not None else None,
+            aggressive=ndef.aggressive if ndef is not None else False,
+            aggro_radius=ndef.aggro_radius if ndef is not None else None,
+            behavior=ndef.behavior if ndef is not None else None,
+            wander_radius=ndef.wander_radius if ndef is not None else None,
+            respawn_ticks=ndef.respawn_ticks if ndef is not None else None,
+            description=ndef.description if ndef is not None else "",
+            drops=[
+                {
+                    "item_id": d.item_id,
+                    "min_qty": d.min_qty,
+                    "max_qty": d.max_qty,
+                    "chance": d.chance,
+                }
+                for d in ndef.drops
+            ]
+            if ndef is not None
+            else [],
         )
 
     def to_self_state(
@@ -455,8 +495,10 @@ class SimEntity:
             active_task["last_ava_combat_tick"] = self.last_ava_combat_tick
         if self.is_admin_spawned:
             active_task["is_admin_spawned"] = True
-            if self.npc_def is not None:
-                active_task["admin_npc_def"] = _npc_def_to_dict(self.npc_def)
+        if (self.is_admin_spawned or self.npc_def_customized) and self.npc_def is not None:
+            active_task["admin_npc_def"] = _npc_def_to_dict(self.npc_def)
+            if self.npc_def_customized:
+                active_task["npc_def_customized"] = True
         return PersistedEntity(
             id=self.id,
             kind=self.kind,
@@ -485,6 +527,7 @@ class SimEntity:
         raw_path = row.active_task.get("path", [])
         path = [(int(p[0]), int(p[1])) for p in raw_path]
         is_admin = bool(row.active_task.get("is_admin_spawned", False))
+        is_customized = bool(row.active_task.get("npc_def_customized", False))
         raw_admin_npc = row.active_task.get("admin_npc_def")
         admin_npc_def = _npc_def_from_dict(raw_admin_npc) if isinstance(raw_admin_npc, dict) else None
         ent = cls(
@@ -514,16 +557,15 @@ class SimEntity:
             last_ava_combat_tick=int(row.active_task.get("last_ava_combat_tick", -10_000)),
             is_admin_spawned=is_admin,
             npc_def=admin_npc_def,
+            npc_def_customized=is_customized,
             travel_state=dict(row.travel_state),
             connected=False,
             skills=skills,
             inv=inv,
         )
         if admin_npc_def is not None:
-            valid_roles = {"inhabitant", "cow", "goblin", "guard", "shopkeeper"}
-            ent.visual_role = (
-                admin_npc_def.template if admin_npc_def.template in valid_roles else "goblin"
-            )  # type: ignore[assignment]
+            role = (admin_npc_def.visual_role or admin_npc_def.template or "goblin").strip().lower()
+            ent.visual_role = "beast" if role == "inhabitant" else role
             ent.combat_capable = admin_npc_def.combat_capable
         ent.sync_coins()
         return ent
@@ -584,8 +626,10 @@ class WorldEngine:
         self.rng = random.Random(rng_seed)
 
         self.items = ItemRegistry.from_json_file(config.items_path)
-        self.resource_types: dict[str, ResourceTypeDef] = load_resource_types(config.resources_path)
+        self.asset_types = AssetTypeRegistry.from_json_file(config.resources_path)
+        self.resource_types: dict[str, ResourceTypeDef] = self.asset_types.resource_types_dict()
         self.npc_spawns: list[NpcSpawnDef] = load_npc_spawns(config.npcs_path)
+        self.npc_types = NpcTypeRegistry.from_npc_spawns(self.npc_spawns)
         self.npc_templates: dict[str, NpcSpawnDef] = {}
         for ndef in self.npc_spawns:
             self.npc_templates.setdefault(ndef.template, ndef)
@@ -653,9 +697,31 @@ class WorldEngine:
         self._pending_action_results.clear()
         self._dirty_object_ids.clear()
 
-        # Reset and replay persisted dynamic world objects & custom items
+        # Reset and replay persisted custom items, asset types, NPC types, and world objects
         self.world_map.reset_to_base_objects()
         self.items.reset_to_base_items()
+        self.asset_types.reset_to_base_assets()
+        self.npc_types.reset_to_base_npc_types()
+
+        for item_row in await self.db.load_custom_items():
+            if item_row["removed"]:
+                self.items.remove_item(item_row["id"])
+            else:
+                self.items.upsert_item(item_row["id"], item_row["item"])
+
+        for asset_row in await self.db.load_custom_asset_types():
+            if asset_row["removed"]:
+                self.asset_types.remove_asset(asset_row["id"])
+            else:
+                self.asset_types.upsert_asset(asset_row["id"], asset_row["asset"])
+        self.resource_types = self.asset_types.resource_types_dict()
+
+        for npc_type_row in await self.db.load_custom_npc_types():
+            if npc_type_row["removed"]:
+                self.npc_types.remove_npc_type(npc_type_row["id"])
+            else:
+                self.npc_types.upsert_npc_type(npc_type_row["id"], npc_type_row["npc_type"])
+
         for row in await self.db.load_custom_world_objects():
             if row["removed"]:
                 self.world_map.remove_object(row["id"])
@@ -674,11 +740,6 @@ class WorldEngine:
                         interact_message=row["interact_message"],
                     )
                 )
-        for item_row in await self.db.load_custom_items():
-            if item_row["removed"]:
-                self.items.remove_item(item_row["id"])
-            else:
-                self.items.upsert_item(item_row["id"], item_row["item"])
 
         self.resource_states = {
             obj.id: ResourceNodeState(object_id=obj.id)
@@ -744,10 +805,11 @@ class WorldEngine:
             inv = InventoryState.from_persisted(persisted_items.get(row.id))
             ent = SimEntity.from_persisted(row, skills=sk, inv=inv)
             if ent.kind == "npc" and ent.id in npc_defs_by_id:
-                ndef = npc_defs_by_id[ent.id]
-                ent.npc_def = ndef
-                ent.visual_role = ndef.template  # type: ignore[assignment]
-                ent.combat_capable = ndef.combat_capable
+                if not ent.npc_def_customized or ent.npc_def is None:
+                    ndef = npc_defs_by_id[ent.id]
+                    ent.npc_def = ndef
+                    ent.visual_role = ndef.visual_role or ndef.template
+                    ent.combat_capable = ndef.combat_capable
             elif ent.is_inhabitant:
                 ent.visual_role = "inhabitant"
                 ent.max_hp = ent.skills.level("hitpoints")
@@ -2992,18 +3054,31 @@ class WorldEngine:
 
                 # Roll resource depletion
                 if self.rng.random() <= res_def.deplete_chance:
-                    rstate = self.resource_states[obj.id]
-                    rstate.depleted = True
-                    rstate.respawn_at_tick = self.current_tick + res_def.respawn_ticks
-                    self._dirty_object_ids.add(obj.id)
-                    self._record_event(
-                        event_type="resource_depleted",
-                        actor_id=ent.id,
-                        x=obj.x,
-                        y=obj.y,
-                        summary=f"{obj.name} was depleted by {ent.name}.",
-                        payload={"object_id": obj.id, "respawn_at_tick": rstate.respawn_at_tick},
-                    )
+                    is_temporary = "temporary" in obj.tags
+                    if is_temporary:
+                        self.world_map.remove_object(obj.id)
+                        self.resource_states.pop(obj.id, None)
+                        self._record_event(
+                            event_type="resource_depleted",
+                            actor_id=ent.id,
+                            x=obj.x,
+                            y=obj.y,
+                            summary=f"Temporary {obj.name} was exhausted by {ent.name} and vanished.",
+                            payload={"object_id": obj.id, "temporary_exhausted": True},
+                        )
+                    else:
+                        rstate = self.resource_states[obj.id]
+                        rstate.depleted = True
+                        rstate.respawn_at_tick = self.current_tick + res_def.respawn_ticks
+                        self._dirty_object_ids.add(obj.id)
+                        self._record_event(
+                            event_type="resource_depleted",
+                            actor_id=ent.id,
+                            x=obj.x,
+                            y=obj.y,
+                            summary=f"{obj.name} was depleted by {ent.name}.",
+                            payload={"object_id": obj.id, "respawn_at_tick": rstate.respawn_at_tick},
+                        )
                     # Stop everyone gathering this depleted node
                     for other in self.entities.values():
                         if other.gathering_target_id == obj.id:
@@ -3458,12 +3533,27 @@ class WorldEngine:
             "sightline": sight,
         }
 
+    def _parse_drop_entries(self, drops: list[dict[str, Any]]) -> tuple[DropEntry, ...]:
+        parsed: list[DropEntry] = []
+        for d in drops:
+            did = str(d.get("item_id", "")).strip()
+            if not did or self.items.get(did) is None:
+                raise ValueError(f"Unknown drop item_id '{did}'.")
+            min_q = max(1, int(d.get("min_qty", 1)))
+            max_q = max(min_q, int(d.get("max_qty", min_q)))
+            chance = max(0.0, min(1.0, float(d.get("chance", 1.0))))
+            parsed.append(DropEntry(item_id=did, min_qty=min_q, max_qty=max_q, chance=chance))
+        return tuple(parsed)
+
     def admin_spawn_npc(
         self,
         x: int,
         y: int,
         template: str | None = None,
+        npc_type: str | None = None,
         name: str | None = None,
+        visual_role: str | None = None,
+        color: str | None = None,
         max_hp: int | None = None,
         attack_lvl: int | None = None,
         defense_lvl: int | None = None,
@@ -3479,7 +3569,7 @@ class WorldEngine:
         drops: list[dict[str, Any]] | None = None,
         require_stealth: bool = False,
     ) -> dict[str, Any]:
-        """Spawn a template or custom-stat NPC onto a walkable tile for live QC testing."""
+        """Spawn an NPC from the NPC Type Library (or ad-hoc custom stats) onto a walkable tile."""
         if not self.world_map.is_walkable(x, y):
             raise ValueError(f"Tile ({x}, {y}) is not walkable.")
 
@@ -3490,38 +3580,48 @@ class WorldEngine:
                 f"Stealth check failed: tile ({x}, {y}) is currently in sight of {names}."
             )
 
-        base = self.npc_templates.get(template or "") if template else None
-        if template and base is None and template not in ("cow", "goblin", "guard", "shopkeeper"):
-            raise ValueError(f"Unknown NPC template '{template}'.")
+        requested_type = (npc_type or template or "").strip().lower() or None
+        base_type: NpcTypeDef | None = self.npc_types.get(requested_type) if requested_type else None
+        base_legacy: NpcSpawnDef | None = (
+            self.npc_templates.get(requested_type) if (requested_type and base_type is None) else None
+        )
+        if requested_type and base_type is None and base_legacy is None:
+            raise ValueError(f"Unknown NPC type '{requested_type}'. Create it in the NPC Library first.")
 
-        resolved_template = template or (base.template if base else "goblin")
+        base = base_type or base_legacy
+        resolved_type_id = requested_type or "custom_npc"
         npc_id = f"npc_qc_{uuid.uuid4().hex[:8]}"
 
         resolved_drops: tuple[DropEntry, ...]
         if drops is not None:
-            parsed: list[DropEntry] = []
-            for d in drops:
-                did = str(d["item_id"])
-                if self.items.get(did) is None:
-                    raise ValueError(f"Unknown drop item_id '{did}'.")
-                parsed.append(
-                    DropEntry(
-                        item_id=did,
-                        min_qty=max(1, int(d.get("min_qty", 1))),
-                        max_qty=max(1, int(d.get("max_qty", d.get("min_qty", 1)))),
-                        chance=max(0.0, min(1.0, float(d.get("chance", 1.0)))),
-                    )
-                )
-            resolved_drops = tuple(parsed)
+            resolved_drops = self._parse_drop_entries(drops)
         elif base is not None:
             resolved_drops = base.drops
         else:
             resolved_drops = ()
 
+        resolved_vrole_raw = (
+            (visual_role.strip().lower() if visual_role and visual_role.strip() else None)
+            or (base_type.visual_role if base_type is not None else None)
+            or (base_legacy.visual_role if base_legacy is not None and base_legacy.visual_role else None)
+            or resolved_type_id
+        )
+        resolved_vrole = "beast" if resolved_vrole_raw == "inhabitant" else resolved_vrole_raw
+        resolved_color = (
+            (color.strip() if color and color.strip() else None)
+            or (base_type.color if base_type is not None else None)
+            or (base_legacy.color if base_legacy is not None else None)
+            or DEFAULT_NPC_COLORS.get(resolved_vrole, "#f97316")
+        )
+
         ndef = NpcSpawnDef(
             id=npc_id,
-            template=resolved_template,
-            name=(name.strip() if name and name.strip() else (base.name if base else f"Wild {resolved_template.capitalize()}")),
+            template=resolved_type_id,
+            name=(
+                name.strip()
+                if name and name.strip()
+                else (base.name if base else f"Wild {resolved_type_id.replace('_', ' ').title()}")
+            ),
             x=x,
             y=y,
             behavior=behavior or (base.behavior if base else "wander"),
@@ -3534,16 +3634,16 @@ class WorldEngine:
             attack_lvl=max(1, attack_lvl if attack_lvl is not None else (base.attack_lvl if base else 2)),
             defense_lvl=max(1, defense_lvl if defense_lvl is not None else (base.defense_lvl if base else 2)),
             max_hit=max(1, max_hit if max_hit is not None else (base.max_hit if base else 2)),
-            attack_speed_ticks=max(1, attack_speed_ticks if attack_speed_ticks is not None else (base.attack_speed_ticks if base else 4)),
+            attack_speed_ticks=max(
+                1, attack_speed_ticks if attack_speed_ticks is not None else (base.attack_speed_ticks if base else 4)
+            ),
             respawn_ticks=respawn_ticks if respawn_ticks is not None else 0,
             description=description if description is not None else (base.description if base else "A wandering creature spotted in Ashbrook Vale."),
             drops=resolved_drops,
+            visual_role=resolved_vrole,
+            color=resolved_color,
         )
 
-        valid_roles = {"inhabitant", "cow", "goblin", "guard", "shopkeeper"}
-        vrole: VisualRole = (
-            resolved_template if resolved_template in valid_roles else "goblin"
-        )  # type: ignore[assignment]
         npc = SimEntity(
             id=npc_id,
             kind="npc",
@@ -3552,13 +3652,14 @@ class WorldEngine:
             y=y,
             prev_x=x,
             prev_y=y,
-            visual_role=vrole,
+            visual_role=resolved_vrole,
             combat_capable=ndef.combat_capable,
             hp=ndef.max_hp,
             max_hp=ndef.max_hp,
             activity="idle",
             is_admin_spawned=True,
             npc_def=ndef,
+            npc_def_customized=True,
             npc_next_move_tick=self.current_tick + self.rng.randint(2, 6),
         )
         self.entities[npc.id] = npc
@@ -3578,6 +3679,200 @@ class WorldEngine:
             ).model_dump(),
             "sightline": sight,
         }
+
+    async def admin_update_npc(
+        self,
+        npc_id: str,
+        *,
+        name: str | None = None,
+        visual_role: str | None = None,
+        color: str | None = None,
+        max_hp: int | None = None,
+        attack_lvl: int | None = None,
+        defense_lvl: int | None = None,
+        max_hit: int | None = None,
+        attack_speed_ticks: int | None = None,
+        behavior: str | None = None,
+        wander_radius: int | None = None,
+        aggressive: bool | None = None,
+        aggro_radius: int | None = None,
+        combat_capable: bool | None = None,
+        respawn_ticks: int | None = None,
+        description: str | None = None,
+        drops: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Modify a live NPC's drop table and/or combat stats persistently."""
+        ent = self.entities.get(npc_id)
+        if ent is None or ent.kind != "npc" or ent.npc_def is None:
+            raise KeyError(f"NPC '{npc_id}' not found.")
+
+        old = ent.npc_def
+        resolved_drops = self._parse_drop_entries(drops) if drops is not None else old.drops
+        resolved_role_raw = (
+            visual_role.strip().lower() if visual_role and visual_role.strip() else (old.visual_role or old.template)
+        )
+        resolved_role = "beast" if resolved_role_raw == "inhabitant" else resolved_role_raw
+        resolved_color = color.strip() if color and color.strip() else old.color
+        new_max_hp = max(1, max_hp if max_hp is not None else old.max_hp)
+        new_name = name.strip() if name and name.strip() else old.name
+
+        updated = NpcSpawnDef(
+            id=old.id,
+            template=old.template,
+            name=new_name,
+            x=old.x,
+            y=old.y,
+            behavior=behavior if behavior is not None else old.behavior,
+            wander_radius=wander_radius if wander_radius is not None else old.wander_radius,
+            patrol_points=old.patrol_points,
+            aggressive=aggressive if aggressive is not None else old.aggressive,
+            aggro_radius=aggro_radius if aggro_radius is not None else old.aggro_radius,
+            combat_capable=combat_capable if combat_capable is not None else old.combat_capable,
+            max_hp=new_max_hp,
+            attack_lvl=max(1, attack_lvl if attack_lvl is not None else old.attack_lvl),
+            defense_lvl=max(1, defense_lvl if defense_lvl is not None else old.defense_lvl),
+            max_hit=max(1, max_hit if max_hit is not None else old.max_hit),
+            attack_speed_ticks=max(
+                1, attack_speed_ticks if attack_speed_ticks is not None else old.attack_speed_ticks
+            ),
+            respawn_ticks=max(0, respawn_ticks if respawn_ticks is not None else old.respawn_ticks),
+            description=description if description is not None else old.description,
+            drops=resolved_drops,
+            visual_role=resolved_role,
+            color=resolved_color,
+        )
+        ent.npc_def = updated
+        ent.npc_def_customized = True
+        ent.name = updated.name
+        ent.visual_role = resolved_role
+        ent.combat_capable = updated.combat_capable
+        if ent.hp == ent.max_hp:
+            ent.hp = new_max_hp
+        else:
+            ent.hp = min(ent.hp, new_max_hp)
+        ent.max_hp = new_max_hp
+        await self.save_checkpoint()
+
+        self._record_event(
+            event_type="admin_update_npc",
+            actor_id=None,
+            x=ent.x,
+            y=ent.y,
+            summary=f"[Admin QC] Updated live NPC '{ent.name}' (HP {updated.max_hp}, {len(updated.drops)} drops).",
+            payload={"npc_id": npc_id, "drops_count": len(updated.drops), "observer_only": True},
+        )
+        return {
+            "updated": True,
+            "npc": ent.to_observer_view(
+                self.current_tick, self.config.bank_combat_cooldown_ticks
+            ).model_dump(),
+        }
+
+    async def admin_upsert_npc_type(
+        self, type_id: str, info: dict[str, Any], *, apply_to_live: bool = False
+    ) -> dict[str, Any]:
+        """Create or update a reusable NPC type in the NPC Library (with stats & drop table)."""
+        slug = re.sub(r"[^a-z0-9_]+", "_", type_id.strip().lower()).strip("_")
+        if len(slug) < 2 or len(slug) > 48:
+            raise ValueError("NPC Type ID must be 2–48 lowercase letters, digits, or underscores.")
+        if slug == "inhabitant":
+            raise ValueError("NPC Type ID cannot be 'inhabitant'.")
+        name = str(info.get("name", "")).strip()
+        if not name:
+            raise ValueError("NPC Type name is required.")
+
+        raw_drops = info.get("drops", [])
+        if not isinstance(raw_drops, list):
+            raise ValueError("drops must be a list.")
+        parsed_drops = self._parse_drop_entries(raw_drops)
+        clean_info = dict(info)
+        clean_info["drops"] = [
+            {"item_id": d.item_id, "min_qty": d.min_qty, "max_qty": d.max_qty, "chance": d.chance}
+            for d in parsed_drops
+        ]
+
+        tdef = self.npc_types.upsert_npc_type(slug, clean_info)
+        raw_saved = dict(self.npc_types.raw_npc_types[slug])
+        await self.db.upsert_custom_npc_type(slug, raw_saved, removed=False)
+
+        updated_live_count = 0
+        if apply_to_live:
+            for ent in self.entities.values():
+                if ent.kind == "npc" and ent.npc_def is not None and ent.npc_def.template == slug:
+                    old = ent.npc_def
+                    ent.npc_def = NpcSpawnDef(
+                        id=old.id,
+                        template=slug,
+                        name=tdef.name,
+                        x=old.x,
+                        y=old.y,
+                        behavior=tdef.behavior,
+                        wander_radius=tdef.wander_radius,
+                        patrol_points=old.patrol_points,
+                        aggressive=tdef.aggressive,
+                        aggro_radius=tdef.aggro_radius,
+                        combat_capable=tdef.combat_capable,
+                        max_hp=tdef.max_hp,
+                        attack_lvl=tdef.attack_lvl,
+                        defense_lvl=tdef.defense_lvl,
+                        max_hit=tdef.max_hit,
+                        attack_speed_ticks=tdef.attack_speed_ticks,
+                        respawn_ticks=tdef.respawn_ticks,
+                        description=tdef.description,
+                        drops=tdef.drops,
+                        visual_role=tdef.visual_role,
+                        color=tdef.color,
+                    )
+                    ent.npc_def_customized = True
+                    ent.name = tdef.name
+                    ent.visual_role = tdef.visual_role
+                    ent.combat_capable = tdef.combat_capable
+                    if ent.hp == ent.max_hp:
+                        ent.hp = tdef.max_hp
+                    else:
+                        ent.hp = min(ent.hp, tdef.max_hp)
+                    ent.max_hp = tdef.max_hp
+                    updated_live_count += 1
+            if updated_live_count > 0:
+                await self.save_checkpoint()
+
+        self._record_event(
+            event_type="admin_upsert_npc_type",
+            actor_id=None,
+            summary=(
+                f"[Admin] Saved NPC type '{tdef.name}' ({slug}) "
+                f"[HP {tdef.max_hp}, Atk {tdef.attack_lvl}, Def {tdef.defense_lvl}, {len(tdef.drops)} drops]"
+                + (f" (synced {updated_live_count} live)" if updated_live_count else "")
+                + "."
+            ),
+            payload={"type_id": slug, "updated_live_count": updated_live_count, "observer_only": True},
+        )
+        return {
+            "saved": True,
+            "type_id": slug,
+            "npc_type": raw_saved,
+            "updated_live_count": updated_live_count,
+        }
+
+    async def admin_remove_npc_type(self, type_id: str) -> dict[str, Any]:
+        """Remove an NPC type from the NPC Library."""
+        existing = self.npc_types.get(type_id)
+        if existing is None:
+            raise KeyError(f"NPC type '{type_id}' not found.")
+
+        self.npc_types.remove_npc_type(type_id)
+        if self.npc_types.is_base_npc_type(type_id):
+            await self.db.upsert_custom_npc_type(type_id, {"name": existing.name}, removed=True)
+        else:
+            await self.db.delete_custom_npc_type(type_id)
+
+        self._record_event(
+            event_type="admin_remove_npc_type",
+            actor_id=None,
+            summary=f"[Admin] Removed NPC type '{existing.name}' ({type_id}) from library.",
+            payload={"type_id": type_id, "observer_only": True},
+        )
+        return {"removed": True, "type_id": type_id, "name": existing.name}
 
     async def admin_despawn_npc(self, npc_id: str) -> dict[str, Any]:
         ent = self.entities.get(npc_id)
@@ -3623,6 +3918,76 @@ class WorldEngine:
         )
         return {"removed": True, "entity_id": entity_id, "name": ent.name, "kind": ent.kind}
 
+    async def admin_upsert_asset_type(self, kind: str, info: dict[str, Any]) -> dict[str, Any]:
+        """Create or update a world asset type (custom tree, ore vein, fishing spot, or structure)."""
+        slug = re.sub(r"[^a-z0-9_]+", "_", kind.strip().lower()).strip("_")
+        if len(slug) < 2 or len(slug) > 48:
+            raise ValueError("Asset ID must be 2–48 lowercase letters, digits, or underscores.")
+        name = str(info.get("name", "")).strip()
+        if not name:
+            raise ValueError("Asset display name is required.")
+
+        skill_raw = info.get("skill")
+        skill = str(skill_raw).strip().lower() if skill_raw else None
+        if skill == "":
+            skill = None
+        if skill is not None:
+            if skill not in ("woodcutting", "mining", "fishing"):
+                raise ValueError("Gatherable asset skill must be 'woodcutting', 'mining', or 'fishing'.")
+            yield_item = str(info.get("yield_item", "")).strip()
+            if not yield_item or self.items.get(yield_item) is None:
+                raise ValueError(
+                    f"Unknown yield_item '{yield_item}'. Create it in Item Forge first or select an existing item."
+                )
+
+        adef = self.asset_types.upsert_asset(slug, info)
+        self.resource_types = self.asset_types.resource_types_dict()
+
+        # Sync resource_states for any already-placed objects of this kind
+        if slug in self.resource_types:
+            for obj in self.world_map.objects.values():
+                if obj.kind == slug and obj.id not in self.resource_states:
+                    self.resource_states[obj.id] = ResourceNodeState(object_id=obj.id)
+        else:
+            for obj in self.world_map.objects.values():
+                if obj.kind == slug:
+                    self.resource_states.pop(obj.id, None)
+
+        raw_saved = dict(self.asset_types.raw_assets[slug])
+        await self.db.upsert_custom_asset_type(slug, raw_saved, removed=False)
+        self._record_event(
+            event_type="admin_upsert_asset_type",
+            actor_id=None,
+            summary=(
+                f"[Admin] Saved asset type '{adef.name}' ({slug}, {adef.asset_category})"
+                + (f" [{adef.skill} L{adef.req_level} → {adef.yield_item}, +{adef.xp} XP]" if adef.is_gatherable else "")
+                + "."
+            ),
+            payload={"kind": slug, "observer_only": True},
+        )
+        return {"saved": True, "kind": slug, "asset": raw_saved}
+
+    async def admin_remove_asset_type(self, kind: str) -> dict[str, Any]:
+        """Remove a world asset type from the Asset Library."""
+        existing = self.asset_types.get(kind)
+        if existing is None:
+            raise KeyError(f"Asset type '{kind}' not found.")
+
+        self.asset_types.remove_asset(kind)
+        self.resource_types = self.asset_types.resource_types_dict()
+        if self.asset_types.is_base_asset(kind):
+            await self.db.upsert_custom_asset_type(kind, {"name": existing.name}, removed=True)
+        else:
+            await self.db.delete_custom_asset_type(kind)
+
+        self._record_event(
+            event_type="admin_remove_asset_type",
+            actor_id=None,
+            summary=f"[Admin] Removed asset type '{existing.name}' ({kind}) from library.",
+            payload={"kind": kind, "observer_only": True},
+        )
+        return {"removed": True, "kind": kind, "name": existing.name}
+
     async def admin_add_object(
         self,
         *,
@@ -3634,39 +3999,29 @@ class WorldEngine:
         interact_message: str | None = None,
         blocks_movement: bool | None = None,
         interact_range: int | None = None,
+        permanent: bool = True,
     ) -> dict[str, Any]:
-        """Place a new world asset (tree, ore vein, fishing spot, bank chest, anvil, etc.) persistently."""
+        """Place a world asset from the Asset Library as a permanent spot (persists & respawns) or temporary spot."""
         clean_kind = kind.strip().lower()
-        presets: dict[str, dict[str, Any]] = {
-            "tree": {"name": "Pine Tree", "blocks": True, "range": 1, "desc": "A tall pine tree ready for chopping."},
-            "oak_tree": {"name": "Oak Tree", "blocks": True, "range": 1, "desc": "A sturdy oak tree requiring Woodcutting 15."},
-            "copper_rock": {"name": "Copper Vein", "blocks": True, "range": 1, "desc": "Stone streaked with raw copper ore."},
-            "tin_rock": {"name": "Tin Vein", "blocks": True, "range": 1, "desc": "Pale rock laced with tin ore."},
-            "fishing_spot": {"name": "Fishing Spot", "blocks": False, "range": 1, "desc": "Rippling water teeming with river shrimp."},
-            "bank_chest": {"name": "Bank Chest", "blocks": True, "range": 1, "desc": "A reinforced community vault chest."},
-            "anvil": {"name": "Anvil", "blocks": True, "range": 1, "desc": "A heavy blacksmithing anvil."},
-            "furnace": {"name": "Furnace", "blocks": True, "range": 1, "desc": "A glowing stone smelting furnace."},
-            "signpost": {"name": "Wooden Signpost", "blocks": True, "range": 1, "desc": "A weathered wooden trail signpost."},
-            "lantern": {"name": "Village Lantern", "blocks": True, "range": 1, "desc": "A warm iron street lantern."},
-            "notice_board": {"name": "Village Notice Board", "blocks": True, "range": 1, "desc": "Chalked village tallies and notes."},
-            "shrine": {"name": "Shrine of the Oath", "blocks": True, "range": 1, "desc": "An ancient stone sanctuary shrine."},
-        }
-        if clean_kind not in presets:
-            raise ValueError(f"Unsupported object kind '{clean_kind}'. Valid: {', '.join(sorted(presets))}")
+        asset_def = self.asset_types.get(clean_kind)
+        if asset_def is None:
+            raise ValueError(
+                f"Unknown asset kind '{clean_kind}'. Create it in Asset Forge first or pick from the library."
+            )
         if not self.world_map.in_bounds(x, y):
             raise ValueError(f"Coordinates ({x}, {y}) are outside the map.")
         if self.world_map.get_object_at(x, y) is not None:
             raise ValueError(f"Tile ({x}, {y}) already contains a world object.")
-        if clean_kind != "fishing_spot" and not self.world_map.get_tile(x, y).walkable:
+        if asset_def.asset_category != "fishing" and not self.world_map.get_tile(x, y).walkable:
             raise ValueError(f"Tile ({x}, {y}) is not buildable ground.")
 
-        preset = presets[clean_kind]
         obj_id = f"obj_custom_{clean_kind}_{uuid.uuid4().hex[:6]}"
-        obj_name = (name or preset["name"]).strip()[:64] or preset["name"]
-        obj_blocks = bool(preset["blocks"] if blocks_movement is None else blocks_movement)
-        obj_range = max(1, int(preset["range"] if interact_range is None else interact_range))
-        obj_desc = (description or preset["desc"]).strip()[:200]
-        obj_msg = (interact_message or "").strip()[:240]
+        obj_name = (name or asset_def.name).strip()[:64] or asset_def.name
+        obj_blocks = bool(asset_def.blocks_movement if blocks_movement is None else blocks_movement)
+        obj_range = max(1, int(asset_def.interact_range if interact_range is None else interact_range))
+        obj_desc = (description if description is not None and description.strip() else asset_def.description).strip()[:200]
+        obj_msg = (interact_message if interact_message is not None else asset_def.interact_message).strip()[:240]
+        tags = ["custom", "permanent" if permanent else "temporary"]
 
         obj = WorldObject(
             id=obj_id,
@@ -3676,35 +4031,39 @@ class WorldEngine:
             y=y,
             blocks_movement=obj_blocks,
             interact_range=obj_range,
-            tags=["custom"],
+            tags=tags,
             description=obj_desc,
             interact_message=obj_msg,
         )
         self.world_map.add_object(obj)
         if clean_kind in self.resource_types:
             self.resource_states[obj.id] = ResourceNodeState(object_id=obj.id)
-        await self.db.upsert_custom_world_object(
-            obj_id=obj.id,
-            kind=obj.kind,
-            name=obj.name,
-            x=obj.x,
-            y=obj.y,
-            blocks_movement=obj.blocks_movement,
-            interact_range=obj.interact_range,
-            tags=list(obj.tags),
-            description=obj.description,
-            interact_message=obj.interact_message,
-            removed=False,
-        )
+        if permanent:
+            await self.db.upsert_custom_world_object(
+                obj_id=obj.id,
+                kind=obj.kind,
+                name=obj.name,
+                x=obj.x,
+                y=obj.y,
+                blocks_movement=obj.blocks_movement,
+                interact_range=obj.interact_range,
+                tags=list(obj.tags),
+                description=obj.description,
+                interact_message=obj.interact_message,
+                removed=False,
+            )
         self._record_event(
             event_type="admin_add_object",
             actor_id=None,
             x=x,
             y=y,
-            summary=f"[Admin] Placed world object '{obj.name}' ({obj.kind}) at ({x}, {y}).",
-            payload={"object_id": obj.id, "kind": obj.kind, "observer_only": True},
+            summary=(
+                f"[Admin] Placed {'permanent' if permanent else 'temporary'} "
+                f"'{obj.name}' ({obj.kind}) at ({x}, {y})."
+            ),
+            payload={"object_id": obj.id, "kind": obj.kind, "permanent": permanent, "observer_only": True},
         )
-        return {"added": True, "object": self._object_view(obj.id).model_dump()}
+        return {"added": True, "permanent": permanent, "object": self._object_view(obj.id).model_dump()}
 
     async def admin_remove_object(self, object_id: str) -> dict[str, Any]:
         """Remove a world object/resource node persistently (works on both custom and base map nodes)."""
@@ -3955,6 +4314,7 @@ class WorldEngine:
         obj = self.world_map.objects[obj_id]
         rstate = self.resource_states.get(obj_id)
         rdef = self.resource_types.get(obj.kind)
+        adef = self.asset_types.get(obj.kind)
         available = not (rstate.depleted if rstate else False)
         name = rdef.depleted_name if (not available and rdef) else obj.name
         return WorldObjectView(
@@ -3969,6 +4329,10 @@ class WorldEngine:
             description=obj.description,
             available=available,
             resource_skill=rdef.skill if rdef else None,
+            asset_category=adef.asset_category if adef else None,
+            color=adef.color if adef else None,
+            req_level=rdef.req_level if rdef else None,
+            permanent="temporary" not in obj.tags,
         )
 
     # ------------------------------------------------------------------
@@ -4038,6 +4402,7 @@ class WorldEngine:
                 available=self._object_view(oid).available,
             )
             for oid in self._dirty_object_ids
+            if oid in self.world_map.objects
         ]
         # Strictly exclude Observer/Admin-only events and enforce local/private speech ranges (§11.3)
         scoped_events: list[WorldEventView] = []
@@ -4086,7 +4451,9 @@ class WorldEngine:
             terrain_rows=self.world_map.terrain_rows,
             security_zones=self.world_map.security_zone_views(),
             item_catalog=self.items.raw_items,
-            npc_templates=sorted(self.npc_templates.keys()),
+            asset_catalog=self.asset_types.raw_assets,
+            npc_catalog=self.npc_types.raw_npc_types,
+            npc_templates=sorted(self.npc_types.npc_types.keys()),
             objects=[self._object_view(oid) for oid in self.world_map.objects],
             entities=[
                 e.to_observer_view(self.current_tick, self.config.bank_combat_cooldown_ticks)

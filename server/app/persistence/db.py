@@ -201,6 +201,18 @@ CREATE TABLE IF NOT EXISTS custom_items (
     item_json TEXT NOT NULL,
     removed INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS custom_asset_types (
+    id TEXT PRIMARY KEY,
+    asset_json TEXT NOT NULL,
+    removed INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS custom_npc_types (
+    id TEXT PRIMARY KEY,
+    npc_type_json TEXT NOT NULL,
+    removed INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -1181,6 +1193,68 @@ class WorldDatabase:
             {
                 "id": str(r["id"]),
                 "item": json.loads(r["item_json"] or "{}"),
+                "removed": bool(r["removed"]),
+            }
+            for r in rows
+        ]
+
+    async def upsert_custom_asset_type(
+        self, kind: str, asset_info: dict[str, Any], removed: bool = False
+    ) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO custom_asset_types (id, asset_json, removed)
+            VALUES (?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                asset_json = excluded.asset_json,
+                removed = excluded.removed
+            """,
+            (kind, json.dumps(asset_info), 1 if removed else 0),
+        )
+        await self.conn.commit()
+
+    async def delete_custom_asset_type(self, kind: str) -> None:
+        await self.conn.execute("DELETE FROM custom_asset_types WHERE id = ?", (kind,))
+        await self.conn.commit()
+
+    async def load_custom_asset_types(self) -> list[dict[str, Any]]:
+        cursor = await self.conn.execute("SELECT * FROM custom_asset_types")
+        rows = await cursor.fetchall()
+        return [
+            {
+                "id": str(r["id"]),
+                "asset": json.loads(r["asset_json"] or "{}"),
+                "removed": bool(r["removed"]),
+            }
+            for r in rows
+        ]
+
+    async def upsert_custom_npc_type(
+        self, type_id: str, npc_type_info: dict[str, Any], removed: bool = False
+    ) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO custom_npc_types (id, npc_type_json, removed)
+            VALUES (?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                npc_type_json = excluded.npc_type_json,
+                removed = excluded.removed
+            """,
+            (type_id, json.dumps(npc_type_info), 1 if removed else 0),
+        )
+        await self.conn.commit()
+
+    async def delete_custom_npc_type(self, type_id: str) -> None:
+        await self.conn.execute("DELETE FROM custom_npc_types WHERE id = ?", (type_id,))
+        await self.conn.commit()
+
+    async def load_custom_npc_types(self) -> list[dict[str, Any]]:
+        cursor = await self.conn.execute("SELECT * FROM custom_npc_types")
+        rows = await cursor.fetchall()
+        return [
+            {
+                "id": str(r["id"]),
+                "npc_type": json.loads(r["npc_type_json"] or "{}"),
                 "removed": bool(r["removed"]),
             }
             for r in rows

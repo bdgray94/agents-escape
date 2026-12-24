@@ -42,8 +42,11 @@ class AdminDropEntryPayload(BaseModel):
 class AdminSpawnNpcPayload(BaseModel):
     x: int
     y: int
-    template: str | None = Field(default=None, max_length=32)
+    template: str | None = Field(default=None, max_length=48)
+    npc_type: str | None = Field(default=None, max_length=48)
     name: str | None = Field(default=None, max_length=64)
+    visual_role: str | None = Field(default=None, max_length=32)
+    color: str | None = Field(default=None, max_length=16)
     max_hp: int | None = Field(default=None, ge=1, le=10000)
     attack_lvl: int | None = Field(default=None, ge=1, le=99)
     defense_lvl: int | None = Field(default=None, ge=1, le=99)
@@ -54,10 +57,50 @@ class AdminSpawnNpcPayload(BaseModel):
     aggressive: bool | None = None
     aggro_radius: int | None = Field(default=None, ge=1, le=15)
     combat_capable: bool | None = None
-    respawn_ticks: int | None = Field(default=0, ge=0, le=10000)
+    respawn_ticks: int | None = Field(default=None, ge=0, le=10000)
     description: str | None = Field(default=None, max_length=256)
     drops: list[AdminDropEntryPayload] | None = None
     require_stealth: bool = False
+
+
+class AdminUpdateNpcPayload(BaseModel):
+    name: str | None = Field(default=None, max_length=64)
+    visual_role: str | None = Field(default=None, max_length=32)
+    color: str | None = Field(default=None, max_length=16)
+    max_hp: int | None = Field(default=None, ge=1, le=10000)
+    attack_lvl: int | None = Field(default=None, ge=1, le=99)
+    defense_lvl: int | None = Field(default=None, ge=1, le=99)
+    max_hit: int | None = Field(default=None, ge=1, le=500)
+    attack_speed_ticks: int | None = Field(default=None, ge=1, le=30)
+    behavior: str | None = Field(default=None, pattern="^(wander|patrol|stationary)$")
+    wander_radius: int | None = Field(default=None, ge=0, le=15)
+    aggressive: bool | None = None
+    aggro_radius: int | None = Field(default=None, ge=1, le=15)
+    combat_capable: bool | None = None
+    respawn_ticks: int | None = Field(default=None, ge=0, le=10000)
+    description: str | None = Field(default=None, max_length=256)
+    drops: list[AdminDropEntryPayload] | None = None
+
+
+class AdminUpsertNpcTypePayload(BaseModel):
+    type_id: str = Field(min_length=2, max_length=48)
+    name: str = Field(min_length=1, max_length=64)
+    visual_role: str | None = Field(default=None, max_length=32)
+    color: str = Field(default="#f97316", max_length=16)
+    behavior: str = Field(default="wander", pattern="^(wander|patrol|stationary)$")
+    wander_radius: int = Field(default=3, ge=0, le=15)
+    aggressive: bool = False
+    aggro_radius: int = Field(default=3, ge=1, le=15)
+    combat_capable: bool = True
+    max_hp: int = Field(default=10, ge=1, le=10000)
+    attack_lvl: int = Field(default=2, ge=1, le=99)
+    defense_lvl: int = Field(default=2, ge=1, le=99)
+    max_hit: int = Field(default=2, ge=1, le=500)
+    attack_speed_ticks: int = Field(default=4, ge=1, le=30)
+    respawn_ticks: int = Field(default=30, ge=0, le=10000)
+    description: str = Field(default="", max_length=256)
+    drops: list[AdminDropEntryPayload] = Field(default_factory=list)
+    apply_to_live: bool = False
 
 
 class CreateSnapshotPayload(BaseModel):
@@ -85,7 +128,7 @@ class ResetAgentsPayload(BaseModel):
 
 
 class AdminAddObjectPayload(BaseModel):
-    kind: str = Field(min_length=1, max_length=32)
+    kind: str = Field(min_length=1, max_length=48)
     x: int
     y: int
     name: str | None = Field(default=None, max_length=64)
@@ -93,6 +136,29 @@ class AdminAddObjectPayload(BaseModel):
     interact_message: str | None = Field(default=None, max_length=240)
     blocks_movement: bool | None = None
     interact_range: int | None = Field(default=None, ge=1, le=5)
+    permanent: bool = True
+
+
+class AdminUpsertAssetPayload(BaseModel):
+    kind: str = Field(min_length=2, max_length=48)
+    name: str = Field(min_length=1, max_length=64)
+    asset_category: str = Field(default="tree", pattern="^(tree|ore|fishing|structure)$")
+    color: str = Field(default="#2d6a4f", max_length=16)
+    blocks_movement: bool = True
+    interact_range: int = Field(default=1, ge=1, le=5)
+    description: str = Field(default="", max_length=200)
+    interact_message: str = Field(default="", max_length=240)
+    skill: str | None = Field(default=None, max_length=24)
+    req_level: int = Field(default=1, ge=1, le=99)
+    tool_tag: str = Field(default="", max_length=32)
+    yield_item: str = Field(default="", max_length=64)
+    xp: int = Field(default=25, ge=0, le=10000)
+    cycle_ticks: int = Field(default=3, ge=1, le=20)
+    base_success: float = Field(default=0.45, ge=0.05, le=1.0)
+    level_bonus_per_lvl: float = Field(default=0.012, ge=0.0, le=0.1)
+    deplete_chance: float = Field(default=0.35, ge=0.0, le=1.0)
+    respawn_ticks: int = Field(default=25, ge=1, le=10000)
+    depleted_name: str = Field(default="", max_length=64)
 
 
 class AdminUpsertItemPayload(BaseModel):
@@ -278,6 +344,33 @@ def create_observer_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.get("/observer/api/admin/assets")
+    async def admin_list_assets() -> dict[str, Any]:
+        return {"assets": engine.asset_types.raw_assets}
+
+    @app.post("/observer/api/admin/assets")
+    async def admin_upsert_asset(body: AdminUpsertAssetPayload) -> dict[str, Any]:
+        try:
+            info = body.model_dump(exclude={"kind"})
+            res = await engine.admin_upsert_asset_type(body.kind, info)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await game_manager.resync_all_clients()
+        await hub.broadcast_now()
+        return res
+
+    @app.delete("/observer/api/admin/assets/{kind}")
+    async def admin_remove_asset(kind: str) -> dict[str, Any]:
+        try:
+            res = await engine.admin_remove_asset_type(kind)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await game_manager.resync_all_clients()
+        await hub.broadcast_now()
+        return res
+
     @app.post("/observer/api/admin/objects")
     async def admin_add_object(body: AdminAddObjectPayload) -> dict[str, Any]:
         try:
@@ -290,6 +383,7 @@ def create_observer_app(
                 interact_message=body.interact_message,
                 blocks_movement=body.blocks_movement,
                 interact_range=body.interact_range,
+                permanent=body.permanent,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -334,6 +428,33 @@ def create_observer_app(
         await hub.broadcast_now()
         return res
 
+    @app.get("/observer/api/admin/npc_types")
+    async def admin_list_npc_types() -> dict[str, Any]:
+        return {"npc_types": engine.npc_types.raw_npc_types}
+
+    @app.post("/observer/api/admin/npc_types")
+    async def admin_upsert_npc_type(body: AdminUpsertNpcTypePayload) -> dict[str, Any]:
+        try:
+            info = body.model_dump(exclude={"type_id", "apply_to_live"})
+            res = await engine.admin_upsert_npc_type(
+                body.type_id, info, apply_to_live=body.apply_to_live
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await hub.broadcast_now()
+        return res
+
+    @app.delete("/observer/api/admin/npc_types/{type_id}")
+    async def admin_remove_npc_type(type_id: str) -> dict[str, Any]:
+        try:
+            res = await engine.admin_remove_npc_type(type_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await hub.broadcast_now()
+        return res
+
     @app.post("/observer/api/admin/spawn_item")
     async def admin_spawn_item(body: AdminSpawnItemPayload) -> dict[str, Any]:
         try:
@@ -360,7 +481,10 @@ def create_observer_app(
                 x=body.x,
                 y=body.y,
                 template=body.template,
+                npc_type=body.npc_type,
                 name=body.name,
+                visual_role=body.visual_role,
+                color=body.color,
                 max_hp=body.max_hp,
                 attack_lvl=body.attack_lvl,
                 defense_lvl=body.defense_lvl,
@@ -380,6 +504,35 @@ def create_observer_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except PermissionError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        await hub.broadcast_now()
+        return res
+
+    @app.patch("/observer/api/admin/npc/{npc_id}")
+    async def admin_update_npc(npc_id: str, body: AdminUpdateNpcPayload) -> dict[str, Any]:
+        try:
+            res = await engine.admin_update_npc(
+                npc_id,
+                name=body.name,
+                visual_role=body.visual_role,
+                color=body.color,
+                max_hp=body.max_hp,
+                attack_lvl=body.attack_lvl,
+                defense_lvl=body.defense_lvl,
+                max_hit=body.max_hit,
+                attack_speed_ticks=body.attack_speed_ticks,
+                behavior=body.behavior,
+                wander_radius=body.wander_radius,
+                aggressive=body.aggressive,
+                aggro_radius=body.aggro_radius,
+                combat_capable=body.combat_capable,
+                respawn_ticks=body.respawn_ticks,
+                description=body.description,
+                drops=[d.model_dump() for d in body.drops] if body.drops is not None else None,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         await hub.broadcast_now()
         return res
 

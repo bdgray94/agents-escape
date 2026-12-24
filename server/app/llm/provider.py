@@ -1220,11 +1220,11 @@ class HeuristicMockLLMProvider(BaseLLMProvider):
                 )
             )
 
-        # 8. Bold/ambitious agents may hunt a nearby cow or goblin
+        # 8. Bold/ambitious agents may hunt a nearby combat-capable creature (including custom NPC types)
         huntable = [
             e
             for e in visible_entities
-            if e["visual_role"] in ("cow", "goblin")
+            if e["visual_role"] not in ("inhabitant", "guard", "shopkeeper")
             and e.get("combat_capable", False)
             and (e["visual_role"] == "cow" or caution_bold > 0.15)
         ]
@@ -1245,7 +1245,7 @@ class HeuristicMockLLMProvider(BaseLLMProvider):
             for o in visible_objects
             if o.get("available", True)
             and o.get("resource_skill") is not None
-            and not (o["kind"] == "oak_tree" and skills.get("woodcutting", 1) < 15)
+            and skills.get(str(o.get("resource_skill")), 1) >= int(o.get("req_level") or 1)
         ]
         if gatherables and len(inv) < 24 and self._rng.random() < (0.62 + max(0.0, content_amb) * 0.2):
             # Prefer closer nodes for routine agents, varied nodes for curious agents

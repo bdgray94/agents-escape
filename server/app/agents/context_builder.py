@@ -87,6 +87,7 @@ class EpistemicContextBuilder:
                         "distance": dist,
                         "available": ov.available,
                         "resource_skill": ov.resource_skill,
+                        "req_level": ov.req_level,
                     }
                 )
         visible_objects.sort(key=lambda o: int(o["distance"]))

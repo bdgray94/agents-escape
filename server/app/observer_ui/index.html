@@ -3,90 +3,178 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Agent's Escape — Observer Interface (Stage 2.5)</title>
+  <title>Agent's Escape — Observer Control</title>
   <style>
     :root {
-      --bg: #0f1318;
-      --panel: #161c24;
-      --panel-alt: #1c2430;
-      --border: #2a3444;
-      --text: #e6ecf2;
-      --muted: #8b9bb0;
+      --bg: #0c1016;
+      --surface: #131922;
+      --surface-elev: #19212e;
+      --surface-deep: #0e131b;
+      --border: #253042;
+      --border-soft: rgba(255, 255, 255, 0.06);
+      --text: #e8edf4;
+      --text-dim: #9aa8bc;
+      --text-muted: #6c7c93;
       --accent: #d9a441;
+      --accent-soft: rgba(217, 164, 65, 0.14);
       --green: #4ade80;
+      --green-soft: rgba(74, 222, 128, 0.13);
       --red: #f87171;
-      --blue: #60a5fa;
-      --purple: #c084fc;
-      --cyan: #22d3ee;
+      --red-soft: rgba(248, 113, 113, 0.13);
+      --sky: #38bdf8;
+      --sky-soft: rgba(56, 189, 248, 0.13);
+      --amber: #fbbf24;
+      --radius: 8px;
+      --radius-sm: 5px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
     }
+
     * { box-sizing: border-box; margin: 0; padding: 0; }
+
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: var(--sans);
       background: var(--bg);
       color: var(--text);
       height: 100vh;
       display: flex;
       flex-direction: column;
       overflow: hidden;
+      -webkit-font-smoothing: antialiased;
     }
+
+    /* Scrollbars */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #2a364a; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #3b4b65; }
+
+    /* Top Header */
     header {
-      background: var(--panel);
+      background: var(--surface);
       border-bottom: 1px solid var(--border);
-      padding: 10px 18px;
+      padding: 8px 16px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 14px;
+      gap: 12px;
       flex-wrap: wrap;
+      flex-shrink: 0;
     }
-    .brand { display: flex; align-items: center; gap: 10px; }
-    .brand h1 { font-size: 16px; font-weight: 700; letter-spacing: 0.4px; color: var(--accent); }
+    .brand { display: flex; align-items: center; gap: 9px; }
+    .brand h1 {
+      font-size: 14.5px;
+      font-weight: 700;
+      letter-spacing: 0.45px;
+      color: var(--accent);
+    }
+    .metrics { display: flex; align-items: center; gap: 16px; }
+    .metric span {
+      color: var(--text-muted);
+      font-size: 9.5px;
+      display: block;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      font-weight: 600;
+    }
+    .metric strong { font-family: var(--mono); font-size: 12.5px; color: var(--text); }
+    .controls { display: flex; align-items: center; gap: 7px; }
+
+    /* Badges & Chips */
     .badge {
-      font-size: 10.5px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10px;
       font-weight: 600;
       padding: 2px 7px;
       border-radius: 999px;
       border: 1px solid var(--border);
-      background: var(--panel-alt);
-      color: var(--muted);
+      background: var(--surface-elev);
+      color: var(--text-dim);
+      white-space: nowrap;
     }
-    .badge.live { color: var(--green); border-color: rgba(74, 222, 128, 0.35); }
-    .badge.paused { color: var(--accent); border-color: rgba(217, 164, 65, 0.45); }
-    .badge.isolated { color: var(--purple); border-color: rgba(192, 132, 252, 0.35); }
-    .badge.danger { color: var(--red); border-color: rgba(248, 113, 113, 0.45); }
-    .badge.qc { color: var(--cyan); border-color: rgba(34, 211, 238, 0.45); }
-    .metrics { display: flex; align-items: center; gap: 16px; font-size: 13px; }
-    .metric span { color: var(--muted); font-size: 10px; display: block; text-transform: uppercase; letter-spacing: 0.5px; }
-    .metric strong { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
-    .controls { display: flex; align-items: center; gap: 8px; }
-    button, select, input {
-      background: var(--panel-alt);
+    .badge.live { color: var(--green); background: var(--green-soft); border-color: rgba(74, 222, 128, 0.3); }
+    .badge.paused { color: var(--amber); background: var(--accent-soft); border-color: rgba(217, 164, 65, 0.4); }
+    .badge.danger { color: var(--red); background: var(--red-soft); border-color: rgba(248, 113, 113, 0.35); }
+    .badge.info { color: var(--sky); background: var(--sky-soft); border-color: rgba(56, 189, 248, 0.35); }
+
+    .chip-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+    .chip {
+      font-size: 10px;
+      font-family: var(--mono);
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--surface-deep);
+      border: 1px solid var(--border);
+      color: var(--text-dim);
+    }
+    .chip.drop { color: #fde68a; border-color: rgba(217, 164, 65, 0.35); background: rgba(217, 164, 65, 0.08); }
+    .chip.stat { color: #bae6fd; border-color: rgba(56, 189, 248, 0.25); }
+    .chip.aggro { color: #fca5a5; border-color: rgba(248, 113, 113, 0.35); background: rgba(248, 113, 113, 0.08); }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      flex-shrink: 0;
+    }
+    .dot.sq { border-radius: 2px; }
+
+    /* Controls & Inputs */
+    button, select, input, textarea {
+      font-family: inherit;
+      background: var(--surface-elev);
       color: var(--text);
       border: 1px solid var(--border);
-      border-radius: 6px;
+      border-radius: var(--radius-sm);
       padding: 5px 9px;
       font-size: 12px;
-      font-weight: 500;
+      transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
     }
     button, select { cursor: pointer; font-weight: 600; }
-    button:hover, select:hover, input:focus { border-color: var(--accent); outline: none; }
-    button.primary { background: rgba(217, 164, 65, 0.18); border-color: var(--accent); color: #f6d58e; }
-    button.danger { background: rgba(248, 113, 113, 0.14); border-color: rgba(248, 113, 113, 0.5); color: #fca5a5; }
+    button:hover:not(:disabled), select:hover, input:focus, textarea:focus {
+      border-color: var(--accent);
+      outline: none;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: #f6d58e;
+    }
+    button.primary:hover:not(:disabled) { background: rgba(217, 164, 65, 0.26); }
+    button.danger {
+      background: var(--red-soft);
+      border-color: rgba(248, 113, 113, 0.45);
+      color: #fca5a5;
+    }
+    button.danger:hover:not(:disabled) { background: rgba(248, 113, 113, 0.24); }
+    button.ghost { background: transparent; border-color: transparent; color: var(--text-dim); }
+    button.ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.05); color: var(--text); border-color: var(--border); }
     button.small { padding: 3px 7px; font-size: 11px; }
+    input[type="color"] { padding: 2px; height: 28px; cursor: pointer; }
+    input[type="checkbox"] { width: auto; accent-color: var(--accent); cursor: pointer; }
+
+    /* Main Workspace Layout */
     main {
       flex: 1;
       display: grid;
-      grid-template-columns: 1fr 420px;
+      grid-template-columns: minmax(0, 1fr) 480px;
       min-height: 0;
     }
+
+    /* Map Stage */
     .map-stage {
       position: relative;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      padding: 12px;
-      background: radial-gradient(circle at center, #141a22 0%, #0b0e13 100%);
+      padding: 12px 16px;
+      background: radial-gradient(circle at center, #141c27 0%, #090c11 100%);
       overflow: auto;
     }
     .map-toolbar {
@@ -95,113 +183,241 @@
       gap: 14px;
       margin-bottom: 8px;
       font-size: 12px;
-      color: var(--muted);
+      color: var(--text-dim);
+      flex-wrap: wrap;
+      justify-content: center;
     }
     .map-toolbar label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
     canvas {
       border: 1px solid var(--border);
-      border-radius: 8px;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+      border-radius: var(--radius);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
       image-rendering: pixelated;
       cursor: crosshair;
       max-width: 100%;
-      max-height: calc(100vh - 156px);
+      max-height: calc(100vh - 154px);
     }
     .hover-bar {
       margin-top: 8px;
-      font-size: 12px;
-      color: var(--muted);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      color: var(--text-dim);
+      font-family: var(--mono);
       min-height: 18px;
+      text-align: center;
     }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+      margin-top: 7px;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .legend-item { display: flex; align-items: center; gap: 4px; }
+    .swatch { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+
+    /* Right Control Panel */
     aside {
-      background: var(--panel);
+      background: var(--surface);
       border-left: 1px solid var(--border);
       display: flex;
       flex-direction: column;
       min-height: 0;
+      overflow: hidden;
     }
+
+    /* Primary Sidebar Navigation */
     .tab-bar {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
+      background: var(--surface-deep);
       border-bottom: 1px solid var(--border);
-      background: #12171e;
-    }
-    .trait-row { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; font-size: 10.5px; }
-    .trait-label { width: 120px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-    .trait-bar { flex: 1; height: 6px; background: #0f1318; border-radius: 3px; position: relative; overflow: hidden; border: 1px solid var(--border); }
-    .trait-fill { position: absolute; top: 0; bottom: 0; background: var(--accent); }
-    .trait-val { width: 38px; text-align: right; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); }
-    .thought-box {
-      background: rgba(192, 132, 252, 0.08);
-      border: 1px solid rgba(192, 132, 252, 0.28);
-      border-radius: 6px;
-      padding: 7px 9px;
-      font-size: 11.5px;
-      line-height: 1.4;
-      color: #e9d5ff;
-      margin-bottom: 8px;
+      padding: 6px 8px 0;
+      gap: 4px;
+      flex-shrink: 0;
     }
     .tab-btn {
-      border: none;
-      border-radius: 0;
-      padding: 10px 8px;
+      border: 1px solid transparent;
+      border-bottom: none;
+      border-radius: 7px 7px 0 0;
+      padding: 8px 6px 9px;
       background: transparent;
-      color: var(--muted);
-      border-bottom: 2px solid transparent;
-      font-size: 12px;
+      color: var(--text-muted);
+      font-size: 11.5px;
       font-weight: 700;
-      letter-spacing: 0.4px;
+      letter-spacing: 0.3px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      position: relative;
+      bottom: -1px;
     }
+    .tab-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.03); border-color: transparent; }
     .tab-btn.active {
       color: var(--accent);
-      border-bottom-color: var(--accent);
-      background: var(--panel);
+      background: var(--surface);
+      border-color: var(--border);
+      border-bottom-color: var(--surface);
     }
+    .tab-pill-count {
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text-dim);
+      font-weight: 600;
+    }
+    .tab-btn.active .tab-pill-count {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    /* Sub-Tab / Segmented Controls */
+    .sub-bar {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 8px 12px;
+      background: var(--surface-deep);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+      overflow-x: auto;
+    }
+    .sub-btn {
+      flex: 1;
+      text-align: center;
+      padding: 5px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+    .sub-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.04); border-color: transparent; }
+    .sub-btn.active {
+      background: var(--surface-elev);
+      color: var(--text);
+      border-color: var(--border);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+    }
+
+    /* Sticky Target Tile Strip for Admin QC */
+    .tile-strip {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      background: #101620;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    .tile-coords {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-dim);
+    }
+    .tile-coords input {
+      width: 52px;
+      padding: 3px 6px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      text-align: center;
+    }
+    .tile-strip-meta {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex: 1;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      min-width: 140px;
+    }
+
+    /* Tab Panes */
     .tab-pane {
       display: none;
       flex: 1;
       flex-direction: column;
       min-height: 0;
-      overflow-y: auto;
+      overflow: hidden;
     }
     .tab-pane.active { display: flex; }
-    #tab-admin.tab-pane.active {
-      display: block;
+
+    .sub-pane {
+      display: none;
+      flex: 1;
+      flex-direction: column;
+      min-height: 0;
       overflow-y: auto;
-      padding-bottom: 18px;
+      padding: 12px;
+      gap: 12px;
     }
+    .sub-pane.active { display: flex; }
+
+    /* Panel Sections & Cards */
     .section {
-      padding: 12px 14px;
+      padding: 11px 13px;
       border-bottom: 1px solid var(--border);
       display: flex;
       flex-direction: column;
       flex-shrink: 0;
       min-height: 0;
-      position: relative;
-      background: var(--panel);
+      background: var(--surface);
     }
-    .section.grow {
-      flex: 1 1 0;
-      min-height: 180px;
-      overflow: hidden;
+    .section.grow { flex: 1 1 0; min-height: 150px; overflow: hidden; }
+    .section.capped { overflow: hidden; }
+    .section.hidden { display: none !important; }
+
+    .panel-box {
+      background: var(--surface-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
     }
-    .section.capped {
-      overflow: hidden;
+    .panel-box-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
     }
+    .panel-box-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.65px;
+      color: var(--text-dim);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
     .section h2 {
-      font-size: 11px;
+      font-size: 10.5px;
       text-transform: uppercase;
       letter-spacing: 0.7px;
-      color: var(--muted);
+      color: var(--text-muted);
       margin-bottom: 8px;
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 8px;
-      flex-wrap: wrap;
       flex-shrink: 0;
     }
+
     .list {
       overflow-y: auto;
       display: flex;
@@ -214,20 +430,49 @@
       flex: 1;
       min-height: 0;
     }
+
     .card {
-      background: var(--panel-alt);
+      background: var(--surface-elev);
       border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 7px 10px;
+      border-radius: 7px;
+      padding: 8px 10px;
       font-size: 12px;
       flex-shrink: 0;
+      transition: border-color 0.12s ease;
     }
-    .card-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 3px; flex-wrap: wrap; }
-    .card-name { font-weight: 700; color: var(--text); }
-    .card-sub { color: var(--muted); font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+    .panel-box .card { background: var(--surface-deep); }
+    .card.selectable { cursor: pointer; }
+    .card.selectable:hover { border-color: #3e506b; }
+    .card.selected { border-color: var(--accent); }
+    .card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 3px;
+      flex-wrap: wrap;
+    }
+    .card-name {
+      font-weight: 700;
+      color: var(--text);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+    }
+    .card-sub {
+      color: var(--text-dim);
+      font-size: 11px;
+      font-family: var(--mono);
+      overflow-wrap: anywhere;
+      line-height: 1.4;
+    }
+    .card-actions { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+
+    /* Events */
     .event-row {
       font-size: 11.5px;
-      line-height: 1.4;
+      line-height: 1.42;
       padding: 5px 8px;
       border-radius: 5px;
       background: rgba(255, 255, 255, 0.025);
@@ -236,33 +481,143 @@
     }
     .event-row.combat { border-left-color: var(--red); }
     .event-row.level { border-left-color: var(--accent); }
-    .event-row.admin { border-left-color: var(--purple); }
-    .event-row .tick { color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; margin-right: 6px; }
-    .legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; font-size: 11px; color: var(--muted); }
-    .legend-item { display: flex; align-items: center; gap: 4px; }
-    .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
-    .form-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin-bottom: 8px; }
-    .form-row { display: flex; gap: 6px; align-items: center; margin-bottom: 7px; flex-wrap: wrap; }
-    .form-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-    .form-field label { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+    .event-row.admin { border-left-color: var(--sky); }
+    .event-row .tick { color: var(--accent); font-family: var(--mono); margin-right: 6px; font-size: 10.5px; }
+
+    /* Forms */
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 7px 8px;
+    }
+    .form-grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 7px 8px;
+    }
+    .form-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .form-field {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+    .form-field.span-2 { grid-column: span 2; }
+    .form-field label {
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.45px;
+    }
     .form-field input, .form-field select { width: 100%; min-width: 0; }
-    .status-msg {
+    .check-label {
       font-size: 11.5px;
+      color: var(--text-dim);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .status-msg {
+      font-size: 11px;
       line-height: 1.35;
       padding: 6px 8px;
-      border-radius: 5px;
-      margin-top: 6px;
-      background: rgba(255,255,255,0.04);
-      color: var(--muted);
-      min-height: 26px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-deep);
+      border: 1px solid var(--border-soft);
+      color: var(--text-muted);
       overflow-wrap: anywhere;
     }
-    .status-msg.ok { color: var(--green); border: 1px solid rgba(74, 222, 128, 0.3); }
-    .status-msg.err { color: var(--red); border: 1px solid rgba(248, 113, 113, 0.35); }
+    .status-msg.ok { color: var(--green); border-color: rgba(74, 222, 128, 0.3); background: var(--green-soft); }
+    .status-msg.err { color: var(--red); border-color: rgba(248, 113, 113, 0.35); background: var(--red-soft); }
+
+    /* Drop Table Builder */
+    .drop-builder {
+      background: var(--surface-deep);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .drop-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 7px;
+      border-radius: 4px;
+      background: var(--surface-elev);
+      border: 1px solid var(--border);
+      font-size: 11px;
+      font-family: var(--mono);
+    }
+    .drop-add-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.8fr) 52px 52px 62px auto;
+      gap: 5px;
+      align-items: center;
+    }
+    .drop-add-grid input, .drop-add-grid select { padding: 4px 6px; font-size: 11px; min-width: 0; }
+
+    /* Filter Pills */
+    .pill-row { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+    .pill {
+      padding: 3px 8px;
+      font-size: 10.5px;
+      font-weight: 600;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-deep);
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+    .pill:hover { color: var(--text); }
+    .pill.active { background: var(--accent-soft); border-color: var(--accent); color: #f6d58e; }
+
+    /* AI Mind Inspector Helpers */
+    .trait-row { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; font-size: 10.5px; }
+    .trait-label { width: 118px; color: var(--text-muted); font-family: var(--mono); }
+    .trait-bar { flex: 1; height: 6px; background: var(--surface-deep); border-radius: 3px; position: relative; overflow: hidden; border: 1px solid var(--border); }
+    .trait-fill { position: absolute; top: 0; bottom: 0; background: var(--accent); }
+    .trait-val { width: 38px; text-align: right; font-family: var(--mono); color: var(--text); }
+    .thought-box {
+      background: rgba(56, 189, 248, 0.08);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: #dbeafe;
+    }
+
+    .preview-box {
+      background: var(--surface-deep);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .search-input { width: 100%; font-size: 11.5px; padding: 5px 8px; background: var(--surface-deep); }
+    .divider { height: 1px; background: var(--border); margin: 2px 0; }
+
+    @media (max-width: 1280px) {
+      main { grid-template-columns: minmax(0, 1fr) 435px; }
+    }
     @media (max-width: 960px) {
       body { height: auto; overflow: auto; }
       main { grid-template-columns: 1fr; }
-      aside { border-left: none; border-top: 1px solid var(--border); min-height: 70vh; }
+      aside { border-left: none; border-top: 1px solid var(--border); min-height: 75vh; }
     }
   </style>
 </head>
@@ -271,14 +626,14 @@
     <div class="brand">
       <h1>AGENT'S ESCAPE — OBSERVER</h1>
       <span id="statusBadge" class="badge">CONNECTING</span>
-      <span class="badge isolated" title="Observer data and admin tools never leak into inhabitant knowledge (§11.3)">ISOLATED ADMIN CHANNEL</span>
+      <span class="badge info" title="Observer data and admin tools never leak into inhabitant knowledge (§11.3)">ISOLATED CHANNEL</span>
     </div>
     <div class="metrics">
       <div class="metric"><span>World Clock</span><strong id="worldTime">—</strong></div>
-      <div class="metric"><span>Tick (0.6s)</span><strong id="tickNum">0</strong></div>
+      <div class="metric"><span>Tick</span><strong id="tickNum">0</strong></div>
       <div class="metric"><span>AI Minds</span><strong id="aiCount">0</strong></div>
       <div class="metric"><span>Clients</span><strong id="clientCount">0</strong></div>
-      <div class="metric"><span>Ground Loot</span><strong id="lootCount">0</strong></div>
+      <div class="metric"><span>Loot</span><strong id="lootCount">0</strong></div>
     </div>
     <div class="controls">
       <button id="togglePauseBtn" class="primary">Pause</button>
@@ -289,16 +644,16 @@
         <option value="60">60× (24m/day)</option>
         <option value="240">240× (6m/day)</option>
       </select>
-      <button id="checkpointBtn">Save Checkpoint</button>
+      <button id="checkpointBtn">Checkpoint</button>
     </div>
   </header>
 
   <main>
     <section class="map-stage">
       <div class="map-toolbar">
-        <label><input type="checkbox" id="showZonesToggle" checked /> Show Security Zones</label>
-        <label><input type="checkbox" id="showSightToggle" /> Show Inhabitant Sightlines (12 tiles)</label>
-        <span id="selectedTileBadge" class="badge">Click map to pick Admin QC tile</span>
+        <label><input type="checkbox" id="showZonesToggle" checked /> Security Zones</label>
+        <label><input type="checkbox" id="showSightToggle" /> Sightlines (12t)</label>
+        <span id="selectedTileBadge" class="badge">Click map to select target tile</span>
       </div>
       <canvas id="mapCanvas" width="640" height="640"></canvas>
       <div id="hoverInfo" class="hover-bar">Hover any tile to inspect; click a tile to target it in Admin QC.</div>
@@ -316,277 +671,673 @@
     </section>
 
     <aside>
+      <!-- TOP-LEVEL TABS -->
       <div class="tab-bar">
-        <button class="tab-btn active" data-tab="live">Live</button>
-        <button class="tab-btn" data-tab="minds">AI Minds</button>
+        <button class="tab-btn active" data-tab="live">Live <span id="tabLiveCount" class="tab-pill-count">0</span></button>
+        <button class="tab-btn" data-tab="minds">AI Minds <span id="tabMindsCount" class="tab-pill-count">0</span></button>
         <button class="tab-btn" data-tab="chronicle">Board</button>
         <button class="tab-btn" data-tab="admin">Admin QC</button>
       </div>
 
       <!-- TAB 1: LIVE WORLD -->
       <div id="tab-live" class="tab-pane active">
-        <div class="section capped" style="max-height: 29%;">
-          <h2>Inhabitants <span id="inhabitantCount">0</span></h2>
+        <div class="sub-bar">
+          <button class="sub-btn active" data-live-filter="split">Overview</button>
+          <button class="sub-btn" data-live-filter="residents">Residents</button>
+          <button class="sub-btn" data-live-filter="world">NPCs &amp; Loot</button>
+          <button class="sub-btn" data-live-filter="events">Event Log</button>
+        </div>
+        <div id="liveSecResidents" class="section capped" style="max-height: 28%;">
+          <h2>Inhabitants <span id="inhabitantCount" class="badge">0</span></h2>
           <div id="inhabitantList" class="list"></div>
         </div>
-        <div class="section capped" style="max-height: 27%;">
-          <h2>NPCs &amp; Ground Loot <span id="npcCount">0</span></h2>
+        <div id="liveSecWorld" class="section capped" style="max-height: 26%;">
+          <h2>NPCs, Loot &amp; Trades <span id="npcCount" class="badge">0</span></h2>
           <div id="npcList" class="list"></div>
         </div>
-        <div class="section grow">
-          <h2>Authoritative Event Log <span id="eventCount">0</span></h2>
+        <div id="liveSecEvents" class="section grow">
+          <h2>Authoritative Event Log <span id="eventCount" class="badge">0</span></h2>
           <div id="eventList" class="list"></div>
         </div>
       </div>
 
-      <!-- TAB 2: AI MINDS INSPECTOR & ARRIVAL BATCHES -->
+      <!-- TAB 2: AI MINDS INSPECTOR -->
       <div id="tab-minds" class="tab-pane">
-        <div class="section">
-          <h2>Arrival Batches <span id="llmProviderBadge" class="badge isolated">—</span></h2>
+        <div class="section" style="padding: 9px 12px; gap: 6px;">
+          <div class="panel-box-header">
+            <span class="panel-box-title">Arrival Batches</span>
+            <span id="llmProviderBadge" class="badge info">—</span>
+          </div>
           <div class="form-row">
             <button class="primary small" onclick="spawnArrivalBatch(1)">+1</button>
             <button class="primary small" onclick="spawnArrivalBatch(3)">+3</button>
             <button class="primary small" onclick="spawnArrivalBatch(5)">+5</button>
             <button class="danger small" onclick="resetAllAgents(3)" title="Remove all AI inhabitants and spawn 3 fresh newcomers">Reset (3)</button>
-            <button class="danger small" onclick="resetAllAgents(0)" title="Remove all AI inhabitants">Clear All</button>
+            <button class="danger small" onclick="resetAllAgents(0)" title="Remove all AI inhabitants">Clear</button>
             <button class="small" onclick="loadAgentsPanel()" style="margin-left:auto;">Refresh</button>
           </div>
           <div id="llmMetricsLine" class="card-sub">Queue: 0 • Decisions: 0 • Avg: 0ms</div>
         </div>
-        <div class="section capped" style="max-height: 26%;">
-          <h2>Autonomous Residents <span id="agentSummaryCount">0</span></h2>
+        <div class="section capped" style="max-height: 25%;">
+          <h2>Autonomous Residents <span id="agentSummaryCount" class="badge">0</span></h2>
           <div id="agentSummaryList" class="list"></div>
         </div>
         <div class="section grow">
-          <h2>Inhabitant Mind &amp; Sheet <span id="inspectorNameBadge" class="badge">Select agent</span></h2>
+          <h2>
+            <span>Inhabitant Mind &amp; Sheet</span>
+            <span id="inspectorNameBadge" class="badge">Select resident</span>
+          </h2>
+          <div class="pill-row" style="margin-bottom: 8px;" id="mindSectionPills">
+            <button class="pill active" data-mind-tab="overview">Mind &amp; Stats</button>
+            <button class="pill" data-mind-tab="gear">Gear, Bag &amp; Bank</button>
+            <button class="pill" data-mind-tab="social">Memories &amp; Social</button>
+          </div>
           <div id="agentInspectorBody" class="list">
-            <div class="card"><div class="card-sub">Click any autonomous inhabitant above to inspect live stats, skills, gear, bag, bank, thought traces, traits, memories, and relationships.</div></div>
+            <div class="card"><div class="card-sub">Select an autonomous resident above to inspect thoughts, skills, gear, inventory, bank, traits, and memories.</div></div>
           </div>
         </div>
       </div>
 
-      <!-- TAB 3: VILLAGE NOTICE BOARD CHRONICLE -->
+      <!-- TAB 3: VILLAGE NOTICE BOARD -->
       <div id="tab-chronicle" class="tab-pane">
         <div class="section grow">
-          <h2>Ashbrook Village Notice Board <span id="chronicleCount">0</span></h2>
+          <h2>Ashbrook Village Notice Board <span id="chronicleCount" class="badge">0</span></h2>
           <p class="card-sub" style="margin-bottom: 10px;">
-            Optional diegetic plaza chronicle. Inhabitants only see these tallies if they walk up and interact with the Village Notice Board at (18, 18).
+            Diegetic plaza chronicle. Inhabitants only see these tallies when they walk up and interact with the Village Notice Board at (18, 18).
           </p>
           <div id="chronicleList" class="list"></div>
         </div>
       </div>
 
-      <!-- TAB 4: INVISIBLE ADMIN QC, WORLD ASSETS, ITEM FORGE & SNAPSHOTS -->
-      <div id="tab-admin" class="tab-pane" style="overflow-y:auto;">
-        <!-- Snapshots -->
-        <div class="section">
-          <h2>Pre-Experiment Snapshots <button id="refreshSnapBtn" class="small">Refresh</button></h2>
-          <div class="form-row">
-            <input id="snapLabelInput" type="text" value="pre_experiment" placeholder="Snapshot label" style="flex:1;" />
-            <button id="createSnapBtn" class="primary">Take Snapshot</button>
+      <!-- TAB 4: ADMIN QC WORKSPACE -->
+      <div id="tab-admin" class="tab-pane">
+        <!-- Sticky Target Tile Bar (Shared across all Admin tools) -->
+        <div class="tile-strip">
+          <div class="tile-coords">
+            <span>TILE</span>
+            <input id="qcTileX" type="number" min="0" value="15" title="Target Tile X" />
+            <span>,</span>
+            <input id="qcTileY" type="number" min="0" value="15" title="Target Tile Y" />
           </div>
-          <div id="snapStatus" class="status-msg">Take a SQLite backup snapshot before spawning test items or NPCs.</div>
-          <div id="snapshotList" class="list" style="max-height: 110px; margin-top: 8px;"></div>
+          <div class="tile-strip-meta">
+            <span id="stealthIndicator" class="badge">pick tile</span>
+            <span id="selectedObjBadge" class="badge">empty</span>
+            <button id="stripRemoveObjBtn" class="small danger" style="display:none;" title="Remove world object at this tile">Remove</button>
+          </div>
         </div>
 
-        <!-- Stealth Item Spawner -->
-        <div class="section">
-          <h2>Invisible Item Drop (QC) <span id="stealthIndicator" class="badge">pick tile</span></h2>
-          <div class="form-grid">
-            <div class="form-field">
-              <label>Item</label>
-              <select id="spawnItemSelect"></select>
-            </div>
-            <div class="form-field">
-              <label>Quantity</label>
-              <input id="spawnItemQty" type="number" min="1" value="1" />
-            </div>
-            <div class="form-field">
-              <label>Tile X</label>
-              <input id="qcTileX" type="number" min="0" value="15" />
-            </div>
-            <div class="form-field">
-              <label>Tile Y</label>
-              <input id="qcTileY" type="number" min="0" value="15" />
-            </div>
-          </div>
-          <div class="form-row">
-            <input id="spawnItemQcTag" type="text" placeholder="Optional hidden QC tag (e.g. iron_axe_v1)" style="flex:1;" />
-          </div>
-          <div class="form-row" style="justify-content: space-between;">
-            <label style="font-size:11.5px; color:var(--muted); display:flex; align-items:center; gap:5px; cursor:pointer;">
-              <input type="checkbox" id="itemRequireStealth" checked /> Require out-of-sight stealth
-            </label>
-            <button id="spawnItemBtn" class="primary">Spawn Item</button>
-          </div>
-          <div id="itemSpawnStatus" class="status-msg">Spawned items appear 100% ordinary to inhabitants (§11.3).</div>
-          <div id="qcTrackList" class="list" style="max-height: 100px; margin-top: 8px;"></div>
+        <!-- Admin QC Sub-Navigation -->
+        <div class="sub-bar">
+          <button class="sub-btn active" data-admin-tab="place">Place</button>
+          <button class="sub-btn" data-admin-tab="items">Items</button>
+          <button class="sub-btn" data-admin-tab="assets">Assets</button>
+          <button class="sub-btn" data-admin-tab="npcs">NPCs</button>
+          <button class="sub-btn" data-admin-tab="snapshots">Snapshots</button>
         </div>
 
-        <!-- World Assets Placer (Trees, Ore Veins, Fishing Spots, Objects) -->
-        <div class="section">
-          <h2>World Assets (Nodes &amp; Objects) <span id="selectedObjBadge" class="badge">empty tile</span></h2>
-          <div class="form-grid">
-            <div class="form-field">
-              <label>Asset Kind</label>
-              <select id="addObjKind">
-                <option value="copper_rock">Copper Vein (Mining)</option>
-                <option value="tin_rock">Tin Vein (Mining)</option>
-                <option value="tree">Pine Tree (Woodcutting)</option>
-                <option value="oak_tree">Oak Tree (WC 15)</option>
-                <option value="fishing_spot">Fishing Spot (Fishing)</option>
-                <option value="bank_chest">Bank Chest</option>
-                <option value="anvil">Anvil</option>
-                <option value="furnace">Furnace</option>
-                <option value="signpost">Signpost</option>
-                <option value="lantern">Village Lantern</option>
-              </select>
+        <!-- ADMIN SUB-TAB 1: QUICK PLACE & STEALTH QC -->
+        <div id="admin-place" class="sub-pane active">
+          <!-- Place World Asset -->
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Place World Asset</span>
+              <button class="small ghost" onclick="switchAdminTab('assets')">+ New Asset Type →</button>
             </div>
-            <div class="form-field">
-              <label>Custom Name (optional)</label>
-              <input id="addObjName" type="text" placeholder="default preset name" />
-            </div>
-          </div>
-          <div class="form-row" style="justify-content: space-between;">
-            <button id="addObjBtn" class="primary">Place at (X, Y)</button>
-            <button id="removeObjAtTileBtn" class="danger" disabled>Remove Object at Tile</button>
-          </div>
-          <div id="objAdminStatus" class="status-msg">Click any map tile to place a new node or remove an existing object.</div>
-        </div>
-
-        <!-- Item Forge (Create / Edit Weapons, Tools, Armor, Food with Stats) -->
-        <div class="section">
-          <h2>Item Forge (Stats &amp; Custom Gear)</h2>
-          <div class="form-grid">
-            <div class="form-field">
-              <label>Item ID (slug)</label>
-              <input id="forgeItemId" type="text" placeholder="e.g. steel_sword" />
-            </div>
-            <div class="form-field">
-              <label>Display Name</label>
-              <input id="forgeItemName" type="text" placeholder="e.g. Steel Sword" />
-            </div>
-            <div class="form-field">
-              <label>Category</label>
-              <select id="forgeItemCategory">
-                <option value="weapon">weapon</option>
-                <option value="tool">tool</option>
-                <option value="armor">armor</option>
-                <option value="food">food</option>
-                <option value="resource">resource</option>
-                <option value="misc">misc</option>
-              </select>
-            </div>
-            <div class="form-field">
-              <label>Equip Slot</label>
-              <select id="forgeItemSlot">
-                <option value="weapon">weapon</option>
-                <option value="shield">shield</option>
-                <option value="armor">armor</option>
-                <option value="">none (not equippable)</option>
-              </select>
-            </div>
-            <div class="form-field">
-              <label>Attack Bonus</label>
-              <input id="forgeItemAtk" type="number" value="12" />
-            </div>
-            <div class="form-field">
-              <label>Strength Bonus</label>
-              <input id="forgeItemStr" type="number" value="11" />
-            </div>
-            <div class="form-field">
-              <label>Defense Bonus</label>
-              <input id="forgeItemDef" type="number" value="0" />
-            </div>
-            <div class="form-field">
-              <label>Speed (ticks)</label>
-              <input id="forgeItemSpd" type="number" min="1" max="20" value="4" />
-            </div>
-            <div class="form-field">
-              <label>Tool Tag</label>
-              <select id="forgeItemToolTag">
-                <option value="">none</option>
-                <option value="axe">axe</option>
-                <option value="pickaxe">pickaxe</option>
-                <option value="fishing_net">fishing_net</option>
-              </select>
-            </div>
-            <div class="form-field">
-              <label>Tool Tier / Heal HP</label>
-              <div style="display:flex;gap:4px;">
-                <input id="forgeItemTier" type="number" min="0" max="10" value="0" title="Tool Tier" style="width:50%;" />
-                <input id="forgeItemHeal" type="number" min="0" max="500" value="0" title="Heal HP" style="width:50%;" />
+            <div class="form-grid">
+              <div class="form-field span-2">
+                <label>Asset Type (from Asset Library)</label>
+                <select id="addObjKind"></select>
+              </div>
+              <div class="form-field span-2">
+                <label>Custom Name Override (optional)</label>
+                <input id="addObjName" type="text" placeholder="Leave blank for library default name" />
               </div>
             </div>
-            <div class="form-field">
-              <label>Req Skill</label>
-              <select id="forgeItemReqSkill">
-                <option value="">none</option>
-                <option value="attack">attack</option>
-                <option value="defense">defense</option>
-                <option value="woodcutting">woodcutting</option>
-                <option value="mining">mining</option>
-                <option value="fishing">fishing</option>
-              </select>
+            <div class="form-row" style="justify-content: space-between;">
+              <label class="check-label" title="Permanent spots save to SQLite and regrow after depletion. Uncheck for a temporary one-shot spot that vanishes when depleted.">
+                <input type="checkbox" id="addObjPermanent" checked /> Permanent spot (persists &amp; respawns)
+              </label>
             </div>
-            <div class="form-field">
-              <label>Req Level</label>
-              <input id="forgeItemReqLvl" type="number" min="1" max="99" value="1" />
+            <div class="form-row">
+              <button id="addObjBtn" class="primary" style="flex:1;">Place at Target Tile</button>
+              <button id="removeObjAtTileBtn" class="danger" disabled>Remove at Tile</button>
             </div>
+            <div id="objAdminStatus" class="status-msg">Click any map tile to place a permanent ore/tree/structure or remove an existing object.</div>
           </div>
-          <div class="form-row">
-            <input id="forgeItemDesc" type="text" placeholder="Item description shown on inspect/hover" style="flex:1;" />
-            <button id="forgeSaveBtn" class="primary">Save Item</button>
+
+          <!-- Spawn NPC from NPC Library -->
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Spawn NPC from Library</span>
+              <button class="small ghost" onclick="switchAdminTab('npcs')">Manage NPC Types →</button>
+            </div>
+            <div class="form-grid">
+              <div class="form-field span-2">
+                <label>NPC Type</label>
+                <select id="quickSpawnNpcType"></select>
+              </div>
+            </div>
+            <div id="quickSpawnNpcPreview" class="preview-box">
+              <div class="card-sub">Select an NPC type to inspect its stats &amp; drop table.</div>
+            </div>
+            <div class="form-grid">
+              <div class="form-field">
+                <label>Custom Name (optional)</label>
+                <input id="quickSpawnNpcName" type="text" placeholder="Type default" />
+              </div>
+              <div class="form-field">
+                <label>Respawn Ticks (0 = one-shot)</label>
+                <input id="quickSpawnNpcRespawn" type="number" min="0" max="10000" placeholder="Type default" />
+              </div>
+            </div>
+            <div class="form-row" style="justify-content: space-between;">
+              <label class="check-label">
+                <input type="checkbox" id="quickSpawnNpcStealth" /> Require stealth
+              </label>
+              <button id="quickSpawnNpcBtn" class="primary">Spawn NPC at Tile</button>
+            </div>
+            <div id="npcSpawnStatus" class="status-msg">Spawns using the selected NPC type's stats, behavior, and drop table.</div>
           </div>
-          <div id="forgeStatus" class="status-msg">Created/edited items immediately sync to all clients &amp; spawners.</div>
-          <div id="forgeCatalogList" class="list" style="max-height: 140px; margin-top: 8px;"></div>
+
+          <!-- Stealth Ground Item Drop -->
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Invisible Ground Item (QC)</span>
+            </div>
+            <div class="form-grid">
+              <div class="form-field span-2">
+                <label>Item</label>
+                <select id="spawnItemSelect"></select>
+              </div>
+              <div class="form-field">
+                <label>Quantity</label>
+                <input id="spawnItemQty" type="number" min="1" value="1" />
+              </div>
+              <div class="form-field">
+                <label>Hidden QC Tag</label>
+                <input id="spawnItemQcTag" type="text" placeholder="e.g. iron_axe_v1" />
+              </div>
+            </div>
+            <div class="form-row" style="justify-content: space-between;">
+              <label class="check-label">
+                <input type="checkbox" id="itemRequireStealth" checked /> Require out-of-sight stealth
+              </label>
+              <button id="spawnItemBtn" class="primary">Drop Item</button>
+            </div>
+            <div id="itemSpawnStatus" class="status-msg">Spawned items appear 100% ordinary to inhabitants (§11.3).</div>
+            <div id="qcTrackList" class="list" style="max-height: 110px;"></div>
+          </div>
         </div>
 
-        <!-- On-Demand NPC Spawner & Remover -->
-        <div class="section">
-          <h2>NPC Manager (Add &amp; Remove)</h2>
-          <div class="form-grid">
-            <div class="form-field">
-              <label>Template</label>
-              <select id="spawnNpcTemplate">
-                <option value="goblin">goblin</option>
-                <option value="cow">cow</option>
-                <option value="guard">guard</option>
-                <option value="shopkeeper">shopkeeper</option>
-              </select>
+        <!-- ADMIN SUB-TAB 2: ITEM FORGE & LIBRARY -->
+        <div id="admin-items" class="sub-pane">
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Item Forge</span>
+              <button id="forgeItemResetBtn" class="small">+ New Item</button>
             </div>
-            <div class="form-field">
-              <label>Custom Name (optional)</label>
-              <input id="spawnNpcName" type="text" placeholder="e.g. Ironclad Raider" />
+            <div class="form-grid">
+              <div class="form-field">
+                <label>Item ID (slug)</label>
+                <input id="forgeItemId" type="text" placeholder="e.g. willow_logs" />
+              </div>
+              <div class="form-field">
+                <label>Display Name</label>
+                <input id="forgeItemName" type="text" placeholder="e.g. Willow Logs" />
+              </div>
+              <div class="form-field">
+                <label>Category</label>
+                <select id="forgeItemCategory">
+                  <option value="weapon">weapon</option>
+                  <option value="tool">tool</option>
+                  <option value="armor">armor</option>
+                  <option value="food">food</option>
+                  <option value="resource">resource</option>
+                  <option value="misc">misc</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label>Equip Slot</label>
+                <select id="forgeItemSlot">
+                  <option value="">none (not equippable)</option>
+                  <option value="weapon">weapon</option>
+                  <option value="shield">shield</option>
+                  <option value="armor">armor</option>
+                </select>
+              </div>
             </div>
-            <div class="form-field">
-              <label>Max HP</label>
-              <input id="spawnNpcHp" type="number" min="1" placeholder="template default" />
+            <div class="form-grid-3">
+              <div class="form-field">
+                <label>Atk Bonus</label>
+                <input id="forgeItemAtk" type="number" value="0" />
+              </div>
+              <div class="form-field">
+                <label>Str Bonus</label>
+                <input id="forgeItemStr" type="number" value="0" />
+              </div>
+              <div class="form-field">
+                <label>Def Bonus</label>
+                <input id="forgeItemDef" type="number" value="0" />
+              </div>
+              <div class="form-field">
+                <label>Speed (t)</label>
+                <input id="forgeItemSpd" type="number" min="1" max="20" value="4" />
+              </div>
+              <div class="form-field">
+                <label>Tool Tier</label>
+                <input id="forgeItemTier" type="number" min="0" max="10" value="0" />
+              </div>
+              <div class="form-field">
+                <label>Heal HP</label>
+                <input id="forgeItemHeal" type="number" min="0" max="500" value="0" />
+              </div>
             </div>
-            <div class="form-field">
-              <label>Max Hit</label>
-              <input id="spawnNpcMaxHit" type="number" min="1" placeholder="template default" />
+            <div class="form-grid-3">
+              <div class="form-field">
+                <label>Tool Tag</label>
+                <select id="forgeItemToolTag">
+                  <option value="">none</option>
+                  <option value="axe">axe</option>
+                  <option value="pickaxe">pickaxe</option>
+                  <option value="fishing_net">fishing_net</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label>Req Skill</label>
+                <select id="forgeItemReqSkill">
+                  <option value="">none</option>
+                  <option value="attack">attack</option>
+                  <option value="defense">defense</option>
+                  <option value="woodcutting">woodcutting</option>
+                  <option value="mining">mining</option>
+                  <option value="fishing">fishing</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label>Req Level</label>
+                <input id="forgeItemReqLvl" type="number" min="1" max="99" value="1" />
+              </div>
             </div>
-            <div class="form-field">
-              <label>Attack Lvl</label>
-              <input id="spawnNpcAtk" type="number" min="1" placeholder="template default" />
+            <div class="form-grid">
+              <div class="form-field">
+                <label>Coin Value</label>
+                <input id="forgeItemValue" type="number" min="0" value="10" />
+              </div>
+              <div class="form-field" style="justify-content: flex-end;">
+                <label class="check-label" style="padding: 5px 0;">
+                  <input type="checkbox" id="forgeItemStackable" /> Stackable
+                </label>
+              </div>
+              <div class="form-field span-2">
+                <label>Description</label>
+                <input id="forgeItemDesc" type="text" placeholder="Shown on inspect / hover" />
+              </div>
             </div>
-            <div class="form-field">
-              <label>Defense Lvl</label>
-              <input id="spawnNpcDef" type="number" min="1" placeholder="template default" />
+            <div class="form-row" style="justify-content: flex-end;">
+              <button id="forgeSaveBtn" class="primary">Save Item to Library</button>
+            </div>
+            <div id="forgeStatus" class="status-msg">Saved items immediately appear in Drop Tables, Asset Yields, and Item Spawners.</div>
+          </div>
+
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Item Library <span id="itemLibCount" class="badge">0</span></span>
+            </div>
+            <input id="itemLibSearch" class="search-input" type="text" placeholder="Filter items by name, id, or category..." />
+            <div id="forgeCatalogList" class="list" style="max-height: 290px;"></div>
+          </div>
+        </div>
+
+        <!-- ADMIN SUB-TAB 3: ASSET FORGE & LIBRARY (TREES, ORES, FISHING, STRUCTURES) -->
+        <div id="admin-assets" class="sub-pane">
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Asset Forge</span>
+              <div class="pill-row">
+                <button class="small" onclick="presetAssetForm('tree')">+ Tree</button>
+                <button class="small" onclick="presetAssetForm('ore')">+ Ore</button>
+                <button class="small" onclick="presetAssetForm('fishing')">+ Fishing</button>
+                <button class="small" onclick="presetAssetForm('structure')">+ Structure</button>
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="form-field">
+                <label>Asset ID (slug)</label>
+                <input id="assetForgeKind" type="text" placeholder="e.g. willow_tree" />
+              </div>
+              <div class="form-field">
+                <label>Display Name</label>
+                <input id="assetForgeName" type="text" placeholder="e.g. Willow Tree" />
+              </div>
+              <div class="form-field">
+                <label>Category</label>
+                <select id="assetForgeCategory">
+                  <option value="tree">Tree (Woodcutting)</option>
+                  <option value="ore">Ore Vein (Mining)</option>
+                  <option value="fishing">Fishing Spot (Fishing)</option>
+                  <option value="structure">Structure / Landmark</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label>Map Color</label>
+                <input id="assetForgeColor" type="color" value="#2d6a4f" />
+              </div>
+            </div>
+
+            <!-- Gatherable Resource Settings -->
+            <div id="assetGatherFields" style="display:flex;flex-direction:column;gap:7px;">
+              <div class="form-grid-3">
+                <div class="form-field">
+                  <label>Skill</label>
+                  <select id="assetForgeSkill">
+                    <option value="woodcutting">woodcutting</option>
+                    <option value="mining">mining</option>
+                    <option value="fishing">fishing</option>
+                    <option value="">none</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label>Req Level</label>
+                  <input id="assetForgeReqLvl" type="number" min="1" max="99" value="1" />
+                </div>
+                <div class="form-field">
+                  <label>Tool Tag</label>
+                  <select id="assetForgeTool">
+                    <option value="axe">axe</option>
+                    <option value="pickaxe">pickaxe</option>
+                    <option value="fishing_net">fishing_net</option>
+                    <option value="">none</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label>Yield Item (from Item Forge)</label>
+                  <select id="assetForgeYield"></select>
+                </div>
+                <div class="form-field">
+                  <label>Depleted Name</label>
+                  <input id="assetForgeDepletedName" type="text" placeholder="e.g. Willow Stump" />
+                </div>
+              </div>
+              <div class="form-grid-3">
+                <div class="form-field">
+                  <label>XP</label>
+                  <input id="assetForgeXp" type="number" min="0" value="35" />
+                </div>
+                <div class="form-field">
+                  <label>Deplete %</label>
+                  <input id="assetForgeDeplete" type="number" min="0" max="100" value="30" />
+                </div>
+                <div class="form-field">
+                  <label>Respawn (t)</label>
+                  <input id="assetForgeRespawn" type="number" min="1" max="10000" value="30" />
+                </div>
+                <div class="form-field">
+                  <label>Cycle (t)</label>
+                  <input id="assetForgeCycle" type="number" min="1" max="20" value="3" />
+                </div>
+                <div class="form-field">
+                  <label>Success %</label>
+                  <input id="assetForgeSuccess" type="number" min="5" max="100" value="42" />
+                </div>
+                <div class="form-field">
+                  <label>Range</label>
+                  <input id="assetForgeRange" type="number" min="1" max="5" value="1" />
+                </div>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div class="form-field span-2">
+                <label>Description</label>
+                <input id="assetForgeDesc" type="text" placeholder="Shown when inhabitants inspect this asset" />
+              </div>
+            </div>
+            <div class="form-row" style="justify-content: space-between;">
+              <label class="check-label">
+                <input type="checkbox" id="assetForgeBlocks" checked /> Blocks movement
+              </label>
+              <button id="assetForgeSaveBtn" class="primary">Save Asset Type</button>
+            </div>
+            <div id="assetForgeStatus" class="status-msg">Create custom tree types, ore veins, fishing spots, or structures and place them anywhere.</div>
+          </div>
+
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Asset Library <span id="assetLibCount" class="badge">0</span></span>
+              <label class="check-label" style="font-size:10.5px;" title="Controls whether clicking 'Place' on a library card creates a permanent or temporary spot">
+                <input type="checkbox" id="assetLibPermanent" checked /> Permanent spot
+              </label>
+            </div>
+            <div class="pill-row" id="assetCatPills">
+              <button class="pill active" data-asset-cat="all">All</button>
+              <button class="pill" data-asset-cat="tree">Trees</button>
+              <button class="pill" data-asset-cat="ore">Ores</button>
+              <button class="pill" data-asset-cat="fishing">Fishing</button>
+              <button class="pill" data-asset-cat="structure">Structures</button>
+            </div>
+            <input id="assetLibSearch" class="search-input" type="text" placeholder="Filter assets..." />
+            <div id="assetCatalogList" class="list" style="max-height: 290px;"></div>
+          </div>
+        </div>
+
+        <!-- ADMIN SUB-TAB 4: NPC FORGE, LIBRARY & DROP TABLES -->
+        <div id="admin-npcs" class="sub-pane">
+          <div class="pill-row" id="npcViewPills">
+            <button class="pill active" data-npc-view="types">NPC Library &amp; Forge</button>
+            <button class="pill" data-npc-view="live">Live World NPCs (<span id="liveNpcPillCount">0</span>)</button>
+          </div>
+
+          <!-- NPC TYPES LIBRARY & FORGE VIEW -->
+          <div id="npcViewTypes" style="display:flex;flex-direction:column;gap:12px;">
+            <div class="panel-box">
+              <div class="panel-box-header">
+                <span class="panel-box-title">NPC Type Forge</span>
+                <button id="npcTypeResetBtn" class="small">+ New NPC Type</button>
+              </div>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label>Type ID (slug)</label>
+                  <input id="npcTypeId" type="text" placeholder="e.g. timber_wolf" />
+                </div>
+                <div class="form-field">
+                  <label>Display Name</label>
+                  <input id="npcTypeName" type="text" placeholder="e.g. Timber Wolf" />
+                </div>
+                <div class="form-field">
+                  <label>Visual Role / Style</label>
+                  <input id="npcTypeRole" type="text" placeholder="e.g. wolf, goblin, guard" />
+                </div>
+                <div class="form-field">
+                  <label>Map Color</label>
+                  <input id="npcTypeColor" type="color" value="#f97316" />
+                </div>
+              </div>
+              <div class="form-grid-3">
+                <div class="form-field">
+                  <label>Max HP</label>
+                  <input id="npcTypeHp" type="number" min="1" max="10000" value="14" />
+                </div>
+                <div class="form-field">
+                  <label>Attack Lvl</label>
+                  <input id="npcTypeAtk" type="number" min="1" max="99" value="5" />
+                </div>
+                <div class="form-field">
+                  <label>Defense Lvl</label>
+                  <input id="npcTypeDef" type="number" min="1" max="99" value="4" />
+                </div>
+                <div class="form-field">
+                  <label>Max Hit</label>
+                  <input id="npcTypeMaxHit" type="number" min="1" max="500" value="3" />
+                </div>
+                <div class="form-field">
+                  <label>Speed (t)</label>
+                  <input id="npcTypeSpeed" type="number" min="1" max="30" value="4" />
+                </div>
+                <div class="form-field">
+                  <label>Respawn (t)</label>
+                  <input id="npcTypeRespawn" type="number" min="0" max="10000" value="35" />
+                </div>
+              </div>
+              <div class="form-grid-3">
+                <div class="form-field">
+                  <label>Behavior</label>
+                  <select id="npcTypeBehavior">
+                    <option value="wander">wander</option>
+                    <option value="stationary">stationary</option>
+                    <option value="patrol">patrol</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label>Wander Rad</label>
+                  <input id="npcTypeWanderRad" type="number" min="0" max="15" value="3" />
+                </div>
+                <div class="form-field">
+                  <label>Aggro Rad</label>
+                  <input id="npcTypeAggroRad" type="number" min="1" max="15" value="3" />
+                </div>
+              </div>
+              <div class="form-row" style="gap: 14px;">
+                <label class="check-label"><input type="checkbox" id="npcTypeCombat" checked /> Combat capable</label>
+                <label class="check-label"><input type="checkbox" id="npcTypeAggressive" /> Aggressive</label>
+              </div>
+              <div class="form-field">
+                <label>Description</label>
+                <input id="npcTypeDesc" type="text" placeholder="Inspect description for this NPC type" />
+              </div>
+
+              <!-- Drop Table Editor for NPC Type -->
+              <div class="drop-builder">
+                <div class="panel-box-header">
+                  <span class="panel-box-title" style="font-size:10.5px;">Drop Table</span>
+                  <span id="npcTypeDropsCount" class="badge">0 drops</span>
+                </div>
+                <div id="npcTypeDropsList" style="display:flex;flex-direction:column;gap:4px;"></div>
+                <div class="drop-add-grid">
+                  <select id="npcTypeDropItem"></select>
+                  <input id="npcTypeDropMin" type="number" min="1" value="1" title="Min Qty" placeholder="Min" />
+                  <input id="npcTypeDropMax" type="number" min="1" value="1" title="Max Qty" placeholder="Max" />
+                  <input id="npcTypeDropChance" type="number" min="1" max="100" value="100" title="Drop Chance %" placeholder="%" />
+                  <button id="npcTypeAddDropBtn" class="small primary" type="button">+ Add</button>
+                </div>
+              </div>
+
+              <div class="form-row" style="justify-content: space-between;">
+                <label class="check-label" title="Immediately updates stats and drop tables on all existing live NPCs of this type">
+                  <input type="checkbox" id="npcTypeApplyLive" checked /> Sync to live NPCs of this type
+                </label>
+                <button id="npcTypeSaveBtn" class="primary">Save NPC Type</button>
+              </div>
+              <div id="npcTypeStatus" class="status-msg">Build reusable NPC types with custom stats, levels, colors, and drop tables.</div>
+            </div>
+
+            <div class="panel-box">
+              <div class="panel-box-header">
+                <span class="panel-box-title">NPC Type Library <span id="npcLibCount" class="badge">0</span></span>
+              </div>
+              <input id="npcLibSearch" class="search-input" type="text" placeholder="Filter NPC types..." />
+              <div id="npcCatalogList" class="list" style="max-height: 320px;"></div>
             </div>
           </div>
-          <div class="form-row" style="justify-content: space-between;">
-            <label style="font-size:11.5px; color:var(--muted); display:flex; align-items:center; gap:5px; cursor:pointer;">
-              <input type="checkbox" id="npcAggressive" /> Aggressive
-            </label>
-            <label style="font-size:11.5px; color:var(--muted); display:flex; align-items:center; gap:5px; cursor:pointer;">
-              <input type="checkbox" id="npcRequireStealth" /> Require stealth
-            </label>
-            <button id="spawnNpcBtn" class="primary">Spawn NPC</button>
+
+          <!-- LIVE WORLD NPCS & DROP TABLE EDITOR VIEW -->
+          <div id="npcViewLive" style="display:none;flex-direction:column;gap:12px;">
+            <div id="liveNpcEditorBox" class="panel-box" style="display:none;">
+              <div class="panel-box-header">
+                <span class="panel-box-title">Edit Live NPC <span id="editLiveNpcIdBadge" class="badge info"></span></span>
+                <button id="closeLiveNpcEditorBtn" class="small ghost">Close</button>
+              </div>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label>Name</label>
+                  <input id="editLiveNpcName" type="text" />
+                </div>
+                <div class="form-field">
+                  <label>Map Color</label>
+                  <input id="editLiveNpcColor" type="color" value="#84cc16" />
+                </div>
+              </div>
+              <div class="form-grid-3">
+                <div class="form-field">
+                  <label>Max HP</label>
+                  <input id="editLiveNpcHp" type="number" min="1" max="10000" />
+                </div>
+                <div class="form-field">
+                  <label>Attack Lvl</label>
+                  <input id="editLiveNpcAtk" type="number" min="1" max="99" />
+                </div>
+                <div class="form-field">
+                  <label>Defense Lvl</label>
+                  <input id="editLiveNpcDef" type="number" min="1" max="99" />
+                </div>
+                <div class="form-field">
+                  <label>Max Hit</label>
+                  <input id="editLiveNpcMaxHit" type="number" min="1" max="500" />
+                </div>
+                <div class="form-field">
+                  <label>Speed (t)</label>
+                  <input id="editLiveNpcSpeed" type="number" min="1" max="30" />
+                </div>
+                <div class="form-field">
+                  <label>Respawn (t)</label>
+                  <input id="editLiveNpcRespawn" type="number" min="0" max="10000" />
+                </div>
+              </div>
+              <div class="form-row" style="gap: 14px;">
+                <label class="check-label"><input type="checkbox" id="editLiveNpcCombat" /> Combat capable</label>
+                <label class="check-label"><input type="checkbox" id="editLiveNpcAggressive" /> Aggressive</label>
+              </div>
+
+              <div class="drop-builder">
+                <div class="panel-box-header">
+                  <span class="panel-box-title" style="font-size:10.5px;">Live NPC Drop Table</span>
+                  <span id="liveNpcDropsCount" class="badge">0 drops</span>
+                </div>
+                <div id="liveNpcDropsList" style="display:flex;flex-direction:column;gap:4px;"></div>
+                <div class="drop-add-grid">
+                  <select id="liveNpcDropItem"></select>
+                  <input id="liveNpcDropMin" type="number" min="1" value="1" title="Min Qty" />
+                  <input id="liveNpcDropMax" type="number" min="1" value="1" title="Max Qty" />
+                  <input id="liveNpcDropChance" type="number" min="1" max="100" value="100" title="Chance %" />
+                  <button id="liveNpcAddDropBtn" class="small primary" type="button">+ Add</button>
+                </div>
+              </div>
+
+              <div class="form-row" style="justify-content: flex-end;">
+                <button id="saveLiveNpcBtn" class="primary">Save Live NPC Changes</button>
+              </div>
+              <div id="liveNpcStatus" class="status-msg">Changes apply immediately and persist across checkpoints.</div>
+            </div>
+
+            <div class="panel-box">
+              <div class="panel-box-header">
+                <span class="panel-box-title">Active World NPCs</span>
+              </div>
+              <div id="adminNpcList" class="list" style="max-height: 440px;"></div>
+            </div>
           </div>
-          <div id="npcSpawnStatus" class="status-msg">Uses Tile (X, Y) above. Remove any active NPC below:</div>
-          <div id="adminNpcList" class="list" style="max-height: 130px; margin-top: 8px;"></div>
+        </div>
+
+        <!-- ADMIN SUB-TAB 5: SNAPSHOTS -->
+        <div id="admin-snapshots" class="sub-pane">
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Pre-Experiment Snapshots</span>
+              <button id="refreshSnapBtn" class="small">Refresh</button>
+            </div>
+            <div class="form-row">
+              <input id="snapLabelInput" type="text" value="pre_experiment" placeholder="Snapshot label" style="flex:1;" />
+              <button id="createSnapBtn" class="primary">Take Snapshot</button>
+            </div>
+            <div id="snapStatus" class="status-msg">Take a consistent SQLite backup before running experiments or major world edits.</div>
+          </div>
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Saved Snapshots</span>
+            </div>
+            <div id="snapshotList" class="list" style="max-height: 420px;"></div>
+          </div>
         </div>
       </div>
     </aside>
@@ -617,84 +1368,124 @@
       borderlands: { fill: 'rgba(251, 146, 60, 0.04)', stroke: 'rgba(251, 146, 60, 0.55)' },
     };
 
-    const canvas = document.getElementById('mapCanvas');
+    const $ = (id) => document.getElementById(id);
+    const esc = (s) => String(s ?? '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+    const canvas = $('mapCanvas');
     const ctx = canvas.getContext('2d');
-    const statusBadge = document.getElementById('statusBadge');
-    const worldTimeEl = document.getElementById('worldTime');
-    const tickNumEl = document.getElementById('tickNum');
-    const clientCountEl = document.getElementById('clientCount');
-    const lootCountEl = document.getElementById('lootCount');
-    const togglePauseBtn = document.getElementById('togglePauseBtn');
-    const timeScaleSelect = document.getElementById('timeScaleSelect');
-    const checkpointBtn = document.getElementById('checkpointBtn');
-    const inhabitantListEl = document.getElementById('inhabitantList');
-    const inhabitantCountEl = document.getElementById('inhabitantCount');
-    const npcListEl = document.getElementById('npcList');
-    const npcCountEl = document.getElementById('npcCount');
-    const eventListEl = document.getElementById('eventList');
-    const eventCountEl = document.getElementById('eventCount');
-    const chronicleListEl = document.getElementById('chronicleList');
-    const chronicleCountEl = document.getElementById('chronicleCount');
-    const hoverInfoEl = document.getElementById('hoverInfo');
-    const showZonesToggle = document.getElementById('showZonesToggle');
-    const showSightToggle = document.getElementById('showSightToggle');
-    const selectedTileBadge = document.getElementById('selectedTileBadge');
-    const stealthIndicator = document.getElementById('stealthIndicator');
-
-    const qcTileX = document.getElementById('qcTileX');
-    const qcTileY = document.getElementById('qcTileY');
-    const spawnItemSelect = document.getElementById('spawnItemSelect');
-    const spawnItemQty = document.getElementById('spawnItemQty');
-    const spawnItemQcTag = document.getElementById('spawnItemQcTag');
-    const itemRequireStealth = document.getElementById('itemRequireStealth');
-    const itemSpawnStatus = document.getElementById('itemSpawnStatus');
-    const qcTrackList = document.getElementById('qcTrackList');
-
-    const spawnNpcTemplate = document.getElementById('spawnNpcTemplate');
-    const spawnNpcName = document.getElementById('spawnNpcName');
-    const spawnNpcHp = document.getElementById('spawnNpcHp');
-    const spawnNpcMaxHit = document.getElementById('spawnNpcMaxHit');
-    const spawnNpcAtk = document.getElementById('spawnNpcAtk');
-    const spawnNpcDef = document.getElementById('spawnNpcDef');
-    const npcAggressive = document.getElementById('npcAggressive');
-    const npcRequireStealth = document.getElementById('npcRequireStealth');
-    const npcSpawnStatus = document.getElementById('npcSpawnStatus');
-
-    const aiCountEl = document.getElementById('aiCount');
-    const llmProviderBadge = document.getElementById('llmProviderBadge');
-    const llmMetricsLine = document.getElementById('llmMetricsLine');
-    const agentSummaryCount = document.getElementById('agentSummaryCount');
-    const agentSummaryList = document.getElementById('agentSummaryList');
-    const inspectorNameBadge = document.getElementById('inspectorNameBadge');
-    const agentInspectorBody = document.getElementById('agentInspectorBody');
-
-    const snapLabelInput = document.getElementById('snapLabelInput');
-    const snapStatus = document.getElementById('snapStatus');
-    const snapshotList = document.getElementById('snapshotList');
+    const qcTileX = $('qcTileX');
+    const qcTileY = $('qcTileY');
 
     let state = null;
     let hoverTile = null;
     let selectedTile = null;
     let selectedAgentId = null;
-    let catalogPopulated = false;
+    let activeMindTab = 'overview';
+    let lastAgentInspectorData = null;
     let lastAgentsPollAt = 0;
 
-    // Sidebar tab switching
+    let lastItemHash = '';
+    let lastAssetHash = '';
+    let lastNpcHash = '';
+    let assetCatFilter = 'all';
+
+    // Interactive drop table states
+    let npcTypeDrops = [];
+    let editingLiveNpcId = null;
+    let liveNpcDrops = [];
+
+    // ------------------------------------------------------------------
+    // Navigation: Main Tabs, Live Sub-Filter, AI Mind Pills, Admin Sub-Tabs
+    // ------------------------------------------------------------------
+    function switchMainTab(tabName) {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
+      document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === `tab-${tabName}`));
+      if (tabName === 'admin') {
+        loadSnapshots();
+        refreshStealthCheck();
+      } else if (tabName === 'minds') {
+        loadAgentsPanel();
+      }
+    }
     document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => switchMainTab(btn.dataset.tab));
+    });
+
+    window.switchAdminTab = (subName) => {
+      document.querySelectorAll('[data-admin-tab]').forEach(b => b.classList.toggle('active', b.dataset.adminTab === subName));
+      document.querySelectorAll('#tab-admin .sub-pane').forEach(p => p.classList.toggle('active', p.id === `admin-${subName}`));
+      if (subName === 'snapshots') loadSnapshots();
+    };
+    document.querySelectorAll('[data-admin-tab]').forEach(btn => {
+      btn.addEventListener('click', () => switchAdminTab(btn.dataset.adminTab));
+    });
+
+    // Live tab filter
+    document.querySelectorAll('[data-live-filter]').forEach(btn => {
       btn.addEventListener('click', () => {
-        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-        document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
-        btn.classList.add('active');
-        document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
-        if (btn.dataset.tab === 'admin') {
-          loadSnapshots();
-          refreshStealthCheck();
-        } else if (btn.dataset.tab === 'minds') {
-          loadAgentsPanel();
+        const mode = btn.dataset.liveFilter;
+        document.querySelectorAll('[data-live-filter]').forEach(b => b.classList.toggle('active', b === btn));
+        const r = $('liveSecResidents');
+        const w = $('liveSecWorld');
+        const e = $('liveSecEvents');
+        if (mode === 'split') {
+          r.className = 'section capped'; r.style.maxHeight = '28%';
+          w.className = 'section capped'; w.style.maxHeight = '26%';
+          e.className = 'section grow';   e.style.maxHeight = '';
+        } else if (mode === 'residents') {
+          r.className = 'section grow';   r.style.maxHeight = '';
+          w.className = 'section hidden';
+          e.className = 'section hidden';
+        } else if (mode === 'world') {
+          r.className = 'section hidden';
+          w.className = 'section grow';   w.style.maxHeight = '';
+          e.className = 'section hidden';
+        } else {
+          r.className = 'section hidden';
+          w.className = 'section hidden';
+          e.className = 'section grow';   e.style.maxHeight = '';
         }
       });
     });
 
+    // AI Mind Inspector pills
+    document.querySelectorAll('#mindSectionPills .pill').forEach(btn => {
+      btn.addEventListener('click', () => {
+        activeMindTab = btn.dataset.mindTab;
+        document.querySelectorAll('#mindSectionPills .pill').forEach(b => b.classList.toggle('active', b === btn));
+        if (lastAgentInspectorData) renderAgentInspector(lastAgentInspectorData);
+      });
+    });
+
+    // NPCs sub-view pills (Types Library vs Live World NPCs)
+    function switchNpcSubView(view) {
+      document.querySelectorAll('#npcViewPills .pill').forEach(b => b.classList.toggle('active', b.dataset.npcView === view));
+      $('npcViewTypes').style.display = view === 'types' ? 'flex' : 'none';
+      $('npcViewLive').style.display = view === 'live' ? 'flex' : 'none';
+    }
+    document.querySelectorAll('#npcViewPills .pill').forEach(btn => {
+      btn.addEventListener('click', () => switchNpcSubView(btn.dataset.npcView));
+    });
+
+    // Asset category filter pills
+    document.querySelectorAll('#assetCatPills .pill').forEach(btn => {
+      btn.addEventListener('click', () => {
+        assetCatFilter = btn.dataset.assetCat;
+        document.querySelectorAll('#assetCatPills .pill').forEach(b => b.classList.toggle('active', b === btn));
+        renderAssetCatalogList();
+      });
+    });
+
+    // Search filters
+    $('itemLibSearch').addEventListener('input', () => renderItemCatalogList());
+    $('assetLibSearch').addEventListener('input', () => renderAssetCatalogList());
+    $('npcLibSearch').addEventListener('input', () => renderNpcCatalogList());
+
+    // ------------------------------------------------------------------
+    // Formatting Helpers
+    // ------------------------------------------------------------------
     function zoneAt(x, y) {
       if (!state || !state.security_zones) return { level: 'lawless', name: 'Wilds' };
       for (const z of state.security_zones) {
@@ -703,6 +1494,38 @@
       return { level: 'lawless', name: `Wilds of ${state.region_name}` };
     }
 
+    function itemDisplayName(itemId) {
+      const info = state && state.item_catalog && state.item_catalog[itemId];
+      return info ? info.name : itemId;
+    }
+
+    function formatItemStats(info) {
+      if (!info) return '';
+      const bits = [];
+      if (info.attack_bonus) bits.push(`Atk +${info.attack_bonus}`);
+      if (info.strength_bonus) bits.push(`Str +${info.strength_bonus}`);
+      if (info.defense_bonus) bits.push(`Def +${info.defense_bonus}`);
+      if (info.equip_slot === 'weapon' && info.speed_ticks) bits.push(`Spd ${info.speed_ticks}t`);
+      if (info.tool_tier && info.tool_tags && info.tool_tags.length) bits.push(`T${info.tool_tier} ${info.tool_tags.join('/')}`);
+      if (info.heal_hp) bits.push(`+${info.heal_hp} HP`);
+      if (info.req_skill && info.req_level > 1) bits.push(`Req ${info.req_skill} ${info.req_level}`);
+      if (info.stackable) bits.push('stackable');
+      return bits.join(' • ');
+    }
+
+    function formatDropChips(drops) {
+      if (!drops || drops.length === 0) return '<span class="chip">No drops</span>';
+      return drops.map(d => {
+        const nm = itemDisplayName(d.item_id);
+        const qty = d.min_qty === d.max_qty ? (d.min_qty > 1 ? `×${d.min_qty}` : '') : `×${d.min_qty}–${d.max_qty}`;
+        const pct = Math.round((Number(d.chance) || 0) * 100);
+        return `<span class="chip drop">${esc(nm)}${qty ? ' ' + qty : ''} (${pct}%)</span>`;
+      }).join('');
+    }
+
+    // ------------------------------------------------------------------
+    // Map Canvas Renderer (Supports Custom Asset & NPC Colors/Categories)
+    // ------------------------------------------------------------------
     function renderMap() {
       if (!state) return;
       const tilePx = canvas.width / state.width;
@@ -718,8 +1541,7 @@
         }
       }
 
-      // Security zone boundaries (draw outermost -> innermost)
-      if (showZonesToggle.checked && state.security_zones) {
+      if ($('showZonesToggle').checked && state.security_zones) {
         for (const z of [...state.security_zones].reverse()) {
           const st = ZONE_STYLES[z.level];
           if (!st) continue;
@@ -737,29 +1559,48 @@
         }
       }
 
-      // World objects (dimmed if depleted)
+      // World objects (supports custom trees, ores, fishing spots, structures)
       for (const obj of state.objects) {
         const cx = obj.x * tilePx + tilePx / 2;
         const cy = obj.y * tilePx + tilePx / 2;
+        const cat = obj.asset_category || (
+          obj.kind.includes('tree') ? 'tree' :
+          (obj.kind.includes('rock') || obj.kind.includes('ore') || obj.kind.includes('vein')) ? 'ore' :
+          obj.kind.includes('fish') ? 'fishing' : 'structure'
+        );
+        const col = obj.color || OBJ_COLORS[obj.kind] || '#d9a441';
+
         if (!obj.available) {
-          ctx.fillStyle = '#4b5563';
+          ctx.fillStyle = cat === 'tree' ? '#5c4028' : '#4b5563';
           ctx.beginPath();
           ctx.arc(cx, cy, tilePx * 0.24, 0, Math.PI * 2);
           ctx.fill();
           continue;
         }
-        ctx.fillStyle = OBJ_COLORS[obj.kind] || '#f59e0b';
-        if (obj.kind === 'tree' || obj.kind === 'oak_tree') {
+        if (cat === 'tree') {
+          ctx.fillStyle = col;
           ctx.beginPath();
           ctx.arc(cx, cy, tilePx * 0.42, 0, Math.PI * 2);
           ctx.fill();
-        } else if (obj.kind === 'fishing_spot') {
-          ctx.strokeStyle = '#7dd3fc';
+          ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        } else if (cat === 'ore') {
+          ctx.fillStyle = '#474d57';
+          ctx.beginPath();
+          ctx.arc(cx, cy, tilePx * 0.38, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = col;
+          ctx.fillRect(cx - tilePx * 0.2, cy - tilePx * 0.16, tilePx * 0.18, tilePx * 0.18);
+          ctx.fillRect(cx + tilePx * 0.04, cy + tilePx * 0.02, tilePx * 0.16, tilePx * 0.16);
+        } else if (cat === 'fishing') {
+          ctx.strokeStyle = col;
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.arc(cx, cy, tilePx * 0.32, 0, Math.PI * 2);
           ctx.stroke();
         } else {
+          ctx.fillStyle = col;
           ctx.fillRect(obj.x * tilePx + 3, obj.y * tilePx + 3, tilePx - 6, tilePx - 6);
         }
       }
@@ -768,7 +1609,7 @@
       for (const loot of (state.ground_loot || [])) {
         const cx = loot.x * tilePx + tilePx / 2;
         const cy = loot.y * tilePx + tilePx / 2;
-        ctx.fillStyle = loot.qc_tag ? '#c084fc' : (loot.is_public ? '#22d3ee' : '#f59e0b');
+        ctx.fillStyle = loot.qc_tag ? '#f472b6' : (loot.is_public ? '#22d3ee' : '#f59e0b');
         ctx.beginPath();
         ctx.moveTo(cx, cy - 5);
         ctx.lineTo(cx + 5, cy);
@@ -778,17 +1619,17 @@
         ctx.fill();
       }
 
-      // Inhabitant sightlines (Chebyshev 12-tile inspect square) for stealth QC placement
-      if (showSightToggle.checked) {
+      // Sightlines
+      if ($('showSightToggle').checked) {
         for (const ent of state.entities) {
           if (ent.kind === 'npc') continue;
           const sx = Math.max(0, ent.x - 12) * tilePx;
           const sy = Math.max(0, ent.y - 12) * tilePx;
           const ex = Math.min(state.width, ent.x + 13) * tilePx;
           const ey = Math.min(state.height, ent.y + 13) * tilePx;
-          ctx.fillStyle = 'rgba(192, 132, 252, 0.08)';
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
           ctx.fillRect(sx, sy, ex - sx, ey - sy);
-          ctx.strokeStyle = 'rgba(192, 132, 252, 0.45)';
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
           ctx.lineWidth = 1;
           ctx.strokeRect(sx, sy, ex - sx, ey - sy);
         }
@@ -820,7 +1661,7 @@
         const cx = ent.x * tilePx + tilePx / 2;
         const cy = ent.y * tilePx + tilePx / 2;
         const r = ent.kind === 'npc' ? tilePx * 0.32 : tilePx * 0.38;
-        ctx.fillStyle = ROLE_COLORS[ent.visual_role] || '#60a5fa';
+        ctx.fillStyle = (ent.kind === 'npc' && ent.color) ? ent.color : (ROLE_COLORS[ent.visual_role] || '#f97316');
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
         ctx.fill();
@@ -845,7 +1686,7 @@
         ctx.fillText(tag, cx, cy - r - (ent.hp < ent.max_hp ? 8 : 3));
       }
 
-      // Recent floating speech bubbles (within last 8 ticks)
+      // Floating speech bubbles
       const recentSpeech = (state.recent_events || []).filter(
         ev => ev.event_type === 'speech_said' && (state.tick - ev.tick) <= 8
       );
@@ -872,11 +1713,10 @@
       }
 
       if (selectedTile) {
-        ctx.strokeStyle = '#c084fc';
+        ctx.strokeStyle = '#38bdf8';
         ctx.lineWidth = 2.2;
         ctx.strokeRect(selectedTile.x * tilePx + 1, selectedTile.y * tilePx + 1, tilePx - 2, tilePx - 2);
       }
-
       if (hoverTile) {
         ctx.strokeStyle = '#facc15';
         ctx.lineWidth = 1.8;
@@ -884,224 +1724,437 @@
       }
     }
 
-    let lastCatalogHash = '';
-    const adminNpcListEl = document.getElementById('adminNpcList');
-    const selectedObjBadgeEl = document.getElementById('selectedObjBadge');
-    const removeObjAtTileBtn = document.getElementById('removeObjAtTileBtn');
-    const forgeCatalogListEl = document.getElementById('forgeCatalogList');
-
-    function formatItemStats(info) {
-      if (!info) return '';
-      const bits = [];
-      if (info.attack_bonus) bits.push(`Atk +${info.attack_bonus}`);
-      if (info.strength_bonus) bits.push(`Str +${info.strength_bonus}`);
-      if (info.defense_bonus) bits.push(`Def +${info.defense_bonus}`);
-      if (info.equip_slot === 'weapon' && info.speed_ticks) bits.push(`Spd ${info.speed_ticks}t`);
-      if (info.tool_tier && info.tool_tags && info.tool_tags.length) bits.push(`T${info.tool_tier} ${info.tool_tags.join('/')}`);
-      if (info.heal_hp) bits.push(`+${info.heal_hp} HP`);
-      if (info.req_skill && info.req_level > 1) bits.push(`Req ${info.req_skill} ${info.req_level}`);
-      return bits.join(' • ');
+    // ------------------------------------------------------------------
+    // Catalog Synchronizers (Items, Assets, NPC Types)
+    // ------------------------------------------------------------------
+    function populateSelectPreservingValue(selectEl, html) {
+      const prev = selectEl.value;
+      selectEl.innerHTML = html;
+      if (prev && [...selectEl.options].some(o => o.value === prev)) {
+        selectEl.value = prev;
+      }
     }
 
+    function syncItemCatalog() {
+      if (!state || !state.item_catalog) return;
+      const hash = JSON.stringify(state.item_catalog);
+      if (hash === lastItemHash) return;
+      lastItemHash = hash;
+
+      const entries = Object.entries(state.item_catalog).sort((a, b) => a[1].name.localeCompare(b[1].name));
+      $('itemLibCount').textContent = String(entries.length);
+
+      const itemOptionsHtml = entries.map(([id, info]) => {
+        const st = formatItemStats(info);
+        return `<option value="${esc(id)}">${esc(info.name)} (${esc(id)})${st ? ' — ' + esc(st) : ''}</option>`;
+      }).join('');
+
+      const simpleItemOptionsHtml = entries.map(([id, info]) =>
+        `<option value="${esc(id)}">${esc(info.name)} (${esc(id)})</option>`
+      ).join('');
+
+      populateSelectPreservingValue($('spawnItemSelect'), itemOptionsHtml);
+      populateSelectPreservingValue($('assetForgeYield'), simpleItemOptionsHtml);
+      populateSelectPreservingValue($('npcTypeDropItem'), simpleItemOptionsHtml);
+      populateSelectPreservingValue($('liveNpcDropItem'), simpleItemOptionsHtml);
+
+      renderItemCatalogList();
+    }
+
+    function renderItemCatalogList() {
+      if (!state || !state.item_catalog) return;
+      const q = ($('itemLibSearch').value || '').trim().toLowerCase();
+      const entries = Object.entries(state.item_catalog)
+        .filter(([id, info]) => !q || id.includes(q) || (info.name || '').toLowerCase().includes(q) || (info.category || '').toLowerCase().includes(q))
+        .sort((a, b) => a[1].name.localeCompare(b[1].name));
+
+      if (entries.length === 0) {
+        $('forgeCatalogList').innerHTML = '<div class="card"><div class="card-sub">No matching items.</div></div>';
+        return;
+      }
+      $('forgeCatalogList').innerHTML = entries.map(([id, info]) => {
+        const st = formatItemStats(info) || info.category || 'misc';
+        return `
+          <div class="card">
+            <div class="card-top">
+              <span class="card-name">${esc(info.name)} <span class="badge">${esc(id)}</span></span>
+              <div class="card-actions">
+                <button class="small" onclick="editForgeItem('${esc(id)}')">Edit</button>
+                ${id !== 'coins' ? `<button class="small danger" onclick="deleteForgeItem('${esc(id)}')">Del</button>` : ''}
+              </div>
+            </div>
+            <div class="card-sub">${esc(st)}${info.value ? ` • ${info.value}c` : ''}</div>
+            ${info.description ? `<div class="card-sub" style="color:var(--text-muted);">${esc(info.description)}</div>` : ''}
+          </div>
+        `;
+      }).join('');
+    }
+
+    function syncAssetCatalog() {
+      if (!state || !state.asset_catalog) return;
+      const hash = JSON.stringify(state.asset_catalog);
+      if (hash === lastAssetHash) return;
+      lastAssetHash = hash;
+
+      const entries = Object.entries(state.asset_catalog).sort((a, b) => a[1].name.localeCompare(b[1].name));
+      $('assetLibCount').textContent = String(entries.length);
+
+      const groups = { tree: [], ore: [], fishing: [], structure: [] };
+      for (const [kind, info] of entries) {
+        const cat = groups[info.asset_category] ? info.asset_category : 'structure';
+        groups[cat].push([kind, info]);
+      }
+      const groupLabels = { tree: 'Trees (Woodcutting)', ore: 'Ore Veins (Mining)', fishing: 'Fishing Spots', structure: 'Structures & Landmarks' };
+      const groupedHtml = Object.entries(groups)
+        .filter(([, arr]) => arr.length > 0)
+        .map(([cat, arr]) => `
+          <optgroup label="${groupLabels[cat]}">
+            ${arr.map(([kind, info]) => {
+              const extra = info.is_gatherable
+                ? ` — ${info.skill} L${info.req_level} → ${itemDisplayName(info.yield_item)}`
+                : '';
+              return `<option value="${esc(kind)}">${esc(info.name)} (${esc(kind)})${esc(extra)}</option>`;
+            }).join('')}
+          </optgroup>
+        `).join('');
+
+      populateSelectPreservingValue($('addObjKind'), groupedHtml);
+      renderAssetCatalogList();
+    }
+
+    function renderAssetCatalogList() {
+      if (!state || !state.asset_catalog) return;
+      const q = ($('assetLibSearch').value || '').trim().toLowerCase();
+      const entries = Object.entries(state.asset_catalog)
+        .filter(([kind, info]) => {
+          if (assetCatFilter !== 'all' && info.asset_category !== assetCatFilter) return false;
+          if (!q) return true;
+          return kind.includes(q) || (info.name || '').toLowerCase().includes(q) || (info.yield_item || '').toLowerCase().includes(q);
+        })
+        .sort((a, b) => a[1].name.localeCompare(b[1].name));
+
+      if (entries.length === 0) {
+        $('assetCatalogList').innerHTML = '<div class="card"><div class="card-sub">No matching assets.</div></div>';
+        return;
+      }
+      $('assetCatalogList').innerHTML = entries.map(([kind, info]) => {
+        const isGather = info.is_gatherable;
+        const chips = [
+          `<span class="chip">${esc(info.asset_category)}</span>`,
+          ...(isGather ? [
+            `<span class="chip stat">${esc(info.skill)} L${info.req_level}</span>`,
+            `<span class="chip drop">→ ${esc(itemDisplayName(info.yield_item))}</span>`,
+            `<span class="chip">+${info.xp} XP</span>`,
+            `<span class="chip">Respawn ${info.respawn_ticks}t</span>`,
+          ] : [
+            `<span class="chip">${info.blocks_movement ? 'blocking' : 'walkable'}</span>`,
+          ]),
+        ].join('');
+        return `
+          <div class="card">
+            <div class="card-top">
+              <span class="card-name">
+                <i class="dot ${info.asset_category === 'tree' ? '' : 'sq'}" style="background:${esc(info.color || '#d9a441')}"></i>
+                ${esc(info.name)} <span class="badge">${esc(kind)}</span>
+              </span>
+              <div class="card-actions">
+                <button class="small primary" onclick="quickPlaceAsset('${esc(kind)}')" title="Place at selected tile">Place</button>
+                <button class="small" onclick="editAssetType('${esc(kind)}')">Edit</button>
+                <button class="small danger" onclick="deleteAssetType('${esc(kind)}')">Del</button>
+              </div>
+            </div>
+            <div class="chip-row">${chips}</div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function syncNpcCatalog() {
+      if (!state || !state.npc_catalog) return;
+      const hash = JSON.stringify(state.npc_catalog) + '|' + lastItemHash;
+      if (hash === lastNpcHash) return;
+      lastNpcHash = hash;
+
+      const entries = Object.entries(state.npc_catalog).sort((a, b) => a[1].name.localeCompare(b[1].name));
+      $('npcLibCount').textContent = String(entries.length);
+
+      const optsHtml = entries.length
+        ? entries.map(([id, info]) =>
+            `<option value="${esc(id)}">${esc(info.name)} (${esc(id)}) — HP ${info.max_hp} | Atk ${info.attack_lvl} / Def ${info.defense_lvl}</option>`
+          ).join('')
+        : '<option value="">(No NPC types — create one in NPCs tab)</option>';
+
+      populateSelectPreservingValue($('quickSpawnNpcType'), optsHtml);
+      updateQuickSpawnNpcPreview();
+      renderNpcCatalogList();
+    }
+
+    function updateQuickSpawnNpcPreview() {
+      const box = $('quickSpawnNpcPreview');
+      const tid = $('quickSpawnNpcType').value;
+      const info = state && state.npc_catalog && state.npc_catalog[tid];
+      if (!info) {
+        box.innerHTML = '<div class="card-sub">Create an NPC type in the NPCs tab to spawn it here.</div>';
+        return;
+      }
+      box.innerHTML = `
+        <div class="card-top" style="margin-bottom:0;">
+          <span class="card-name">
+            <i class="dot" style="background:${esc(info.color || '#f97316')}"></i>
+            ${esc(info.name)}
+            ${info.combat_capable ? `<span class="badge">Lvl ${info.combat_level || 1}</span>` : '<span class="badge">Non-combat</span>'}
+          </span>
+          <span class="badge">${esc(info.behavior)} • ${info.respawn_ticks > 0 ? `Respawn ${info.respawn_ticks}t` : 'One-shot'}</span>
+        </div>
+        <div class="chip-row">
+          <span class="chip stat">HP ${info.max_hp}</span>
+          <span class="chip stat">Atk ${info.attack_lvl}</span>
+          <span class="chip stat">Def ${info.defense_lvl}</span>
+          <span class="chip stat">Hit ${info.max_hit}</span>
+          <span class="chip">Spd ${info.attack_speed_ticks}t</span>
+          ${info.aggressive ? `<span class="chip aggro">Aggro ${info.aggro_radius}t</span>` : '<span class="chip">Passive</span>'}
+        </div>
+        <div class="chip-row">${formatDropChips(info.drops)}</div>
+      `;
+    }
+    $('quickSpawnNpcType').addEventListener('change', updateQuickSpawnNpcPreview);
+
+    function renderNpcCatalogList() {
+      if (!state || !state.npc_catalog) return;
+      const q = ($('npcLibSearch').value || '').trim().toLowerCase();
+      const entries = Object.entries(state.npc_catalog)
+        .filter(([id, info]) => !q || id.includes(q) || (info.name || '').toLowerCase().includes(q) || (info.visual_role || '').toLowerCase().includes(q))
+        .sort((a, b) => a[1].name.localeCompare(b[1].name));
+
+      if (entries.length === 0) {
+        $('npcCatalogList').innerHTML = '<div class="card"><div class="card-sub">No matching NPC types.</div></div>';
+        return;
+      }
+      $('npcCatalogList').innerHTML = entries.map(([id, info]) => `
+        <div class="card">
+          <div class="card-top">
+            <span class="card-name">
+              <i class="dot" style="background:${esc(info.color || '#f97316')}"></i>
+              ${esc(info.name)} <span class="badge">${esc(id)}</span>
+            </span>
+            <div class="card-actions">
+              <button class="small primary" onclick="quickSpawnFromLibrary('${esc(id)}')" title="Spawn at selected tile">Spawn</button>
+              <button class="small" onclick="editNpcType('${esc(id)}')">Edit</button>
+              <button class="small danger" onclick="deleteNpcType('${esc(id)}')">Del</button>
+            </div>
+          </div>
+          <div class="chip-row">
+            ${info.combat_capable ? `<span class="chip stat">Lvl ${info.combat_level || 1}</span>` : '<span class="chip">Peaceful</span>'}
+            <span class="chip stat">HP ${info.max_hp}</span>
+            <span class="chip stat">Atk ${info.attack_lvl}</span>
+            <span class="chip stat">Def ${info.defense_lvl}</span>
+            <span class="chip stat">Hit ${info.max_hit}</span>
+            <span class="chip">Spd ${info.attack_speed_ticks}t</span>
+            <span class="chip">${esc(info.behavior)}</span>
+            ${info.aggressive ? `<span class="chip aggro">Aggro ${info.aggro_radius}t</span>` : ''}
+            <span class="chip">${info.respawn_ticks > 0 ? `Respawn ${info.respawn_ticks}t` : 'One-shot'}</span>
+          </div>
+          <div class="chip-row">${formatDropChips(info.drops)}</div>
+        </div>
+      `).join('');
+    }
+
+    // ------------------------------------------------------------------
+    // Target Tile Bar & Object Inspector
+    // ------------------------------------------------------------------
     function updateSelectedTileObjectUI() {
       if (!state) return;
       const x = Number(qcTileX.value);
       const y = Number(qcTileY.value);
       const obj = (state.objects || []).find(o => o.x === x && o.y === y);
+      const badge = $('selectedObjBadge');
+      const stripRm = $('stripRemoveObjBtn');
+      const placeRm = $('removeObjAtTileBtn');
+
       if (obj) {
-        selectedObjBadgeEl.textContent = `${obj.name} (${obj.kind})`;
-        selectedObjBadgeEl.className = 'badge qc';
-        removeObjAtTileBtn.disabled = false;
-        removeObjAtTileBtn.dataset.objId = obj.id;
+        const permTag = obj.permanent === false ? 'TEMP' : 'PERM';
+        badge.textContent = `${obj.name} [${permTag}]`;
+        badge.className = 'badge info';
+        stripRm.style.display = 'inline-flex';
+        stripRm.dataset.objId = obj.id;
+        placeRm.disabled = false;
+        placeRm.dataset.objId = obj.id;
       } else {
-        selectedObjBadgeEl.textContent = `(${x}, ${y}) empty`;
-        selectedObjBadgeEl.className = 'badge';
-        removeObjAtTileBtn.disabled = true;
-        delete removeObjAtTileBtn.dataset.objId;
+        badge.textContent = `(${x}, ${y}) empty`;
+        badge.className = 'badge';
+        stripRm.style.display = 'none';
+        delete stripRm.dataset.objId;
+        placeRm.disabled = true;
+        delete placeRm.dataset.objId;
       }
     }
 
-    function syncCatalog() {
-      if (!state || !state.item_catalog) return;
-      const hash = JSON.stringify(state.item_catalog);
-      if (hash === lastCatalogHash) return;
-      lastCatalogHash = hash;
-      const prevSelected = spawnItemSelect.value;
-      const entries = Object.entries(state.item_catalog).sort((a, b) => a[1].name.localeCompare(b[1].name));
-      spawnItemSelect.innerHTML = entries
-        .map(([id, info]) => {
-          const st = formatItemStats(info);
-          return `<option value="${id}">${info.name} (${id})${st ? ' — ' + st : ''}</option>`;
-        })
-        .join('');
-      if (prevSelected && state.item_catalog[prevSelected]) {
-        spawnItemSelect.value = prevSelected;
-      }
-      if (forgeCatalogListEl) {
-        forgeCatalogListEl.innerHTML = entries.map(([id, info]) => {
-          const st = formatItemStats(info) || info.category || 'misc';
-          return `
-            <div class="card">
-              <div class="card-top">
-                <span class="card-name">${info.name} <span class="badge">${id}</span></span>
-                <div style="display:flex;gap:4px;">
-                  <button class="small" onclick="editForgeItem('${id}')">Edit</button>
-                  ${id !== 'coins' ? `<button class="small danger" onclick="deleteForgeItem('${id}')">Del</button>` : ''}
-                </div>
-              </div>
-              <div class="card-sub">${st}${info.description ? ' — ' + info.description : ''}</div>
-            </div>
-          `;
-        }).join('');
+    async function removeObjectById(objId) {
+      if (!objId) return;
+      const statusEl = $('objAdminStatus');
+      const res = await fetch(`/observer/api/admin/objects/${encodeURIComponent(objId)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (res.ok) {
+        statusEl.textContent = `Removed "${data.name}" (${data.object_id}).`;
+        statusEl.className = 'status-msg ok';
+      } else {
+        statusEl.textContent = data.detail || 'Could not remove object.';
+        statusEl.className = 'status-msg err';
       }
     }
+    $('removeObjAtTileBtn').addEventListener('click', () => removeObjectById($('removeObjAtTileBtn').dataset.objId));
+    $('stripRemoveObjBtn').addEventListener('click', () => removeObjectById($('stripRemoveObjBtn').dataset.objId));
 
+    // ------------------------------------------------------------------
+    // Live Panels Rendering
+    // ------------------------------------------------------------------
     function renderPanels() {
       if (!state) return;
-      syncCatalog();
+      syncItemCatalog();
+      syncAssetCatalog();
+      syncNpcCatalog();
       updateSelectedTileObjectUI();
 
-      worldTimeEl.textContent = state.world_time.formatted;
-      tickNumEl.textContent = state.tick.toLocaleString();
-      clientCountEl.textContent = String(state.connected_clients);
+      $('worldTime').textContent = state.world_time.formatted;
+      $('tickNum').textContent = state.tick.toLocaleString();
+      $('clientCount').textContent = String(state.connected_clients);
       const lootList = state.ground_loot || [];
-      lootCountEl.textContent = String(lootList.length);
+      $('lootCount').textContent = String(lootList.length);
 
       const metrics = state.agent_metrics || {};
       const aiActive = metrics.active_agents ?? state.entities.filter(e => e.kind === 'ai_inhabitant').length;
-      aiCountEl.textContent = String(aiActive);
+      $('aiCount').textContent = String(aiActive);
+      $('tabMindsCount').textContent = String(aiActive);
       if (metrics.provider) {
-        llmProviderBadge.textContent = metrics.provider;
+        $('llmProviderBadge').textContent = metrics.provider;
         const errHint = metrics.llm_last_error ? ` • Note: ${metrics.llm_last_error}` : '';
-        llmMetricsLine.textContent = `Queue: ${metrics.queue_depth || 0} (in-flight ${metrics.in_flight || 0}) • Decisions: ${metrics.total_decisions || 0} • Reflections: ${metrics.total_reflections || 0} • Avg: ${metrics.avg_latency_ms || 0}ms${errHint}`;
+        $('llmMetricsLine').textContent = `Queue: ${metrics.queue_depth || 0} (in-flight ${metrics.in_flight || 0}) • Dec: ${metrics.total_decisions || 0} • Refl: ${metrics.total_reflections || 0} • Avg: ${metrics.avg_latency_ms || 0}ms${errHint}`;
       }
 
-      const mindsActive = document.getElementById('tab-minds').classList.contains('active');
-      if (mindsActive && (Date.now() - lastAgentsPollAt) > 1800) {
+      if ($('tab-minds').classList.contains('active') && (Date.now() - lastAgentsPollAt) > 1800) {
         lastAgentsPollAt = Date.now();
         loadAgentsPanel();
       }
 
       if (state.paused) {
-        statusBadge.textContent = 'PAUSED';
-        statusBadge.className = 'badge paused';
-        togglePauseBtn.textContent = 'Resume';
+        $('statusBadge').textContent = 'PAUSED';
+        $('statusBadge').className = 'badge paused';
+        $('togglePauseBtn').textContent = 'Resume';
       } else {
-        statusBadge.textContent = 'RUNNING';
-        statusBadge.className = 'badge live';
-        togglePauseBtn.textContent = 'Pause';
+        $('statusBadge').textContent = 'RUNNING';
+        $('statusBadge').className = 'badge live';
+        $('togglePauseBtn').textContent = 'Pause';
       }
 
       const inhabitants = state.entities.filter(e => e.kind !== 'npc');
       const npcs = state.entities.filter(e => e.kind === 'npc');
+      $('tabLiveCount').textContent = String(inhabitants.length + npcs.length);
+      $('liveNpcPillCount').textContent = String(npcs.length);
 
-      inhabitantCountEl.textContent = String(inhabitants.length);
+      $('inhabitantCount').textContent = String(inhabitants.length);
       if (inhabitants.length === 0) {
-        inhabitantListEl.innerHTML = '<div class="card"><div class="card-sub">No inhabitants active yet. Connect Godot 4 or spawn AI residents in AI Minds.</div></div>';
+        $('inhabitantList').innerHTML = '<div class="card"><div class="card-sub">No inhabitants active yet. Connect Godot 4 or spawn AI residents in AI Minds.</div></div>';
       } else {
-        inhabitantListEl.innerHTML = inhabitants.map(ent => {
+        $('inhabitantList').innerHTML = inhabitants.map(ent => {
           const z = zoneAt(ent.x, ent.y);
           const flags = [];
           if (ent.is_outlaw) flags.push(`<span class="badge danger">OUTLAW ${ent.outlaw_ticks_remaining}t</span>`);
           if (ent.bank_cooldown_ticks_remaining > 0) flags.push(`<span class="badge paused">Bank CD ${ent.bank_cooldown_ticks_remaining}t</span>`);
           const isAi = ent.kind === 'ai_inhabitant';
           return `
-            <div class="card" ${isAi ? `style="cursor:pointer;" onclick="openAgentMind('${ent.id}')"` : ''}>
+            <div class="card ${isAi ? 'selectable' : ''}" ${isAi ? `onclick="openAgentMind('${esc(ent.id)}')"` : ''}>
               <div class="card-top">
-                <span class="card-name">${ent.name}</span>
-                <div style="display:flex;gap:4px;">${flags.join('')}${isAi ? '<span class="badge isolated">Inspect</span>' : ''}<span class="badge">${ent.processing_tier}</span></div>
+                <span class="card-name">${esc(ent.name)}</span>
+                <div class="card-actions">${flags.join('')}${isAi ? '<span class="badge info">Inspect</span>' : ''}<span class="badge">${esc(ent.processing_tier)}</span></div>
               </div>
-              <div class="card-sub">kind=${ent.kind} | (${ent.x}, ${ent.y}) [${z.level}]</div>
-              <div class="card-sub">HP ${ent.hp}/${ent.max_hp} | Lvl ${ent.total_level} | Bag ${ent.inventory_count}/28 | Bank ${ent.bank_count}</div>
-              <div class="card-sub">activity=${ent.activity} | ${ent.connected ? 'online' : 'offline'}</div>
+              <div class="card-sub">(${ent.x}, ${ent.y}) [${esc(z.level)}] • HP ${ent.hp}/${ent.max_hp} • Lvl ${ent.total_level}</div>
+              <div class="card-sub">Bag ${ent.inventory_count}/28 • Bank ${ent.bank_count} • ${esc(ent.activity)}</div>
             </div>
           `;
         }).join('');
       }
 
       const activeTrades = state.active_trades || [];
-      npcCountEl.textContent = `${npcs.length} NPCs • ${lootList.length} Loot${activeTrades.length ? ` • ${activeTrades.length} Trades` : ''}`;
+      $('npcCount').textContent = `${npcs.length} NPCs • ${lootList.length} Loot${activeTrades.length ? ` • ${activeTrades.length} Trades` : ''}`;
+
       const tradeCards = activeTrades.map(t => `
-        <div class="card" style="border-color:#22d3ee;">
-          <div class="card-top">
-            <span class="card-name">Trade: ${t.from_name} → ${t.to_name}</span>
-            <span class="badge live">${t.expires_in_ticks}t left</span>
-          </div>
-          <div class="card-sub">${t.offer_summary} ⇄ ${t.request_summary}</div>
-        </div>
-      `);
-      const npcCards = npcs.map(npc => `
         <div class="card">
           <div class="card-top">
-            <span class="card-name">${npc.name} ${npc.is_admin_spawned ? '<span class="badge qc">QC</span>' : ''}</span>
-            <div style="display:flex;gap:4px;align-items:center;">
-              <span class="badge">${npc.visual_role}</span>
-              <button class="small danger" onclick="despawnNpc('${npc.id}')">Remove</button>
-            </div>
+            <span class="card-name">Trade: ${esc(t.from_name)} → ${esc(t.to_name)}</span>
+            <span class="badge live">${t.expires_in_ticks}t left</span>
           </div>
-          <div class="card-sub">(${npc.x}, ${npc.y}) | HP ${npc.hp}/${npc.max_hp} | ${npc.activity}</div>
+          <div class="card-sub">${esc(t.offer_summary)} ⇄ ${esc(t.request_summary)}</div>
         </div>
       `);
+
+      const liveNpcCards = npcs.map(npc => `
+        <div class="card">
+          <div class="card-top">
+            <span class="card-name">
+              <i class="dot" style="background:${esc(npc.color || ROLE_COLORS[npc.visual_role] || '#f97316')}"></i>
+              ${esc(npc.name)} ${npc.is_admin_spawned ? '<span class="badge info">QC</span>' : ''}
+            </span>
+            <div class="card-actions">
+              <button class="small" onclick="openLiveNpcEditor('${esc(npc.id)}')">Edit / Drops</button>
+              <button class="small danger" onclick="despawnNpc('${esc(npc.id)}')">Remove</button>
+            </div>
+          </div>
+          <div class="card-sub">(${npc.x}, ${npc.y}) • HP ${npc.hp}/${npc.max_hp} • Atk ${npc.attack_lvl ?? '?'} / Def ${npc.defense_lvl ?? '?'} / Hit ${npc.max_hit ?? '?'} • ${esc(npc.activity)}</div>
+          <div class="chip-row">${formatDropChips(npc.drops)}</div>
+        </div>
+      `);
+
       const lootCards = lootList.map(l => `
         <div class="card">
           <div class="card-top">
-            <span class="card-name">${l.name} ×${l.quantity}</span>
-            <div style="display:flex;gap:4px;">
-              ${l.qc_tag ? `<span class="badge qc">QC:${l.qc_tag}</span>` : ''}
+            <span class="card-name">${esc(l.name)} ×${l.quantity}</span>
+            <div class="card-actions">
+              ${l.qc_tag ? `<span class="badge info">QC:${esc(l.qc_tag)}</span>` : ''}
               <span class="badge">${l.is_public ? 'public' : `locked ${l.public_in_ticks}t`}</span>
             </div>
           </div>
-          <div class="card-sub">Ground loot at (${l.x}, ${l.y}) • ${l.source_kind}</div>
+          <div class="card-sub">Ground loot at (${l.x}, ${l.y}) • ${esc(l.source_kind)}</div>
         </div>
       `);
-      npcListEl.innerHTML = [...tradeCards, ...lootCards, ...npcCards].join('');
-      if (adminNpcListEl) {
-        adminNpcListEl.innerHTML = npcCards.length ? npcCards.join('') : '<div class="card"><div class="card-sub">No active NPCs.</div></div>';
-      }
+
+      $('npcList').innerHTML = [...tradeCards, ...lootCards, ...liveNpcCards].join('') || '<div class="card"><div class="card-sub">No active NPCs or ground loot.</div></div>';
+      $('adminNpcList').innerHTML = liveNpcCards.length ? liveNpcCards.join('') : '<div class="card"><div class="card-sub">No active NPCs in the world.</div></div>';
 
       const events = [...state.recent_events].reverse();
-      eventCountEl.textContent = String(events.length);
-      eventListEl.innerHTML = events.map(ev => {
+      $('eventCount').textContent = String(events.length);
+      $('eventList').innerHTML = events.map(ev => {
         const cls = ev.event_type.startsWith('admin_')
           ? 'admin'
           : (ev.event_type.includes('combat') || ev.event_type.includes('defeated') || ev.event_type === 'outlaw_flagged'
             ? 'combat'
             : (ev.event_type === 'skill_level_up' || ev.event_type === 'trade_completed' ? 'level' : ''));
-        return `<div class="event-row ${cls}"><span class="tick">[T${ev.tick}]</span>${ev.summary}</div>`;
+        return `<div class="event-row ${cls}"><span class="tick">[T${ev.tick}]</span>${esc(ev.summary)}</div>`;
       }).join('');
 
-      // Chronicle tab
       const chronicle = state.chronicle || [];
-      chronicleCountEl.textContent = String(chronicle.length);
-      if (chronicle.length === 0) {
-        chronicleListEl.innerHTML = '<div class="card"><div class="card-sub">The chalk slate is freshly wiped—no standout village tales or blunders yet!</div></div>';
-      } else {
-        chronicleListEl.innerHTML = chronicle.map(c => `
-          <div class="card">
-            <div class="card-top">
-              <span class="card-name">${c.title}</span>
-              <span class="badge live">${c.holder_name}</span>
+      $('chronicleCount').textContent = String(chronicle.length);
+      $('chronicleList').innerHTML = chronicle.length === 0
+        ? '<div class="card"><div class="card-sub">The chalk slate is freshly wiped—no standout village tales or blunders yet!</div></div>'
+        : chronicle.map(c => `
+            <div class="card">
+              <div class="card-top">
+                <span class="card-name">${esc(c.title)}</span>
+                <span class="badge live">${esc(c.holder_name)}</span>
+              </div>
+              <div class="card-sub">${esc(c.blurb)}</div>
             </div>
-            <div class="card-sub">${c.blurb}</div>
-          </div>
-        `).join('');
-      }
+          `).join('');
 
-      // QC tracked items
       const tracked = state.qc_tracked_items || [];
-      if (tracked.length === 0) {
-        qcTrackList.innerHTML = '';
-      } else {
-        qcTrackList.innerHTML = tracked.map(t => `
-          <div class="card">
-            <div class="card-top">
-              <span class="card-name">${t.item_name} ×${t.quantity}</span>
-              <span class="badge qc">${t.qc_tag}: ${t.status}</span>
-            </div>
-            <div class="card-sub">Spawn (${t.spawn_x},${t.spawn_y}) T${t.spawned_tick}${t.holder_name ? ` → ${t.holder_name} (T${t.picked_up_tick})` : ''}</div>
+      $('qcTrackList').innerHTML = tracked.map(t => `
+        <div class="card">
+          <div class="card-top">
+            <span class="card-name">${esc(t.item_name)} ×${t.quantity}</span>
+            <span class="badge info">${esc(t.qc_tag)}: ${esc(t.status)}</span>
           </div>
-        `).join('');
-      }
+          <div class="card-sub">Spawn (${t.spawn_x},${t.spawn_y}) T${t.spawned_tick}${t.holder_name ? ` → ${esc(t.holder_name)} (T${t.picked_up_tick})` : ''}</div>
+        </div>
+      `).join('');
     }
 
     function updateHoverText() {
@@ -1113,138 +2166,483 @@
       const ent = state.entities.find(e => e.x === x && e.y === y);
       const loot = (state.ground_loot || []).find(l => l.x === x && l.y === y);
       const parts = [`Tile (${x}, ${y}) [${ch}] • ${z.name} (${z.level})`];
-      if (obj) parts.push(`${obj.name} (${obj.available ? obj.kind : 'depleted'})`);
-      if (loot) parts.push(`Loot: ${loot.name} x${loot.quantity}${loot.qc_tag ? ` [QC:${loot.qc_tag}]` : ''}`);
-      if (ent) parts.push(`${ent.name} (${ent.kind}, HP ${ent.hp}/${ent.max_hp}, ${ent.activity})`);
-      hoverInfoEl.textContent = parts.join(' — ');
+      if (obj) {
+        const ptag = obj.permanent === false ? 'TEMP' : 'PERM';
+        parts.push(`${obj.name} (${obj.available ? obj.kind : 'depleted'}, ${ptag})`);
+      }
+      if (loot) parts.push(`Loot: ${loot.name} ×${loot.quantity}${loot.qc_tag ? ` [QC:${loot.qc_tag}]` : ''}`);
+      if (ent) {
+        const extra = ent.kind === 'npc'
+          ? `Atk ${ent.attack_lvl ?? '?'}/Def ${ent.defense_lvl ?? '?'}, ${(ent.drops || []).length} drops`
+          : ent.kind;
+        parts.push(`${ent.name} (${extra}, HP ${ent.hp}/${ent.max_hp}, ${ent.activity})`);
+      }
+      $('hoverInfo').textContent = parts.join(' — ');
     }
 
     async function refreshStealthCheck() {
       const x = Number(qcTileX.value);
       const y = Number(qcTileY.value);
       if (Number.isNaN(x) || Number.isNaN(y)) return;
+      const el = $('stealthIndicator');
       try {
         const res = await fetch(`/observer/api/admin/sightline?x=${x}&y=${y}`);
         if (!res.ok) {
-          stealthIndicator.textContent = 'invalid tile';
-          stealthIndicator.className = 'badge danger';
+          el.textContent = 'invalid tile';
+          el.className = 'badge danger';
           return;
         }
         const data = await res.json();
         if (!data.walkable) {
-          stealthIndicator.textContent = 'blocked tile';
-          stealthIndicator.className = 'badge danger';
+          el.textContent = 'non-walkable';
+          el.className = 'badge paused';
         } else if (data.stealth_safe) {
-          stealthIndicator.textContent = `stealth safe (${data.security_zone})`;
-          stealthIndicator.className = 'badge live';
+          el.textContent = `stealth safe (${data.security_zone})`;
+          el.className = 'badge live';
         } else {
           const names = data.observed_by.map(o => `${o.name} (${o.distance}t)`).join(', ');
-          stealthIndicator.textContent = `seen by ${names}`;
-          stealthIndicator.className = 'badge paused';
+          el.textContent = `seen: ${names}`;
+          el.className = 'badge paused';
         }
       } catch (_) {}
     }
 
-    async function loadSnapshots() {
-      const res = await fetch('/observer/api/admin/snapshots');
-      const data = await res.json();
-      const snaps = data.snapshots || [];
-      if (snaps.length === 0) {
-        snapshotList.innerHTML = '<div class="card"><div class="card-sub">No snapshots saved yet.</div></div>';
+    // ------------------------------------------------------------------
+    // Drop Table Builder Helpers (Shared by NPC Type Forge & Live NPC Editor)
+    // ------------------------------------------------------------------
+    function renderDropList(containerId, countId, list, removeFnName) {
+      $(countId).textContent = `${list.length} drop${list.length === 1 ? '' : 's'}`;
+      if (list.length === 0) {
+        $(containerId).innerHTML = '<div class="card-sub" style="padding:3px 2px;">No drops configured yet.</div>';
         return;
       }
-      snapshotList.innerHTML = snaps.map(s => `
-        <div class="card">
-          <div class="card-top">
-            <span class="card-name">${s.name}</span>
-            <button class="small danger" onclick="restoreSnapshot('${s.filename}')">Restore</button>
+      $(containerId).innerHTML = list.map((d, idx) => {
+        const qty = d.min_qty === d.max_qty ? `×${d.min_qty}` : `×${d.min_qty}–${d.max_qty}`;
+        const pct = Math.round(d.chance * 100);
+        return `
+          <div class="drop-row">
+            <span>${esc(itemDisplayName(d.item_id))} <span style="color:var(--text-muted);">(${esc(d.item_id)})</span> ${qty} • <strong style="color:#fde68a;">${pct}%</strong></span>
+            <button class="small danger" type="button" onclick="${removeFnName}(${idx})">×</button>
           </div>
-          <div class="card-sub">Tick ${s.tick ?? '?'} • ${(s.size_bytes / 1024).toFixed(1)} KB • ${s.filename}</div>
-        </div>
-      `).join('');
+        `;
+      }).join('');
     }
 
-    window.despawnNpc = async (npcId) => {
-      await fetch(`/observer/api/admin/npc/${encodeURIComponent(npcId)}`, { method: 'DELETE' });
+    window.removeNpcTypeDrop = (idx) => {
+      npcTypeDrops.splice(idx, 1);
+      renderDropList('npcTypeDropsList', 'npcTypeDropsCount', npcTypeDrops, 'removeNpcTypeDrop');
+    };
+    window.removeLiveNpcDrop = (idx) => {
+      liveNpcDrops.splice(idx, 1);
+      renderDropList('liveNpcDropsList', 'liveNpcDropsCount', liveNpcDrops, 'removeLiveNpcDrop');
     };
 
-    window.restoreSnapshot = async (filename) => {
-      if (!confirm(`Restore world to snapshot "${filename}"? Unsaved progress since this snapshot will be rolled back.`)) return;
-      snapStatus.textContent = `Restoring ${filename}...`;
-      snapStatus.className = 'status-msg';
-      const res = await fetch('/observer/api/admin/snapshots/restore', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        snapStatus.textContent = `Restored ${filename} (Tick ${data.tick} — ${data.world_time}).`;
-        snapStatus.className = 'status-msg ok';
-      } else {
-        snapStatus.textContent = data.detail || 'Restore failed.';
-        snapStatus.className = 'status-msg err';
-      }
-    };
-
-    document.getElementById('createSnapBtn').addEventListener('click', async () => {
-      const label = snapLabelInput.value.trim() || 'pre_experiment';
-      snapStatus.textContent = 'Saving SQLite online backup snapshot...';
-      snapStatus.className = 'status-msg';
-      const res = await fetch('/observer/api/admin/snapshots', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        snapStatus.textContent = `Saved snapshot "${data.snapshot.filename}" at tick ${data.snapshot.tick}.`;
-        snapStatus.className = 'status-msg ok';
-        loadSnapshots();
-      } else {
-        snapStatus.textContent = data.detail || 'Snapshot failed.';
-        snapStatus.className = 'status-msg err';
-      }
+    $('npcTypeAddDropBtn').addEventListener('click', () => {
+      const item_id = $('npcTypeDropItem').value;
+      if (!item_id) return;
+      const min_qty = Math.max(1, Number($('npcTypeDropMin').value) || 1);
+      const max_qty = Math.max(min_qty, Number($('npcTypeDropMax').value) || min_qty);
+      const chance = Math.max(0, Math.min(1, (Number($('npcTypeDropChance').value) || 100) / 100));
+      npcTypeDrops.push({ item_id, min_qty, max_qty, chance });
+      renderDropList('npcTypeDropsList', 'npcTypeDropsCount', npcTypeDrops, 'removeNpcTypeDrop');
     });
 
-    document.getElementById('refreshSnapBtn').addEventListener('click', loadSnapshots);
+    $('liveNpcAddDropBtn').addEventListener('click', () => {
+      const item_id = $('liveNpcDropItem').value;
+      if (!item_id) return;
+      const min_qty = Math.max(1, Number($('liveNpcDropMin').value) || 1);
+      const max_qty = Math.max(min_qty, Number($('liveNpcDropMax').value) || min_qty);
+      const chance = Math.max(0, Math.min(1, (Number($('liveNpcDropChance').value) || 100) / 100));
+      liveNpcDrops.push({ item_id, min_qty, max_qty, chance });
+      renderDropList('liveNpcDropsList', 'liveNpcDropsCount', liveNpcDrops, 'removeLiveNpcDrop');
+    });
 
-    document.getElementById('spawnItemBtn').addEventListener('click', async () => {
+    // ------------------------------------------------------------------
+    // Asset Forge Handlers
+    // ------------------------------------------------------------------
+    function toggleAssetGatherVisibility() {
+      const cat = $('assetForgeCategory').value;
+      $('assetGatherFields').style.display = cat === 'structure' ? 'none' : 'flex';
+    }
+    $('assetForgeCategory').addEventListener('change', () => {
+      const cat = $('assetForgeCategory').value;
+      if (cat === 'tree') {
+        $('assetForgeSkill').value = 'woodcutting';
+        $('assetForgeTool').value = 'axe';
+        $('assetForgeBlocks').checked = true;
+      } else if (cat === 'ore') {
+        $('assetForgeSkill').value = 'mining';
+        $('assetForgeTool').value = 'pickaxe';
+        $('assetForgeBlocks').checked = true;
+      } else if (cat === 'fishing') {
+        $('assetForgeSkill').value = 'fishing';
+        $('assetForgeTool').value = 'fishing_net';
+        $('assetForgeBlocks').checked = false;
+      } else {
+        $('assetForgeSkill').value = '';
+        $('assetForgeTool').value = '';
+        $('assetForgeBlocks').checked = true;
+      }
+      toggleAssetGatherVisibility();
+    });
+
+    window.presetAssetForm = (cat) => {
+      const defaults = {
+        tree: { kind: '', name: '', color: '#2d6a4f', skill: 'woodcutting', tool: 'axe', yieldItem: 'logs', req: 1, xp: 35, dep: 30, resp: 30, cycle: 3, succ: 42, blocks: true, depName: 'Tree Stump' },
+        ore: { kind: '', name: '', color: '#9ca3af', skill: 'mining', tool: 'pickaxe', yieldItem: 'copper_ore', req: 1, xp: 25, dep: 100, resp: 25, cycle: 3, succ: 45, blocks: true, depName: 'Depleted Vein' },
+        fishing: { kind: '', name: '', color: '#38bdf8', skill: 'fishing', tool: 'fishing_net', yieldItem: 'raw_shrimp', req: 1, xp: 20, dep: 15, resp: 20, cycle: 4, succ: 50, blocks: false, depName: 'Calm Water' },
+        structure: { kind: '', name: '', color: '#d9a441', skill: '', tool: '', yieldItem: '', req: 1, xp: 0, dep: 0, resp: 25, cycle: 3, succ: 45, blocks: true, depName: '' },
+      }[cat];
+      $('assetForgeKind').value = defaults.kind;
+      $('assetForgeName').value = defaults.name;
+      $('assetForgeCategory').value = cat;
+      $('assetForgeColor').value = defaults.color;
+      $('assetForgeSkill').value = defaults.skill;
+      $('assetForgeTool').value = defaults.tool;
+      if (defaults.yieldItem && state?.item_catalog?.[defaults.yieldItem]) $('assetForgeYield').value = defaults.yieldItem;
+      $('assetForgeReqLvl').value = defaults.req;
+      $('assetForgeXp').value = defaults.xp;
+      $('assetForgeDeplete').value = defaults.dep;
+      $('assetForgeRespawn').value = defaults.resp;
+      $('assetForgeCycle').value = defaults.cycle;
+      $('assetForgeSuccess').value = defaults.succ;
+      $('assetForgeRange').value = 1;
+      $('assetForgeBlocks').checked = defaults.blocks;
+      $('assetForgeDepletedName').value = defaults.depName;
+      $('assetForgeDesc').value = '';
+      toggleAssetGatherVisibility();
+      $('assetForgeKind').focus();
+    };
+
+    window.editAssetType = (kind) => {
+      const info = state && state.asset_catalog && state.asset_catalog[kind];
+      if (!info) return;
+      $('assetForgeKind').value = kind;
+      $('assetForgeName').value = info.name || '';
+      $('assetForgeCategory').value = info.asset_category || 'structure';
+      $('assetForgeColor').value = info.color || '#2d6a4f';
+      $('assetForgeSkill').value = info.skill || '';
+      $('assetForgeReqLvl').value = info.req_level || 1;
+      $('assetForgeTool').value = info.tool_tag || '';
+      if (info.yield_item) $('assetForgeYield').value = info.yield_item;
+      $('assetForgeDepletedName').value = info.depleted_name || '';
+      $('assetForgeXp').value = info.xp ?? 25;
+      $('assetForgeDeplete').value = Math.round((info.deplete_chance ?? 0.35) * 100);
+      $('assetForgeRespawn').value = info.respawn_ticks || 25;
+      $('assetForgeCycle').value = info.cycle_ticks || 3;
+      $('assetForgeSuccess').value = Math.round((info.base_success ?? 0.45) * 100);
+      $('assetForgeRange').value = info.interact_range || 1;
+      $('assetForgeBlocks').checked = info.blocks_movement !== false;
+      $('assetForgeDesc').value = info.description || '';
+      toggleAssetGatherVisibility();
+      $('admin-assets').scrollTop = 0;
+    };
+
+    window.deleteAssetType = async (kind) => {
+      if (!confirm(`Remove asset type "${kind}" from the Asset Library?`)) return;
+      const st = $('assetForgeStatus');
+      const res = await fetch(`/observer/api/admin/assets/${encodeURIComponent(kind)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (res.ok) {
+        st.textContent = `Removed asset type "${data.name}" (${kind}).`;
+        st.className = 'status-msg ok';
+      } else {
+        st.textContent = data.detail || 'Delete failed.';
+        st.className = 'status-msg err';
+      }
+    };
+
+    $('assetForgeSaveBtn').addEventListener('click', async () => {
+      const st = $('assetForgeStatus');
+      const cat = $('assetForgeCategory').value;
+      const isStruct = cat === 'structure';
+      const skill = isStruct ? null : ($('assetForgeSkill').value || null);
       const body = {
-        item_id: spawnItemSelect.value,
-        quantity: Number(spawnItemQty.value) || 1,
-        x: Number(qcTileX.value),
-        y: Number(qcTileY.value),
-        qc_tag: spawnItemQcTag.value.trim() || null,
-        require_stealth: itemRequireStealth.checked,
+        kind: $('assetForgeKind').value.trim(),
+        name: $('assetForgeName').value.trim(),
+        asset_category: cat,
+        color: $('assetForgeColor').value || '#2d6a4f',
+        blocks_movement: $('assetForgeBlocks').checked,
+        interact_range: Number($('assetForgeRange').value) || 1,
+        description: $('assetForgeDesc').value.trim(),
+        skill,
+        req_level: Number($('assetForgeReqLvl').value) || 1,
+        tool_tag: skill ? $('assetForgeTool').value : '',
+        yield_item: skill ? $('assetForgeYield').value : '',
+        xp: skill ? (Number($('assetForgeXp').value) || 0) : 0,
+        cycle_ticks: Number($('assetForgeCycle').value) || 3,
+        base_success: Math.max(0.05, Math.min(1, (Number($('assetForgeSuccess').value) || 45) / 100)),
+        deplete_chance: Math.max(0, Math.min(1, (Number($('assetForgeDeplete').value) || 35) / 100)),
+        respawn_ticks: Number($('assetForgeRespawn').value) || 25,
+        depleted_name: $('assetForgeDepletedName').value.trim(),
       };
-      const res = await fetch('/observer/api/admin/spawn_item', {
+      const res = await fetch('/observer/api/admin/assets', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
       const data = await res.json();
       if (res.ok) {
-        itemSpawnStatus.textContent = `Placed ${data.loot.name} x${data.loot.quantity} at (${body.x}, ${body.y}).`;
-        itemSpawnStatus.className = 'status-msg ok';
+        st.textContent = `Saved "${data.asset.name}" (${data.kind}) — ready to place on the map!`;
+        st.className = 'status-msg ok';
       } else {
-        itemSpawnStatus.textContent = data.detail || 'Spawn failed.';
-        itemSpawnStatus.className = 'status-msg err';
+        st.textContent = data.detail || 'Could not save asset type.';
+        st.className = 'status-msg err';
       }
     });
 
-    document.getElementById('spawnNpcBtn').addEventListener('click', async () => {
+    async function placeAssetAtTarget(kind, customName, permanent, statusEl) {
+      const body = {
+        kind,
+        x: Number(qcTileX.value),
+        y: Number(qcTileY.value),
+        name: customName || null,
+        permanent,
+      };
+      const res = await fetch('/observer/api/admin/objects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        const modeLabel = data.permanent ? 'permanent spot' : 'temporary spot';
+        statusEl.textContent = `Placed ${modeLabel} "${data.object.name}" at (${body.x}, ${body.y}).`;
+        statusEl.className = 'status-msg ok';
+      } else {
+        statusEl.textContent = data.detail || 'Could not place asset.';
+        statusEl.className = 'status-msg err';
+      }
+    }
+
+    $('addObjBtn').addEventListener('click', () => {
+      placeAssetAtTarget(
+        $('addObjKind').value,
+        $('addObjName').value.trim(),
+        $('addObjPermanent').checked,
+        $('objAdminStatus')
+      );
+    });
+
+    window.quickPlaceAsset = (kind) => {
+      placeAssetAtTarget(kind, '', $('assetLibPermanent').checked, $('assetForgeStatus'));
+    };
+
+    // ------------------------------------------------------------------
+    // Item Forge Handlers
+    // ------------------------------------------------------------------
+    $('forgeItemResetBtn').addEventListener('click', () => {
+      $('forgeItemId').value = '';
+      $('forgeItemName').value = '';
+      $('forgeItemCategory').value = 'resource';
+      $('forgeItemSlot').value = '';
+      $('forgeItemAtk').value = 0;
+      $('forgeItemStr').value = 0;
+      $('forgeItemDef').value = 0;
+      $('forgeItemSpd').value = 4;
+      $('forgeItemToolTag').value = '';
+      $('forgeItemTier').value = 0;
+      $('forgeItemHeal').value = 0;
+      $('forgeItemReqSkill').value = '';
+      $('forgeItemReqLvl').value = 1;
+      $('forgeItemValue').value = 10;
+      $('forgeItemStackable').checked = false;
+      $('forgeItemDesc').value = '';
+      $('forgeItemId').focus();
+    });
+
+    window.editForgeItem = (itemId) => {
+      const info = state && state.item_catalog && state.item_catalog[itemId];
+      if (!info) return;
+      $('forgeItemId').value = itemId;
+      $('forgeItemName').value = info.name || '';
+      $('forgeItemCategory').value = info.category || 'misc';
+      $('forgeItemSlot').value = info.equip_slot || '';
+      $('forgeItemAtk').value = info.attack_bonus || 0;
+      $('forgeItemStr').value = info.strength_bonus || 0;
+      $('forgeItemDef').value = info.defense_bonus || 0;
+      $('forgeItemSpd').value = info.speed_ticks || 4;
+      $('forgeItemToolTag').value = (info.tool_tags && info.tool_tags[0]) || '';
+      $('forgeItemTier').value = info.tool_tier || 0;
+      $('forgeItemHeal').value = info.heal_hp || 0;
+      $('forgeItemReqSkill').value = info.req_skill || '';
+      $('forgeItemReqLvl').value = info.req_level || 1;
+      $('forgeItemValue').value = info.value ?? 10;
+      $('forgeItemStackable').checked = Boolean(info.stackable);
+      $('forgeItemDesc').value = info.description || '';
+      $('admin-items').scrollTop = 0;
+    };
+
+    window.deleteForgeItem = async (itemId) => {
+      if (!confirm(`Remove item "${itemId}" from the world catalog?`)) return;
+      const st = $('forgeStatus');
+      const res = await fetch(`/observer/api/admin/items/${encodeURIComponent(itemId)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (res.ok) {
+        st.textContent = `Removed item "${data.name}" (${itemId}).`;
+        st.className = 'status-msg ok';
+      } else {
+        st.textContent = data.detail || 'Remove failed.';
+        st.className = 'status-msg err';
+      }
+    };
+
+    $('forgeSaveBtn').addEventListener('click', async () => {
+      const st = $('forgeStatus');
+      const toolTag = $('forgeItemToolTag').value;
+      const body = {
+        item_id: $('forgeItemId').value.trim(),
+        name: $('forgeItemName').value.trim(),
+        category: $('forgeItemCategory').value,
+        stackable: $('forgeItemStackable').checked,
+        equip_slot: $('forgeItemSlot').value || null,
+        attack_bonus: Number($('forgeItemAtk').value) || 0,
+        strength_bonus: Number($('forgeItemStr').value) || 0,
+        defense_bonus: Number($('forgeItemDef').value) || 0,
+        speed_ticks: Number($('forgeItemSpd').value) || 4,
+        tool_tags: toolTag ? [toolTag] : [],
+        tool_tier: Number($('forgeItemTier').value) || 0,
+        heal_hp: Number($('forgeItemHeal').value) || 0,
+        req_skill: $('forgeItemReqSkill').value || null,
+        req_level: Number($('forgeItemReqLvl').value) || 1,
+        value: Number($('forgeItemValue').value) || 0,
+        description: $('forgeItemDesc').value.trim(),
+      };
+      const res = await fetch('/observer/api/admin/items', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        st.textContent = `Saved "${data.item.name}" (${data.item_id}) — synced everywhere!`;
+        st.className = 'status-msg ok';
+      } else {
+        st.textContent = data.detail || 'Could not save item.';
+        st.className = 'status-msg err';
+      }
+    });
+
+    // ------------------------------------------------------------------
+    // NPC Type Forge, Spawner & Live NPC Editor Handlers
+    // ------------------------------------------------------------------
+    function resetNpcTypeForm() {
+      $('npcTypeId').value = '';
+      $('npcTypeName').value = '';
+      $('npcTypeRole').value = '';
+      $('npcTypeColor').value = '#f97316';
+      $('npcTypeHp').value = 14;
+      $('npcTypeAtk').value = 5;
+      $('npcTypeDef').value = 4;
+      $('npcTypeMaxHit').value = 3;
+      $('npcTypeSpeed').value = 4;
+      $('npcTypeRespawn').value = 35;
+      $('npcTypeBehavior').value = 'wander';
+      $('npcTypeWanderRad').value = 3;
+      $('npcTypeAggroRad').value = 3;
+      $('npcTypeCombat').checked = true;
+      $('npcTypeAggressive').checked = false;
+      $('npcTypeDesc').value = '';
+      npcTypeDrops = [];
+      renderDropList('npcTypeDropsList', 'npcTypeDropsCount', npcTypeDrops, 'removeNpcTypeDrop');
+    }
+    $('npcTypeResetBtn').addEventListener('click', () => { resetNpcTypeForm(); $('npcTypeId').focus(); });
+    renderDropList('npcTypeDropsList', 'npcTypeDropsCount', npcTypeDrops, 'removeNpcTypeDrop');
+
+    window.editNpcType = (typeId) => {
+      const info = state && state.npc_catalog && state.npc_catalog[typeId];
+      if (!info) return;
+      $('npcTypeId').value = typeId;
+      $('npcTypeName').value = info.name || '';
+      $('npcTypeRole').value = info.visual_role || typeId;
+      $('npcTypeColor').value = info.color || '#f97316';
+      $('npcTypeHp').value = info.max_hp || 10;
+      $('npcTypeAtk').value = info.attack_lvl || 1;
+      $('npcTypeDef').value = info.defense_lvl || 1;
+      $('npcTypeMaxHit').value = info.max_hit || 1;
+      $('npcTypeSpeed').value = info.attack_speed_ticks || 4;
+      $('npcTypeRespawn').value = info.respawn_ticks ?? 30;
+      $('npcTypeBehavior').value = info.behavior || 'wander';
+      $('npcTypeWanderRad').value = info.wander_radius ?? 3;
+      $('npcTypeAggroRad').value = info.aggro_radius ?? 3;
+      $('npcTypeCombat').checked = info.combat_capable !== false;
+      $('npcTypeAggressive').checked = Boolean(info.aggressive);
+      $('npcTypeDesc').value = info.description || '';
+      npcTypeDrops = (info.drops || []).map(d => ({ ...d }));
+      renderDropList('npcTypeDropsList', 'npcTypeDropsCount', npcTypeDrops, 'removeNpcTypeDrop');
+      switchNpcSubView('types');
+      $('admin-npcs').scrollTop = 0;
+    };
+
+    window.deleteNpcType = async (typeId) => {
+      if (!confirm(`Remove NPC type "${typeId}" from the NPC Library?`)) return;
+      const st = $('npcTypeStatus');
+      const res = await fetch(`/observer/api/admin/npc_types/${encodeURIComponent(typeId)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (res.ok) {
+        st.textContent = `Removed NPC type "${data.name}" (${typeId}).`;
+        st.className = 'status-msg ok';
+      } else {
+        st.textContent = data.detail || 'Delete failed.';
+        st.className = 'status-msg err';
+      }
+    };
+
+    $('npcTypeSaveBtn').addEventListener('click', async () => {
+      const st = $('npcTypeStatus');
+      const body = {
+        type_id: $('npcTypeId').value.trim(),
+        name: $('npcTypeName').value.trim(),
+        visual_role: $('npcTypeRole').value.trim() || null,
+        color: $('npcTypeColor').value || '#f97316',
+        max_hp: Number($('npcTypeHp').value) || 10,
+        attack_lvl: Number($('npcTypeAtk').value) || 1,
+        defense_lvl: Number($('npcTypeDef').value) || 1,
+        max_hit: Number($('npcTypeMaxHit').value) || 1,
+        attack_speed_ticks: Number($('npcTypeSpeed').value) || 4,
+        respawn_ticks: Number($('npcTypeRespawn').value) || 0,
+        behavior: $('npcTypeBehavior').value,
+        wander_radius: Number($('npcTypeWanderRad').value) || 0,
+        aggro_radius: Number($('npcTypeAggroRad').value) || 3,
+        combat_capable: $('npcTypeCombat').checked,
+        aggressive: $('npcTypeAggressive').checked,
+        description: $('npcTypeDesc').value.trim(),
+        drops: npcTypeDrops,
+        apply_to_live: $('npcTypeApplyLive').checked,
+      };
+      const res = await fetch('/observer/api/admin/npc_types', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        const synced = data.updated_live_count ? ` (updated ${data.updated_live_count} live NPCs)` : '';
+        st.textContent = `Saved NPC type "${data.npc_type.name}" (${data.type_id})${synced}.`;
+        st.className = 'status-msg ok';
+      } else {
+        st.textContent = data.detail || 'Could not save NPC type.';
+        st.className = 'status-msg err';
+      }
+    });
+
+    async function spawnNpcFromType(typeId, customName, respawnVal, requireStealth, statusEl) {
+      if (!typeId) {
+        statusEl.textContent = 'Select or create an NPC type first.';
+        statusEl.className = 'status-msg err';
+        return;
+      }
+      const info = state && state.npc_catalog && state.npc_catalog[typeId];
+      const respawnTicks = respawnVal !== '' && respawnVal !== null && respawnVal !== undefined
+        ? Number(respawnVal)
+        : (info ? info.respawn_ticks : 0);
       const body = {
         x: Number(qcTileX.value),
         y: Number(qcTileY.value),
-        template: spawnNpcTemplate.value,
-        name: spawnNpcName.value.trim() || null,
-        max_hp: spawnNpcHp.value ? Number(spawnNpcHp.value) : null,
-        max_hit: spawnNpcMaxHit.value ? Number(spawnNpcMaxHit.value) : null,
-        attack_lvl: spawnNpcAtk.value ? Number(spawnNpcAtk.value) : null,
-        defense_lvl: spawnNpcDef.value ? Number(spawnNpcDef.value) : null,
-        aggressive: npcAggressive.checked,
-        require_stealth: npcRequireStealth.checked,
+        npc_type: typeId,
+        name: customName || null,
+        respawn_ticks: respawnTicks,
+        require_stealth: requireStealth,
       };
       const res = await fetch('/observer/api/admin/spawn_npc', {
         method: 'POST',
@@ -1253,18 +2651,195 @@
       });
       const data = await res.json();
       if (res.ok) {
-        npcSpawnStatus.textContent = `Spawned "${data.npc.name}" (HP ${data.npc.max_hp}) at (${body.x}, ${body.y}).`;
-        npcSpawnStatus.className = 'status-msg ok';
+        statusEl.textContent = `Spawned "${data.npc.name}" (HP ${data.npc.max_hp}) at (${body.x}, ${body.y}).`;
+        statusEl.className = 'status-msg ok';
       } else {
-        npcSpawnStatus.textContent = data.detail || 'NPC spawn failed.';
-        npcSpawnStatus.className = 'status-msg err';
+        statusEl.textContent = data.detail || 'NPC spawn failed.';
+        statusEl.className = 'status-msg err';
+      }
+    }
+
+    $('quickSpawnNpcBtn').addEventListener('click', () => {
+      spawnNpcFromType(
+        $('quickSpawnNpcType').value,
+        $('quickSpawnNpcName').value.trim(),
+        $('quickSpawnNpcRespawn').value,
+        $('quickSpawnNpcStealth').checked,
+        $('npcSpawnStatus')
+      );
+    });
+
+    window.quickSpawnFromLibrary = (typeId) => {
+      spawnNpcFromType(typeId, '', '', false, $('npcTypeStatus'));
+    };
+
+    window.openLiveNpcEditor = (npcId) => {
+      const npc = state && state.entities && state.entities.find(e => e.id === npcId && e.kind === 'npc');
+      if (!npc) return;
+      switchMainTab('admin');
+      switchAdminTab('npcs');
+      switchNpcSubView('live');
+
+      editingLiveNpcId = npcId;
+      $('editLiveNpcIdBadge').textContent = npcId;
+      $('editLiveNpcName').value = npc.name || '';
+      $('editLiveNpcColor').value = npc.color || ROLE_COLORS[npc.visual_role] || '#f97316';
+      $('editLiveNpcHp').value = npc.max_hp || 10;
+      $('editLiveNpcAtk').value = npc.attack_lvl || 1;
+      $('editLiveNpcDef').value = npc.defense_lvl || 1;
+      $('editLiveNpcMaxHit').value = npc.max_hit || 1;
+      $('editLiveNpcSpeed').value = npc.attack_speed_ticks || 4;
+      $('editLiveNpcRespawn').value = npc.respawn_ticks ?? 30;
+      $('editLiveNpcCombat').checked = npc.combat_capable !== false;
+      $('editLiveNpcAggressive').checked = Boolean(npc.aggressive);
+      liveNpcDrops = (npc.drops || []).map(d => ({ ...d }));
+      renderDropList('liveNpcDropsList', 'liveNpcDropsCount', liveNpcDrops, 'removeLiveNpcDrop');
+      $('liveNpcEditorBox').style.display = 'flex';
+      $('liveNpcStatus').textContent = `Editing live NPC "${npc.name}" at (${npc.x}, ${npc.y}).`;
+      $('liveNpcStatus').className = 'status-msg';
+      $('admin-npcs').scrollTop = 0;
+    };
+
+    $('closeLiveNpcEditorBtn').addEventListener('click', () => {
+      editingLiveNpcId = null;
+      $('liveNpcEditorBox').style.display = 'none';
+    });
+
+    $('saveLiveNpcBtn').addEventListener('click', async () => {
+      if (!editingLiveNpcId) return;
+      const st = $('liveNpcStatus');
+      const body = {
+        name: $('editLiveNpcName').value.trim() || null,
+        color: $('editLiveNpcColor').value || null,
+        max_hp: Number($('editLiveNpcHp').value) || 10,
+        attack_lvl: Number($('editLiveNpcAtk').value) || 1,
+        defense_lvl: Number($('editLiveNpcDef').value) || 1,
+        max_hit: Number($('editLiveNpcMaxHit').value) || 1,
+        attack_speed_ticks: Number($('editLiveNpcSpeed').value) || 4,
+        respawn_ticks: Number($('editLiveNpcRespawn').value) || 0,
+        combat_capable: $('editLiveNpcCombat').checked,
+        aggressive: $('editLiveNpcAggressive').checked,
+        drops: liveNpcDrops,
+      };
+      const res = await fetch(`/observer/api/admin/npc/${encodeURIComponent(editingLiveNpcId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        st.textContent = `Updated "${data.npc.name}" (${data.npc.drops.length} drops saved).`;
+        st.className = 'status-msg ok';
+      } else {
+        st.textContent = data.detail || 'Update failed.';
+        st.className = 'status-msg err';
       }
     });
 
+    window.despawnNpc = async (npcId) => {
+      await fetch(`/observer/api/admin/npc/${encodeURIComponent(npcId)}`, { method: 'DELETE' });
+      if (editingLiveNpcId === npcId) {
+        editingLiveNpcId = null;
+        $('liveNpcEditorBox').style.display = 'none';
+      }
+    };
+
+    // ------------------------------------------------------------------
+    // Stealth Item Spawner & Snapshots
+    // ------------------------------------------------------------------
+    $('spawnItemBtn').addEventListener('click', async () => {
+      const st = $('itemSpawnStatus');
+      const body = {
+        item_id: $('spawnItemSelect').value,
+        quantity: Number($('spawnItemQty').value) || 1,
+        x: Number(qcTileX.value),
+        y: Number(qcTileY.value),
+        qc_tag: $('spawnItemQcTag').value.trim() || null,
+        require_stealth: $('itemRequireStealth').checked,
+      };
+      const res = await fetch('/observer/api/admin/spawn_item', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        st.textContent = `Dropped ${data.loot.name} ×${data.loot.quantity} at (${body.x}, ${body.y}).`;
+        st.className = 'status-msg ok';
+      } else {
+        st.textContent = data.detail || 'Spawn failed.';
+        st.className = 'status-msg err';
+      }
+    });
+
+    async function loadSnapshots() {
+      const res = await fetch('/observer/api/admin/snapshots');
+      const data = await res.json();
+      const snaps = data.snapshots || [];
+      if (snaps.length === 0) {
+        $('snapshotList').innerHTML = '<div class="card"><div class="card-sub">No snapshots saved yet.</div></div>';
+        return;
+      }
+      $('snapshotList').innerHTML = snaps.map(s => `
+        <div class="card">
+          <div class="card-top">
+            <span class="card-name">${esc(s.name)}</span>
+            <button class="small danger" onclick="restoreSnapshot('${esc(s.filename)}')">Restore</button>
+          </div>
+          <div class="card-sub">Tick ${s.tick ?? '?'} • ${(s.size_bytes / 1024).toFixed(1)} KB • ${esc(s.filename)}</div>
+        </div>
+      `).join('');
+    }
+
+    window.restoreSnapshot = async (filename) => {
+      if (!confirm(`Restore world to snapshot "${filename}"? Unsaved progress since this snapshot will be rolled back.`)) return;
+      const st = $('snapStatus');
+      st.textContent = `Restoring ${filename}...`;
+      st.className = 'status-msg';
+      const res = await fetch('/observer/api/admin/snapshots/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        st.textContent = `Restored ${filename} (Tick ${data.tick} — ${data.world_time}).`;
+        st.className = 'status-msg ok';
+      } else {
+        st.textContent = data.detail || 'Restore failed.';
+        st.className = 'status-msg err';
+      }
+    };
+
+    $('createSnapBtn').addEventListener('click', async () => {
+      const st = $('snapStatus');
+      const label = $('snapLabelInput').value.trim() || 'pre_experiment';
+      st.textContent = 'Saving SQLite online backup snapshot...';
+      st.className = 'status-msg';
+      const res = await fetch('/observer/api/admin/snapshots', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        st.textContent = `Saved snapshot "${data.snapshot.filename}" at tick ${data.snapshot.tick}.`;
+        st.className = 'status-msg ok';
+        loadSnapshots();
+      } else {
+        st.textContent = data.detail || 'Snapshot failed.';
+        st.className = 'status-msg err';
+      }
+    });
+    $('refreshSnapBtn').addEventListener('click', loadSnapshots);
+
+    // ------------------------------------------------------------------
+    // Map & Header Controls
+    // ------------------------------------------------------------------
     qcTileX.addEventListener('change', () => { refreshStealthCheck(); updateSelectedTileObjectUI(); });
     qcTileY.addEventListener('change', () => { refreshStealthCheck(); updateSelectedTileObjectUI(); });
-    showZonesToggle.addEventListener('change', renderMap);
-    showSightToggle.addEventListener('change', renderMap);
+    $('showZonesToggle').addEventListener('change', renderMap);
+    $('showSightToggle').addEventListener('change', renderMap);
 
     canvas.addEventListener('mousemove', (ev) => {
       if (!state) return;
@@ -1288,8 +2863,8 @@
         qcTileX.value = x;
         qcTileY.value = y;
         const z = zoneAt(x, y);
-        selectedTileBadge.textContent = `Selected (${x}, ${y}) • ${z.level}`;
-        selectedTileBadge.className = 'badge qc';
+        $('selectedTileBadge').textContent = `Target (${x}, ${y}) • ${z.level}`;
+        $('selectedTileBadge').className = 'badge info';
         refreshStealthCheck();
         updateSelectedTileObjectUI();
         renderMap();
@@ -1298,49 +2873,53 @@
 
     canvas.addEventListener('mouseleave', () => {
       hoverTile = null;
-      hoverInfoEl.textContent = 'Hover any tile to inspect; click a tile to target it in Admin QC.';
+      $('hoverInfo').textContent = 'Hover any tile to inspect; click a tile to target it in Admin QC.';
       renderMap();
     });
 
-    togglePauseBtn.addEventListener('click', async () => {
+    $('togglePauseBtn').addEventListener('click', async () => {
       if (!state) return;
       await fetch(state.paused ? '/observer/api/resume' : '/observer/api/pause', { method: 'POST' });
     });
 
-    timeScaleSelect.addEventListener('change', async () => {
+    $('timeScaleSelect').addEventListener('change', async () => {
       await fetch('/observer/api/time_scale', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ time_scale: Number(timeScaleSelect.value) }),
+        body: JSON.stringify({ time_scale: Number($('timeScaleSelect').value) }),
       });
     });
 
-    checkpointBtn.addEventListener('click', async () => {
-      checkpointBtn.textContent = 'Saving...';
+    $('checkpointBtn').addEventListener('click', async () => {
+      const btn = $('checkpointBtn');
+      btn.textContent = 'Saving...';
       await fetch('/observer/api/checkpoint', { method: 'POST' });
-      checkpointBtn.textContent = 'Saved!';
-      setTimeout(() => { checkpointBtn.textContent = 'Save Checkpoint'; }, 1000);
+      btn.textContent = 'Saved!';
+      setTimeout(() => { btn.textContent = 'Checkpoint'; }, 1000);
     });
 
+    // ------------------------------------------------------------------
+    // AI Minds Panel & Inspector
+    // ------------------------------------------------------------------
     window.loadAgentsPanel = async () => {
       try {
         const res = await fetch('/observer/api/agents');
         if (!res.ok) return;
         const data = await res.json();
         const agents = data.agents || [];
-        agentSummaryCount.textContent = String(agents.length);
+        $('agentSummaryCount').textContent = String(agents.length);
         if (agents.length === 0) {
-          agentSummaryList.innerHTML = '<div class="card"><div class="card-sub">No autonomous inhabitants yet. Click +3 Group above to bring in newcomers.</div></div>';
+          $('agentSummaryList').innerHTML = '<div class="card"><div class="card-sub">No autonomous residents yet. Click +3 above to bring in newcomers.</div></div>';
           return;
         }
-        agentSummaryList.innerHTML = agents.map(a => `
-          <div class="card" style="cursor:pointer; ${selectedAgentId === a.id ? 'border-color: var(--accent);' : ''}" onclick="inspectAgent('${a.id}')">
+        $('agentSummaryList').innerHTML = agents.map(a => `
+          <div class="card selectable ${selectedAgentId === a.id ? 'selected' : ''}" onclick="inspectAgent('${esc(a.id)}')">
             <div class="card-top">
-              <span class="card-name">${a.name}</span>
+              <span class="card-name">${esc(a.name)}</span>
               <span class="badge">Lvl ${a.total_level} • ${a.decision_count} dec</span>
             </div>
-            <div class="card-sub">(${a.x}, ${a.y}) • HP ${a.hp}/${a.max_hp} • ${a.activity}</div>
-            ${a.last_thought ? `<div class="card-sub" style="color:#d8b4fe;margin-top:2px;">"${a.last_thought.slice(0, 88)}"</div>` : ''}
+            <div class="card-sub">(${a.x}, ${a.y}) • HP ${a.hp}/${a.max_hp} • ${esc(a.activity)}</div>
+            ${a.last_thought ? `<div class="card-sub" style="color:#93c5fd;margin-top:2px;">"${esc(a.last_thought.slice(0, 84))}"</div>` : ''}
           </div>
         `).join('');
         if (selectedAgentId && agents.some(a => a.id === selectedAgentId)) {
@@ -1349,18 +2928,23 @@
       } catch (_) {}
     };
 
-    window.inspectAgent = async (agentId) => {
-      selectedAgentId = agentId;
-      try {
-        const res = await fetch(`/observer/api/agents/${encodeURIComponent(agentId)}`);
-        if (!res.ok) return;
-        const d = await res.json();
-        const ent = d.entity;
-        const prof = d.profile;
-        const ss = d.self_state || {};
-        const catalog = (state && state.item_catalog) || {};
-        inspectorNameBadge.textContent = `${ent.name} (${ent.id})`;
+    function renderAgentInspector(d) {
+      const ent = d.entity;
+      const prof = d.profile;
+      const ss = d.self_state || {};
+      const catalog = (state && state.item_catalog) || {};
+      $('inspectorNameBadge').textContent = `${ent.name}`;
 
+      const headerControls = `
+        <div class="form-row">
+          <button class="primary small" onclick="wakeAgent('${esc(ent.id)}', 'decide')">Decide</button>
+          <button class="small" onclick="wakeAgent('${esc(ent.id)}', 'reflect')">Reflect</button>
+          <button class="danger small" onclick="removeAgent('${esc(ent.id)}', '${esc(ent.name)}')">Remove</button>
+          <span class="badge" style="margin-left:auto;">${esc(prof.llm_provider_used || 'mock')}</span>
+        </div>
+      `;
+
+      if (activeMindTab === 'overview') {
         const traitLabels = [
           ['caution_boldness', 'Caution ↔ Bold'],
           ['solitude_sociability', 'Solitude ↔ Social'],
@@ -1381,114 +2965,102 @@
           `;
         }).join('');
 
-        // Skills grid
         const skillOrder = ['hitpoints', 'attack', 'defense', 'woodcutting', 'mining', 'fishing', 'smithing', 'cooking', 'crafting'];
         const skillsMap = ss.skills || {};
-        const skillsHtml = `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-top:4px;">` +
+        const skillsHtml = `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-top:5px;">` +
           skillOrder.filter(k => skillsMap[k]).map(k => {
             const sk = skillsMap[k];
-            return `<div class="card-sub" style="background:#0f141c;padding:3px 5px;border-radius:4px;"><strong>${k.slice(0, 4).toUpperCase()}</strong> L${sk.level} <span style="opacity:0.7;">(${sk.xp})</span></div>`;
+            return `<div class="card-sub" style="background:var(--surface-deep);padding:3px 6px;border-radius:4px;"><strong>${k.slice(0, 4).toUpperCase()}</strong> L${sk.level} <span style="opacity:0.65;">(${sk.xp})</span></div>`;
           }).join('') + `</div>`;
 
-        // Equipped gear with item stats
-        const eq = ss.equipment || {};
-        const gearHtml = ['weapon', 'shield', 'armor'].map(slot => {
-          const iid = eq[slot];
-          if (!iid) return `<div class="card-sub">• ${slot}: <span style="opacity:0.6;">Empty</span></div>`;
-          const info = catalog[iid] || {};
-          const st = formatItemStats(info);
-          return `<div class="card-sub">• <strong>${slot}:</strong> ${info.name || iid}${st ? ` <span style="color:#93c5fd;">(${st})</span>` : ''}</div>`;
-        }).join('');
-
-        // Inventory bag
-        const invArr = ss.inventory || [];
-        const bagHtml = invArr.length
-          ? invArr.map(s => {
-              const info = catalog[s.item_id] || {};
-              const st = formatItemStats(info);
-              return `<div class="card-sub">• ${s.name}${s.quantity > 1 ? ` ×${s.quantity}` : ''}${st ? ` <span style="color:#93c5fd;">(${st})</span>` : ''}</div>`;
-            }).join('')
-          : '<div class="card-sub">Bag is empty.</div>';
-
-        // Personal Bank Vault
-        const bankArr = ss.bank || [];
-        const bankHtml = bankArr.length
-          ? bankArr.map(s => `<div class="card-sub">• ${s.name} ×${s.quantity}</div>`).join('')
-          : '<div class="card-sub">Bank vault is empty.</div>';
-
         const goalsHtml = (d.goals || []).filter(g => g.status === 'active').slice(0, 5)
-          .map(g => `<div class="card-sub">• ${g.title}</div>`).join('') || '<div class="card-sub">No active goals yet.</div>';
+          .map(g => `<div class="card-sub">• ${esc(g.title)}</div>`).join('') || '<div class="card-sub">No active goals yet.</div>';
 
-        const memsHtml = (d.memories || []).slice(0, 8)
-          .map(m => `<div class="card-sub">[T${m.sim_tick} ${m.category}] ${m.summary}</div>`).join('') || '<div class="card-sub">No memories recorded yet.</div>';
-
-        const relsHtml = (d.relationships || []).slice(0, 6)
-          .map(r => `<div class="card-sub">• ${r.target_name}: trust ${r.trust >= 0 ? '+' : ''}${r.trust.toFixed(2)}, aff ${r.affinity >= 0 ? '+' : ''}${r.affinity.toFixed(2)} (${r.interaction_count}×)</div>`).join('')
-          || '<div class="card-sub">No relationships formed yet.</div>';
-
-        const kObj = d.knowledge || {};
-        const knowCount = (kObj.general?.length || 0) + (kObj.mechanical?.length || 0) + (kObj.discovered?.length || 0) + (kObj.social?.length || 0);
-        const knowHtml = [...(kObj.mechanical || []), ...(kObj.discovered || []), ...(kObj.social || [])].slice(0, 6)
-          .map(k => `<div class="card-sub">[${k.category}] ${k.statement}</div>`).join('') || '<div class="card-sub">Only baseline general knowledge so far.</div>';
-
-        agentInspectorBody.innerHTML = `
-          <div class="form-row">
-            <button class="primary small" onclick="wakeAgent('${agentId}', 'decide')">Decide</button>
-            <button class="small" onclick="wakeAgent('${agentId}', 'reflect')">Reflect</button>
-            <button class="danger small" onclick="removeAgent('${agentId}', '${ent.name.replace(/'/g, "\\'")}')">Remove</button>
-            <span class="badge" style="margin-left:auto;">${prof.llm_provider_used || 'mock'}</span>
-          </div>
+        $('agentInspectorBody').innerHTML = `
+          ${headerControls}
           <div class="thought-box">
-            <strong>Latest Thought:</strong> ${prof.last_thought || '(waiting for first deliberation)'}
-            ${prof.last_dialogue ? `<div style="margin-top:4px;color:#fde68a;"><strong>Last Spoken:</strong> "${prof.last_dialogue}"</div>` : ''}
+            <strong>Latest Thought:</strong> ${esc(prof.last_thought || '(waiting for first deliberation)')}
+            ${prof.last_dialogue ? `<div style="margin-top:4px;color:#fde68a;"><strong>Last Spoken:</strong> "${esc(prof.last_dialogue)}"</div>` : ''}
           </div>
           <div class="card">
             <div class="card-top">
               <span class="card-name">Stats &amp; Skills (Lvl ${ent.total_level})</span>
               <span class="badge live">HP ${ss.hp ?? ent.hp}/${ss.max_hp ?? ent.max_hp} • ${ss.coins ?? 0}c</span>
             </div>
-            <div class="card-sub">Bonuses: Atk +${ss.attack_bonus || 0} | Str +${ss.strength_bonus || 0} | Def +${ss.defense_bonus || 0} • Zone: ${ss.security_zone || 'guarded'}</div>
+            <div class="card-sub">Atk +${ss.attack_bonus || 0} • Str +${ss.strength_bonus || 0} • Def +${ss.defense_bonus || 0} • Zone: ${esc(ss.security_zone || 'guarded')}</div>
             ${skillsHtml}
-          </div>
-          <div class="card">
-            <div class="card-top"><span class="card-name">Equipped Gear</span></div>
-            ${gearHtml}
-          </div>
-          <div class="card">
-            <div class="card-top"><span class="card-name">Inventory Bag (${invArr.length}/${ss.inventory_capacity || 28})</span></div>
-            ${bagHtml}
-          </div>
-          <div class="card">
-            <div class="card-top"><span class="card-name">Personal Bank Vault (${bankArr.length} stacks)</span></div>
-            ${bankHtml}
-          </div>
-          <div class="card">
-            <div class="card-top"><span class="card-name">6 Emergent Traits</span><span class="badge">${(prof.arrival_history || {}).arrival_group_id || 'solo'}</span></div>
-            ${traitsHtml}
           </div>
           <div class="card">
             <div class="card-top"><span class="card-name">Active Goals</span></div>
             ${goalsHtml}
           </div>
           <div class="card">
-            <div class="card-top"><span class="card-name">Relationships</span></div>
-            ${relsHtml}
-          </div>
-          <div class="card">
-            <div class="card-top"><span class="card-name">Recent Memories (${(d.memories || []).length})</span></div>
-            ${memsHtml}
-          </div>
-          <div class="card">
-            <div class="card-top"><span class="card-name">Epistemic Knowledge (${knowCount} facts)</span></div>
-            ${knowHtml}
+            <div class="card-top"><span class="card-name">6 Emergent Traits</span><span class="badge">${esc((prof.arrival_history || {}).arrival_group_id || 'solo')}</span></div>
+            ${traitsHtml}
           </div>
         `;
+      } else if (activeMindTab === 'gear') {
+        const eq = ss.equipment || {};
+        const gearHtml = ['weapon', 'shield', 'armor'].map(slot => {
+          const iid = eq[slot];
+          if (!iid) return `<div class="card-sub">• ${slot}: <span style="opacity:0.55;">Empty</span></div>`;
+          const info = catalog[iid] || {};
+          const st = formatItemStats(info);
+          return `<div class="card-sub">• <strong>${slot}:</strong> ${esc(info.name || iid)}${st ? ` <span style="color:#93c5fd;">(${esc(st)})</span>` : ''}</div>`;
+        }).join('');
+
+        const invArr = ss.inventory || [];
+        const bagHtml = invArr.length
+          ? invArr.map(s => {
+              const info = catalog[s.item_id] || {};
+              const st = formatItemStats(info);
+              return `<div class="card-sub">• ${esc(s.name)}${s.quantity > 1 ? ` ×${s.quantity}` : ''}${st ? ` <span style="color:#93c5fd;">(${esc(st)})</span>` : ''}</div>`;
+            }).join('')
+          : '<div class="card-sub">Bag is empty.</div>';
+
+        const bankArr = ss.bank || [];
+        const bankHtml = bankArr.length
+          ? bankArr.map(s => `<div class="card-sub">• ${esc(s.name)} ×${s.quantity}</div>`).join('')
+          : '<div class="card-sub">Bank vault is empty.</div>';
+
+        $('agentInspectorBody').innerHTML = `
+          ${headerControls}
+          <div class="card"><div class="card-top"><span class="card-name">Equipped Gear</span></div>${gearHtml}</div>
+          <div class="card"><div class="card-top"><span class="card-name">Inventory Bag (${invArr.length}/${ss.inventory_capacity || 28})</span></div>${bagHtml}</div>
+          <div class="card"><div class="card-top"><span class="card-name">Personal Bank Vault (${bankArr.length} stacks)</span></div>${bankHtml}</div>
+        `;
+      } else {
+        const memsHtml = (d.memories || []).slice(0, 12)
+          .map(m => `<div class="card-sub">[T${m.sim_tick} ${esc(m.category)}] ${esc(m.summary)}</div>`).join('') || '<div class="card-sub">No memories recorded yet.</div>';
+        const relsHtml = (d.relationships || []).slice(0, 8)
+          .map(r => `<div class="card-sub">• ${esc(r.target_name)}: trust ${r.trust >= 0 ? '+' : ''}${r.trust.toFixed(2)}, aff ${r.affinity >= 0 ? '+' : ''}${r.affinity.toFixed(2)} (${r.interaction_count}×)</div>`).join('')
+          || '<div class="card-sub">No relationships formed yet.</div>';
+        const kObj = d.knowledge || {};
+        const knowCount = (kObj.general?.length || 0) + (kObj.mechanical?.length || 0) + (kObj.discovered?.length || 0) + (kObj.social?.length || 0);
+        const knowHtml = [...(kObj.mechanical || []), ...(kObj.discovered || []), ...(kObj.social || [])].slice(0, 8)
+          .map(k => `<div class="card-sub">[${esc(k.category)}] ${esc(k.statement)}</div>`).join('') || '<div class="card-sub">Only baseline general knowledge so far.</div>';
+
+        $('agentInspectorBody').innerHTML = `
+          ${headerControls}
+          <div class="card"><div class="card-top"><span class="card-name">Relationships</span></div>${relsHtml}</div>
+          <div class="card"><div class="card-top"><span class="card-name">Recent Memories (${(d.memories || []).length})</span></div>${memsHtml}</div>
+          <div class="card"><div class="card-top"><span class="card-name">Epistemic Knowledge (${knowCount} facts)</span></div>${knowHtml}</div>
+        `;
+      }
+    }
+
+    window.inspectAgent = async (agentId) => {
+      selectedAgentId = agentId;
+      try {
+        const res = await fetch(`/observer/api/agents/${encodeURIComponent(agentId)}`);
+        if (!res.ok) return;
+        lastAgentInspectorData = await res.json();
+        renderAgentInspector(lastAgentInspectorData);
       } catch (_) {}
     };
 
     window.openAgentMind = async (agentId) => {
-      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === 'minds'));
-      document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'tab-minds'));
+      switchMainTab('minds');
       selectedAgentId = agentId;
       await loadAgentsPanel();
     };
@@ -1508,8 +3080,9 @@
       if (res.ok) {
         if (selectedAgentId === agentId) {
           selectedAgentId = null;
-          inspectorNameBadge.textContent = 'Select agent';
-          agentInspectorBody.innerHTML = '<div class="card"><div class="card-sub">Agent removed. Select another resident above.</div></div>';
+          lastAgentInspectorData = null;
+          $('inspectorNameBadge').textContent = 'Select resident';
+          $('agentInspectorBody').innerHTML = '<div class="card"><div class="card-sub">Resident removed. Select another resident above.</div></div>';
         }
         await loadAgentsPanel();
       }
@@ -1527,8 +3100,9 @@
       });
       if (res.ok) {
         selectedAgentId = null;
-        inspectorNameBadge.textContent = 'Select agent';
-        agentInspectorBody.innerHTML = '<div class="card"><div class="card-sub">Agents reset. Select a resident above.</div></div>';
+        lastAgentInspectorData = null;
+        $('inspectorNameBadge').textContent = 'Select resident';
+        $('agentInspectorBody').innerHTML = '<div class="card"><div class="card-sub">Agents reset. Select a resident above.</div></div>';
         await loadAgentsPanel();
       }
     };
@@ -1542,113 +3116,9 @@
       await loadAgentsPanel();
     };
 
-    // World Assets Placer handlers
-    document.getElementById('addObjBtn').addEventListener('click', async () => {
-      const objAdminStatus = document.getElementById('objAdminStatus');
-      const body = {
-        kind: document.getElementById('addObjKind').value,
-        x: Number(qcTileX.value),
-        y: Number(qcTileY.value),
-        name: document.getElementById('addObjName').value.trim() || null,
-      };
-      const res = await fetch('/observer/api/admin/objects', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        objAdminStatus.textContent = `Placed "${data.object.name}" (${data.object.kind}) at (${body.x}, ${body.y}).`;
-        objAdminStatus.className = 'status-msg ok';
-      } else {
-        objAdminStatus.textContent = data.detail || 'Could not place object.';
-        objAdminStatus.className = 'status-msg err';
-      }
-    });
-
-    removeObjAtTileBtn.addEventListener('click', async () => {
-      const objId = removeObjAtTileBtn.dataset.objId;
-      if (!objId) return;
-      const objAdminStatus = document.getElementById('objAdminStatus');
-      const res = await fetch(`/observer/api/admin/objects/${encodeURIComponent(objId)}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (res.ok) {
-        objAdminStatus.textContent = `Removed "${data.name}" (${data.object_id}).`;
-        objAdminStatus.className = 'status-msg ok';
-      } else {
-        objAdminStatus.textContent = data.detail || 'Could not remove object.';
-        objAdminStatus.className = 'status-msg err';
-      }
-    });
-
-    // Item Forge handlers
-    window.editForgeItem = (itemId) => {
-      const info = state && state.item_catalog && state.item_catalog[itemId];
-      if (!info) return;
-      document.getElementById('forgeItemId').value = itemId;
-      document.getElementById('forgeItemName').value = info.name || '';
-      document.getElementById('forgeItemCategory').value = info.category || 'misc';
-      document.getElementById('forgeItemSlot').value = info.equip_slot || '';
-      document.getElementById('forgeItemAtk').value = info.attack_bonus || 0;
-      document.getElementById('forgeItemStr').value = info.strength_bonus || 0;
-      document.getElementById('forgeItemDef').value = info.defense_bonus || 0;
-      document.getElementById('forgeItemSpd').value = info.speed_ticks || 4;
-      document.getElementById('forgeItemToolTag').value = (info.tool_tags && info.tool_tags[0]) || '';
-      document.getElementById('forgeItemTier').value = info.tool_tier || 0;
-      document.getElementById('forgeItemHeal').value = info.heal_hp || 0;
-      document.getElementById('forgeItemReqSkill').value = info.req_skill || '';
-      document.getElementById('forgeItemReqLvl').value = info.req_level || 1;
-      document.getElementById('forgeItemDesc').value = info.description || '';
-    };
-
-    window.deleteForgeItem = async (itemId) => {
-      if (!confirm(`Remove item "${itemId}" from the world catalog?`)) return;
-      const forgeStatus = document.getElementById('forgeStatus');
-      const res = await fetch(`/observer/api/admin/items/${encodeURIComponent(itemId)}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (res.ok) {
-        forgeStatus.textContent = `Removed item "${data.name}" (${itemId}).`;
-        forgeStatus.className = 'status-msg ok';
-      } else {
-        forgeStatus.textContent = data.detail || 'Remove failed.';
-        forgeStatus.className = 'status-msg err';
-      }
-    };
-
-    document.getElementById('forgeSaveBtn').addEventListener('click', async () => {
-      const forgeStatus = document.getElementById('forgeStatus');
-      const toolTag = document.getElementById('forgeItemToolTag').value;
-      const body = {
-        item_id: document.getElementById('forgeItemId').value.trim(),
-        name: document.getElementById('forgeItemName').value.trim(),
-        category: document.getElementById('forgeItemCategory').value,
-        equip_slot: document.getElementById('forgeItemSlot').value || null,
-        attack_bonus: Number(document.getElementById('forgeItemAtk').value) || 0,
-        strength_bonus: Number(document.getElementById('forgeItemStr').value) || 0,
-        defense_bonus: Number(document.getElementById('forgeItemDef').value) || 0,
-        speed_ticks: Number(document.getElementById('forgeItemSpd').value) || 4,
-        tool_tags: toolTag ? [toolTag] : [],
-        tool_tier: Number(document.getElementById('forgeItemTier').value) || 0,
-        heal_hp: Number(document.getElementById('forgeItemHeal').value) || 0,
-        req_skill: document.getElementById('forgeItemReqSkill').value || null,
-        req_level: Number(document.getElementById('forgeItemReqLvl').value) || 1,
-        description: document.getElementById('forgeItemDesc').value.trim(),
-      };
-      const res = await fetch('/observer/api/admin/items', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        forgeStatus.textContent = `Saved "${data.item.name}" (${data.item_id}) — ready to spawn!`;
-        forgeStatus.className = 'status-msg ok';
-      } else {
-        forgeStatus.textContent = data.detail || 'Could not save item.';
-        forgeStatus.className = 'status-msg err';
-      }
-    });
-
+    // ------------------------------------------------------------------
+    // WebSocket Live Connection
+    // ------------------------------------------------------------------
     function connectWS() {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       const ws = new WebSocket(`${proto}://${location.host}/observer/ws`);
@@ -1659,12 +3129,13 @@
         updateHoverText();
       };
       ws.onclose = () => {
-        statusBadge.textContent = 'RECONNECTING';
-        statusBadge.className = 'badge';
+        $('statusBadge').textContent = 'RECONNECTING';
+        $('statusBadge').className = 'badge';
         setTimeout(connectWS, 1500);
       };
     }
 
+    toggleAssetGatherVisibility();
     connectWS();
   </script>
 </body>

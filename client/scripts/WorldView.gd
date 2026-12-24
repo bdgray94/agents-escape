@@ -95,6 +95,7 @@ func _apply_entities(entity_list: Array, snap: bool) -> void:
 			"id": ent_id,
 			"name": str(raw_ent.get("name", "Inhabitant")),
 			"visual_role": str(raw_ent.get("visual_role", "inhabitant")),
+			"color": raw_ent.get("color", null),
 			"combat_capable": bool(raw_ent.get("combat_capable", true)),
 			"x": int(raw_ent["x"]),
 			"y": int(raw_ent["y"]),
@@ -348,7 +349,10 @@ func _draw() -> void:
 		var is_outlaw: bool = bool(ent.get("is_outlaw", false))
 
 		draw_circle(pos + Vector2(0, 6), 11.5, Color(0, 0, 0, 0.34))
+		var custom_col = ent.get("color", null)
 		var body_color := _role_color(role, is_self)
+		if role != "inhabitant" and custom_col != null and str(custom_col) != "":
+			body_color = Color.html(str(custom_col))
 		var body_radius := 12.5 if role == "inhabitant" else 11.0
 		draw_circle(pos, body_radius, body_color)
 
@@ -409,7 +413,7 @@ func _role_color(role: String, is_self: bool) -> Color:
 		"shopkeeper":
 			return Color(0.88, 0.60, 0.18)
 		_:
-			return Color(0.7, 0.7, 0.7)
+			return Color(0.95, 0.45, 0.18)
 
 
 func _draw_world_object(obj: Dictionary) -> void:
@@ -417,17 +421,18 @@ func _draw_world_object(obj: Dictionary) -> void:
 	var ty := int(obj["y"])
 	var center := Vector2((tx + 0.5) * TILE_SIZE, (ty + 0.5) * TILE_SIZE)
 	var kind := str(obj.get("kind", ""))
+	var cat := str(obj.get("asset_category", ""))
+	var custom_hex := str(obj.get("color", ""))
 	var available := bool(obj.get("available", true))
 
 	if not available:
-		match kind:
-			"tree", "oak_tree":
-				draw_circle(center + Vector2(0, 4), 8.0, Color(0.42, 0.28, 0.16))
-				draw_circle(center + Vector2(0, 3), 5.0, Color(0.62, 0.47, 0.28))
-			"copper_rock", "tin_rock":
-				draw_circle(center + Vector2(1, 3), 12.0, Color(0.30, 0.31, 0.34))
-			"fishing_spot":
-				draw_arc(center, 6.0, 0.0, TAU, 16, Color(0.45, 0.68, 0.82, 0.35), 1.2)
+		if kind in ["tree", "oak_tree"] or cat == "tree":
+			draw_circle(center + Vector2(0, 4), 8.0, Color(0.42, 0.28, 0.16))
+			draw_circle(center + Vector2(0, 3), 5.0, Color(0.62, 0.47, 0.28))
+		elif kind in ["copper_rock", "tin_rock"] or cat == "ore":
+			draw_circle(center + Vector2(1, 3), 12.0, Color(0.30, 0.31, 0.34))
+		elif kind == "fishing_spot" or cat == "fishing":
+			draw_arc(center, 6.0, 0.0, TAU, 16, Color(0.45, 0.68, 0.82, 0.35), 1.2)
 		return
 
 	match kind:
@@ -482,7 +487,21 @@ func _draw_world_object(obj: Dictionary) -> void:
 			var pulse := 8.0 + sin(_anim_time * 3.0 + float(tx)) * 3.0
 			draw_arc(center, pulse, 0.0, TAU, 20, Color(0.72, 0.92, 1.0, 0.75), 1.8)
 		_:
-			draw_rect(Rect2(center.x - 10, center.y - 10, 20, 20), Color(0.78, 0.56, 0.28), true)
+			var col := Color.html(custom_hex) if custom_hex != "" else Color(0.78, 0.56, 0.28)
+			if cat == "tree":
+				draw_circle(center + Vector2(2, 6), 15.0, Color(0, 0, 0, 0.26))
+				draw_rect(Rect2(center.x - 4, center.y + 2, 8, 12), Color(0.40, 0.25, 0.14), true)
+				draw_circle(center - Vector2(0, 3), 15.0, col)
+				draw_circle(center - Vector2(3, 6), 9.5, col.lightened(0.16))
+			elif cat == "ore":
+				draw_circle(center + Vector2(1, 3), 14.0, Color(0.36, 0.37, 0.41))
+				draw_circle(center - Vector2(4, 2), 4.5, col)
+				draw_circle(center + Vector2(5, 3), 3.8, col.darkened(0.1))
+			elif cat == "fishing":
+				var pulse_c := 8.0 + sin(_anim_time * 3.0 + float(tx)) * 3.0
+				draw_arc(center, pulse_c, 0.0, TAU, 20, col, 1.8)
+			else:
+				draw_rect(Rect2(center.x - 10, center.y - 10, 20, 20), col, true)
 
 
 func _tile_color(ch: String, x: int, y: int) -> Color:

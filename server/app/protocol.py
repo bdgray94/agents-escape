@@ -28,7 +28,7 @@ ActionName = Literal[
     "trade_decline",
 ]
 EntityKind = Literal["player", "ai_inhabitant", "npc"]
-VisualRole = Literal["inhabitant", "cow", "goblin", "guard", "shopkeeper"]
+VisualRole = str
 MortalityMode = Literal["normal", "hardcore_oath"]
 ProcessingTier = Literal["visible", "nearby", "distant"]
 DayPhase = Literal["night", "dawn", "day", "dusk"]
@@ -189,6 +189,7 @@ class EntityPublicView(BaseModel):
     id: str
     name: str
     visual_role: VisualRole = "inhabitant"
+    color: str | None = None
     combat_capable: bool = True
     x: int
     y: int
@@ -217,6 +218,19 @@ class EntityObserverView(EntityPublicView):
     is_admin_spawned: bool = False
     outlaw_ticks_remaining: int = 0
     bank_cooldown_ticks_remaining: int = 0
+    # Observer-only NPC fields (never exposed in EntityPublicView)
+    npc_type: str | None = None
+    attack_lvl: int | None = None
+    defense_lvl: int | None = None
+    max_hit: int | None = None
+    attack_speed_ticks: int | None = None
+    aggressive: bool = False
+    aggro_radius: int | None = None
+    behavior: str | None = None
+    wander_radius: int | None = None
+    respawn_ticks: int | None = None
+    description: str = ""
+    drops: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class WorldObjectView(BaseModel):
@@ -231,6 +245,10 @@ class WorldObjectView(BaseModel):
     description: str
     available: bool = True
     resource_skill: str | None = None
+    asset_category: str | None = None
+    color: str | None = None
+    req_level: int | None = None
+    permanent: bool = True
 
 
 class ObjectStateDelta(BaseModel):
@@ -301,6 +319,8 @@ class ObserverSnapshotPayload(BaseModel):
     terrain_rows: list[str]
     security_zones: list[SecurityZoneView] = Field(default_factory=list)
     item_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    asset_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    npc_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
     npc_templates: list[str] = Field(default_factory=list)
     objects: list[WorldObjectView]
     entities: list[EntityObserverView]
