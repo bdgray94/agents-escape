@@ -104,6 +104,7 @@ async def run_servers(config: ServerConfig | None = None) -> int:
     logger.info("  World Clock    : %s (tick %d, %dms/tick, %.1fx)", engine.world_time.formatted, engine.current_tick, cfg.tick_duration_ms, engine.meta.time_scale)
     logger.info("  AI Inhabitants : %d active (LLM=%s, Embed=%s)", len(agent_manager.profiles), agent_manager.llm.provider_name, agent_manager.embedder.backend_name)
     logger.info("  Game WebSocket : ws://%s:%d/game/ws", cfg.host, cfg.game_port)
+    logger.info("  Web Play (UI)  : http://%s:%d/play", cfg.host, cfg.game_port)
     logger.info("  Observer UI    : http://%s:%d/observer", cfg.host, cfg.observer_port)
     logger.info("  SQLite DB      : %s", cfg.db_path)
 

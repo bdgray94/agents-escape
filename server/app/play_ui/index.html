@@ -1,0 +1,1642 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0c1016" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Agent's Escape — Play</title>
+  <style>
+    :root {
+      --bg: #0c1016;
+      --surface: #131922;
+      --surface-elev: #1a2331;
+      --surface-deep: #0e131b;
+      --border: #253042;
+      --text: #e8edf4;
+      --text-dim: #9aa8bc;
+      --text-muted: #6c7c93;
+      --accent: #d9a441;
+      --accent-soft: rgba(217, 164, 65, 0.16);
+      --green: #4ade80;
+      --green-soft: rgba(74, 222, 128, 0.14);
+      --red: #f87171;
+      --red-soft: rgba(248, 113, 113, 0.15);
+      --sky: #38bdf8;
+      --amber: #fbbf24;
+      --radius: 10px;
+      --radius-sm: 6px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+
+    html, body {
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    body {
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Top HUD */
+    .hud-top {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 6px 10px;
+      padding-top: max(6px, env(safe-area-inset-top));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+      z-index: 20;
+    }
+    .hud-left, .hud-right {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+    .conn-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--amber);
+      flex-shrink: 0;
+      box-shadow: 0 0 6px rgba(251, 191, 36, 0.5);
+    }
+    .conn-dot.ok { background: var(--green); box-shadow: 0 0 7px rgba(74, 222, 128, 0.6); }
+    .conn-dot.err { background: var(--red); box-shadow: 0 0 7px rgba(248, 113, 113, 0.6); }
+
+    .name-btn {
+      background: var(--surface-elev);
+      color: var(--accent);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 4px 8px;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .hp-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--surface-deep);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 3px 8px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+    .hp-bar-wrap {
+      width: 44px;
+      height: 6px;
+      background: #1f2937;
+      border-radius: 3px;
+      overflow: hidden;
+    }
+    .hp-bar-fill {
+      height: 100%;
+      background: var(--green);
+      transition: width 0.2s ease, background 0.2s ease;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-deep);
+      color: var(--text-dim);
+      font-family: var(--mono);
+      white-space: nowrap;
+    }
+    .pill.coins { color: #fde68a; border-color: rgba(217, 164, 65, 0.35); }
+    .pill.zone-bank_safe { color: #facc15; border-color: rgba(250, 204, 21, 0.4); }
+    .pill.zone-guarded { color: var(--green); border-color: rgba(74, 222, 128, 0.35); }
+    .pill.zone-borderlands { color: #fb923c; border-color: rgba(251, 146, 60, 0.4); }
+    .pill.zone-lawless { color: var(--red); border-color: rgba(248, 113, 113, 0.45); }
+    .pill.outlaw { color: #fca5a5; background: var(--red-soft); border-color: rgba(248, 113, 113, 0.6); }
+
+    /* Main Map Stage */
+    .stage {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      background: #080b10;
+      overflow: hidden;
+    }
+    #worldCanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      cursor: pointer;
+    }
+
+    /* Floating Map Controls */
+    .map-fab-col {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      z-index: 10;
+    }
+    .fab-btn {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: rgba(19, 25, 34, 0.88);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 16px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      backdrop-filter: blur(4px);
+    }
+    .fab-btn:active { transform: scale(0.94); border-color: var(--accent); }
+    .fab-btn.active { border-color: var(--accent); color: var(--accent); }
+
+    .quick-actions {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      display: flex;
+      gap: 6px;
+      z-index: 10;
+    }
+    .qa-btn {
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: rgba(19, 25, 34, 0.88);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      backdrop-filter: blur(4px);
+    }
+    .qa-btn:active { transform: scale(0.95); }
+    .qa-btn.combat {
+      background: var(--red-soft);
+      border-color: rgba(248, 113, 113, 0.65);
+      color: #fecaca;
+    }
+
+    /* Toast / Latest Message Banner */
+    .toast-bar {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 8px;
+      z-index: 10;
+      pointer-events: none;
+      display: flex;
+      justify-content: center;
+    }
+    .toast-msg {
+      background: rgba(12, 16, 22, 0.86);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 12px;
+      color: var(--text);
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      backdrop-filter: blur(4px);
+    }
+    .toast-msg.ok { border-color: rgba(217, 164, 65, 0.45); color: #fde68a; }
+    .toast-msg.err { border-color: rgba(248, 113, 113, 0.55); color: #fca5a5; }
+
+    /* Tap Context Popover (prevents accidental combat taps on mobile) */
+    .ctx-menu {
+      position: absolute;
+      z-index: 30;
+      background: var(--surface);
+      border: 1px solid var(--accent);
+      border-radius: var(--radius);
+      padding: 8px;
+      min-width: 170px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.7);
+      display: none;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .ctx-menu.open { display: flex; }
+    .ctx-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+      padding: 2px 4px 4px;
+      border-bottom: 1px solid var(--border);
+    }
+    .ctx-btn {
+      background: var(--surface-elev);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 7px 10px;
+      font-size: 12.5px;
+      font-weight: 600;
+      text-align: left;
+      cursor: pointer;
+    }
+    .ctx-btn:active { background: var(--accent-soft); border-color: var(--accent); }
+    .ctx-btn.danger { color: #fca5a5; border-color: rgba(248, 113, 113, 0.45); background: var(--red-soft); }
+
+    /* Slide-up Drawer */
+    .drawer {
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      max-height: 0;
+      overflow: hidden;
+      transition: max-height 0.2s ease;
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .drawer.open {
+      max-height: 44dvh;
+    }
+    .drawer-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-deep);
+      flex-shrink: 0;
+    }
+    .drawer-title {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      text-transform: uppercase;
+      color: var(--accent);
+    }
+    .drawer-close {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text-dim);
+      border-radius: 5px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .drawer-body {
+      padding: 8px 10px;
+      overflow-y: auto;
+      flex: 1;
+      -webkit-overflow-scrolling: touch;
+      user-select: text;
+    }
+
+    /* Bottom Dock (Chat + Tabs) */
+    .dock {
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      padding: 6px 8px;
+      padding-bottom: max(6px, env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+      z-index: 20;
+    }
+    .chat-row {
+      display: flex;
+      gap: 6px;
+    }
+    .chat-input {
+      flex: 1;
+      background: var(--surface-deep);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      font-size: 14px;
+      font-family: inherit;
+      min-width: 0;
+    }
+    .chat-input:focus { outline: none; border-color: var(--accent); }
+    .send-btn {
+      background: var(--accent-soft);
+      border: 1px solid var(--accent);
+      color: #f6d58e;
+      border-radius: var(--radius-sm);
+      padding: 0 14px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .nav-tabs {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 4px;
+    }
+    .nav-tab {
+      background: var(--surface-elev);
+      color: var(--text-dim);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 7px 2px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+    }
+    .nav-tab.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: #f6d58e;
+    }
+    .tab-badge {
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 0 4px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.1);
+    }
+
+    /* Drawer Content Items */
+    .list { display: flex; flex-direction: column; gap: 6px; }
+    .card {
+      background: var(--surface-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 7px 9px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .card-info { min-width: 0; flex: 1; }
+    .card-name { font-size: 12.5px; font-weight: 700; color: var(--text); }
+    .card-sub { font-size: 11px; color: var(--text-dim); font-family: var(--mono); margin-top: 2px; }
+    .card-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+    .mini-btn {
+      background: var(--surface-deep);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 5px 8px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .mini-btn.primary { background: var(--accent-soft); border-color: var(--accent); color: #f6d58e; }
+    .mini-btn.danger { background: var(--red-soft); border-color: rgba(248, 113, 113, 0.45); color: #fca5a5; }
+    .mini-btn.good { background: var(--green-soft); border-color: rgba(74, 222, 128, 0.45); color: #86efac; }
+
+    .log-entry {
+      font-size: 12px;
+      line-height: 1.4;
+      padding: 3px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+      color: var(--text-dim);
+      word-break: break-word;
+    }
+    .log-entry.speech { color: #fef08a; }
+    .log-entry.combat { color: #fca5a5; }
+    .log-entry.ok { color: #86efac; }
+    .log-entry.err { color: #f87171; }
+    .log-time { font-family: var(--mono); font-size: 10px; color: var(--text-muted); margin-right: 5px; }
+
+    .skill-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+      gap: 6px;
+    }
+    .skill-card {
+      background: var(--surface-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 7px 9px;
+    }
+    .skill-top { display: flex; justify-content: space-between; font-size: 12px; font-weight: 700; }
+    .skill-lvl { font-family: var(--mono); color: var(--accent); }
+    .xp-track {
+      height: 4px;
+      background: var(--surface-deep);
+      border-radius: 2px;
+      margin-top: 5px;
+      overflow: hidden;
+    }
+    .xp-fill { height: 100%; background: var(--sky); }
+
+    /* Name Modal */
+    .modal-bg {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(8, 11, 16, 0.82);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+    .modal-bg.open { display: flex; }
+    .modal-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      width: 100%;
+      max-width: 340px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .modal-card h3 { color: var(--accent); font-size: 15px; }
+    .modal-card p { font-size: 12px; color: var(--text-dim); line-height: 1.4; }
+    .modal-card input {
+      background: var(--surface-deep);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 9px 10px;
+      font-size: 14px;
+    }
+    .modal-actions { display: flex; gap: 8px; justify-content: flex-end; }
+  </style>
+</head>
+<body>
+  <header class="hud-top">
+    <div class="hud-left">
+      <span id="connDot" class="conn-dot" title="Connection status"></span>
+      <button id="nameBtn" class="name-btn" title="Change character name">
+        <span id="playerNameLabel">Visitor</span>
+      </button>
+      <div class="hp-pill" title="Hitpoints">
+        <div class="hp-bar-wrap"><div id="hpFill" class="hp-bar-fill" style="width:100%"></div></div>
+        <span id="hpText">--/--</span>
+      </div>
+      <span id="coinsPill" class="pill coins">0g</span>
+    </div>
+    <div class="hud-right">
+      <span id="zonePill" class="pill zone-guarded">Ashbrook</span>
+      <span id="outlawPill" class="pill outlaw" style="display:none;">OUTLAW</span>
+      <span id="clockPill" class="pill">--:--</span>
+    </div>
+  </header>
+
+  <main class="stage">
+    <canvas id="worldCanvas"></canvas>
+
+    <div class="quick-actions">
+      <button id="btnRest" class="qa-btn" title="Rest to recover HP">Rest</button>
+      <button id="btnFlee" class="qa-btn combat" style="display:none;" title="Flee combat">Flee</button>
+      <button id="btnStop" class="qa-btn" title="Stop current action">Stop</button>
+    </div>
+
+    <div class="map-fab-col">
+      <button id="btnZoomIn" class="fab-btn" title="Zoom in">+</button>
+      <button id="btnZoomOut" class="fab-btn" title="Zoom out">−</button>
+      <button id="btnCenter" class="fab-btn active" title="Follow player">◎</button>
+    </div>
+
+    <div id="ctxMenu" class="ctx-menu"></div>
+
+    <div class="toast-bar">
+      <div id="toastMsg" class="toast-msg">Connecting to Ashbrook Vale...</div>
+    </div>
+  </main>
+
+  <section id="drawer" class="drawer">
+    <div class="drawer-header">
+      <span id="drawerTitle" class="drawer-title">Log</span>
+      <button id="drawerCloseBtn" class="drawer-close">Hide</button>
+    </div>
+    <div id="drawerBody" class="drawer-body"></div>
+  </section>
+
+  <footer class="dock">
+    <form id="chatForm" class="chat-row">
+      <input id="chatInput" class="chat-input" type="text" placeholder="Say something to nearby inhabitants..." maxlength="200" autocomplete="off" />
+      <button type="submit" class="send-btn">Say</button>
+    </form>
+    <div class="nav-tabs">
+      <button class="nav-tab" data-tab="log">Log</button>
+      <button class="nav-tab" data-tab="bag">Bag <span id="bagBadge" class="tab-badge">0</span></button>
+      <button class="nav-tab" data-tab="skills">Skills</button>
+      <button class="nav-tab" data-tab="gear">Gear</button>
+      <button class="nav-tab" data-tab="bank">Bank <span id="bankBadge" class="tab-badge">0</span></button>
+      <button class="nav-tab" data-tab="trades">Trade <span id="tradeBadge" class="tab-badge" style="display:none;">0</span></button>
+    </div>
+  </footer>
+
+  <div id="nameModal" class="modal-bg">
+    <div class="modal-card">
+      <h3>Character Profile</h3>
+      <p>Choose your inhabitant name. Your character ID is saved in this browser so you reconnect to the same character.</p>
+      <input id="nameInput" type="text" maxlength="24" placeholder="Enter character name" />
+      <div class="modal-actions">
+        <button id="nameCancelBtn" class="mini-btn">Cancel</button>
+        <button id="nameSaveBtn" class="mini-btn primary">Connect</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ------------------------------------------------------------------
+    // Agent's Escape — Mobile & Web Inhabitant Client (Port 8765 /play)
+    // Uses strictly the public Inhabitant WebSocket protocol (/game/ws).
+    // ------------------------------------------------------------------
+    const $ = (id) => document.getElementById(id);
+
+    const DEFAULT_TILE_COLORS = {
+      '.': '#3b6838',
+      'p': '#8e7754',
+      'c': '#7a828d',
+      'f': '#755336',
+      'b': '#9e754c',
+      'r': '#5b5e63',
+      '~': '#285e8a',
+      '#': '#2f343b',
+    };
+    const OBJ_COLORS = {
+      shrine: '#b794f4',
+      signpost: '#e6c57f',
+      bank_chest: '#eab308',
+      anvil: '#94a3b8',
+      furnace: '#ef4444',
+      shop_counter: '#d97706',
+      notice_board: '#fcd34d',
+      lantern: '#fef08a',
+      tree: '#1e5428',
+      oak_tree: '#143d1d',
+      copper_rock: '#d97742',
+      tin_rock: '#cbd5e1',
+      fishing_spot: '#38bdf8',
+    };
+    const ROLE_COLORS = {
+      inhabitant: '#60a5fa',
+      cow: '#a16207',
+      goblin: '#84cc16',
+      guard: '#94a3b8',
+      shopkeeper: '#f59e0b',
+    };
+
+    // Persistent player identity in localStorage
+    function getOrCreatePlayerId() {
+      let id = localStorage.getItem('ae_player_entity_id');
+      if (!id) {
+        id = 'player_' + Math.random().toString(36).slice(2, 10);
+        localStorage.setItem('ae_player_entity_id', id);
+      }
+      return id;
+    }
+    let playerEntityId = getOrCreatePlayerId();
+    let playerName = localStorage.getItem('ae_player_name') || 'Visitor';
+    $('playerNameLabel').textContent = playerName;
+
+    // World state
+    let ws = null;
+    let reqCounter = 0;
+    let reconnectTimer = null;
+    let worldInit = null;
+    let selfEntityId = playerEntityId;
+    let selfState = null;
+    let worldTime = null;
+    let tickDurationMs = 600;
+    let lastTickMs = performance.now();
+
+    let mapWidth = 32;
+    let mapHeight = 32;
+    let chunked = false;
+    let chunkSize = 32;
+    let chunksX = 1;
+    let chunksY = 1;
+    let tileLegend = {};
+    let terrainRows = [];
+    const loadedChunks = new Map();     // "cx,cy" -> { cx, cy, size, terrain_rows }
+    const requestedChunks = new Set();  // "cx,cy"
+    let securityZones = [];
+    let itemCatalog = {};
+    let spriteCatalog = { assets: {}, npcs: {}, agent_skins: [] };
+    const spriteImageCache = new Map();
+
+    const objectsById = new Map();      // id -> WorldObjectView
+    const entitiesById = new Map();     // id -> EntityPublicView
+    let groundLoot = [];
+    const speechBubbles = new Map();    // actor_id -> { text, expiresAt }
+    const tapRipples = [];              // { x, y, createdAt }
+
+    // Logs & UI state
+    const logEntries = [];
+    let activeTab = null;
+
+    // Camera state (world tile coordinates at screen center)
+    let camX = 16;
+    let camY = 16;
+    let tilePx = 36;
+    let followPlayer = true;
+
+    const canvas = $('worldCanvas');
+    const ctx = canvas.getContext('2d');
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, (c) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[c]));
+    }
+
+    function setToast(text, kind = '') {
+      const el = $('toastMsg');
+      el.textContent = text;
+      el.className = 'toast-msg' + (kind ? ' ' + kind : '');
+    }
+
+    function addLog(text, kind = '') {
+      const stamp = worldTime ? `D${worldTime.day} ${String(worldTime.hour).padStart(2, '0')}:${String(worldTime.minute).padStart(2, '0')}` : '--:--';
+      logEntries.unshift({ stamp, text, kind });
+      if (logEntries.length > 120) logEntries.pop();
+      if (activeTab === 'log') renderDrawer();
+    }
+
+    function getSpriteImg(dataUrl) {
+      if (!dataUrl) return null;
+      let img = spriteImageCache.get(dataUrl);
+      if (!img) {
+        img = new Image();
+        img.src = dataUrl;
+        spriteImageCache.set(dataUrl, img);
+      }
+      return img.complete && img.naturalWidth > 0 ? img : null;
+    }
+
+    function hashString(str) {
+      let h = 2166136261;
+      for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      return h >>> 0;
+    }
+
+    function getEntitySprite(ent) {
+      if (ent.visual_role === 'inhabitant') {
+        const skins = spriteCatalog.agent_skins || [];
+        if (skins.length > 0) {
+          const entry = skins[hashString(ent.id) % skins.length];
+          return getSpriteImg(typeof entry === 'string' ? entry : entry?.data_url);
+        }
+        return null;
+      }
+      const npcEntry = spriteCatalog.npcs?.[ent.visual_role] || spriteCatalog.npcs?.[ent.name.toLowerCase()];
+      return getSpriteImg(typeof npcEntry === 'string' ? npcEntry : npcEntry?.data_url);
+    }
+
+    function getObjectSprite(obj) {
+      const entry = spriteCatalog.assets?.[obj.kind];
+      return getSpriteImg(typeof entry === 'string' ? entry : entry?.data_url);
+    }
+
+    // ------------------------------------------------------------------
+    // WebSocket Connection & Protocol Handling
+    // ------------------------------------------------------------------
+    function connect() {
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      if (ws) {
+        try { ws.close(); } catch (_) {}
+      }
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      const url = `${proto}://${location.host}/game/ws?entity_id=${encodeURIComponent(playerEntityId)}&name=${encodeURIComponent(playerName)}`;
+      $('connDot').className = 'conn-dot';
+      setToast(`Connecting as ${playerName}...`);
+
+      ws = new WebSocket(url);
+      ws.onopen = () => {
+        $('connDot').className = 'conn-dot ok';
+        setToast(`Connected as ${playerName}`, 'ok');
+      };
+      ws.onmessage = (ev) => {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (_) { return; }
+        handlePacket(msg);
+      };
+      ws.onclose = () => {
+        $('connDot').className = 'conn-dot err';
+        setToast('Disconnected — reconnecting...', 'err');
+        reconnectTimer = setTimeout(connect, 2200);
+      };
+      ws.onerror = () => {
+        $('connDot').className = 'conn-dot err';
+      };
+    }
+
+    function sendAction(action, params = {}) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        setToast('Not connected to server.', 'err');
+        return;
+      }
+      reqCounter += 1;
+      ws.send(JSON.stringify({
+        type: 'action_request',
+        request_id: `web_${Date.now()}_${reqCounter}`,
+        action,
+        params,
+      }));
+    }
+
+    function requestVisibleChunks() {
+      if (!chunked || !ws || ws.readyState !== WebSocket.OPEN) return;
+      const halfW = (canvas.clientWidth / tilePx) / 2 + 4;
+      const halfH = (canvas.clientHeight / tilePx) / 2 + 4;
+      const minCx = Math.max(0, Math.floor((camX - halfW) / chunkSize));
+      const maxCx = Math.min(chunksX - 1, Math.floor((camX + halfW) / chunkSize));
+      const minCy = Math.max(0, Math.floor((camY - halfH) / chunkSize));
+      const maxCy = Math.min(chunksY - 1, Math.floor((camY + halfH) / chunkSize));
+
+      const needed = [];
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          const key = `${cx},${cy}`;
+          if (!loadedChunks.has(key) && !requestedChunks.has(key)) {
+            requestedChunks.add(key);
+            needed.push([cx, cy]);
+            if (needed.length >= 25) break;
+          }
+        }
+        if (needed.length >= 25) break;
+      }
+      if (needed.length > 0) {
+        ws.send(JSON.stringify({ type: 'chunk_request', chunks: needed }));
+      }
+    }
+
+    function handlePacket(msg) {
+      if (msg.type === 'world_init') {
+        worldInit = msg;
+        selfEntityId = msg.self_entity_id || playerEntityId;
+        tickDurationMs = msg.tick_duration_ms || 600;
+        lastTickMs = performance.now();
+        worldTime = msg.world_time;
+        mapWidth = msg.width || 32;
+        mapHeight = msg.height || 32;
+        chunked = Boolean(msg.chunked);
+        chunkSize = msg.chunk_size || 32;
+        chunksX = msg.chunks_x || 1;
+        chunksY = msg.chunks_y || 1;
+        tileLegend = msg.tile_legend || {};
+        terrainRows = msg.terrain_rows || [];
+        securityZones = msg.security_zones || [];
+        itemCatalog = msg.item_catalog || {};
+        spriteCatalog = msg.sprite_catalog || { assets: {}, npcs: {}, agent_skins: [] };
+
+        loadedChunks.clear();
+        requestedChunks.clear();
+        objectsById.clear();
+        for (const obj of (msg.objects || [])) {
+          objectsById.set(obj.id, obj);
+        }
+        for (const ch of (msg.initial_chunks || [])) {
+          loadedChunks.set(`${ch.cx},${ch.cy}`, ch);
+          for (const obj of (ch.objects || [])) {
+            objectsById.set(obj.id, obj);
+          }
+        }
+
+        entitiesById.clear();
+        for (const ent of (msg.entities || [])) {
+          entitiesById.set(ent.id, ent);
+        }
+        groundLoot = msg.ground_loot || [];
+        selfState = msg.self_state || null;
+
+        const me = entitiesById.get(selfEntityId);
+        if (me) {
+          camX = me.x + 0.5;
+          camY = me.y + 0.5;
+        }
+        updateHud();
+        requestVisibleChunks();
+        addLog(`Entered ${msg.region_name || 'Ashbrook Vale'} (${mapWidth}×${mapHeight}).`, 'ok');
+      } else if (msg.type === 'chunk_data') {
+        for (const ch of (msg.chunks || [])) {
+          const key = `${ch.cx},${ch.cy}`;
+          loadedChunks.set(key, ch);
+          requestedChunks.delete(key);
+          for (const obj of (ch.objects || [])) {
+            objectsById.set(obj.id, obj);
+          }
+        }
+      } else if (msg.type === 'tick_delta') {
+        lastTickMs = performance.now();
+        worldTime = msg.world_time || worldTime;
+
+        entitiesById.clear();
+        for (const ent of (msg.entities || [])) {
+          entitiesById.set(ent.id, ent);
+        }
+
+        for (const delta of (msg.object_states || [])) {
+          if (delta.removed) {
+            objectsById.delete(delta.id);
+          } else {
+            const existing = objectsById.get(delta.id);
+            if (existing) {
+              existing.name = delta.name;
+              existing.available = delta.available;
+              if (delta.planted_stage !== undefined) existing.planted_stage = delta.planted_stage;
+              if (delta.structure_state !== undefined) existing.structure_state = delta.structure_state;
+              if (delta.structure_hp !== undefined) existing.structure_hp = delta.structure_hp;
+            }
+          }
+        }
+
+        groundLoot = msg.ground_loot || [];
+        if (msg.self_state) selfState = msg.self_state;
+
+        for (const ev of (msg.events || [])) {
+          const et = ev.event_type || '';
+          if (et === 'speech' && ev.actor_id) {
+            const spoken = ev.payload?.message || ev.summary;
+            speechBubbles.set(ev.actor_id, { text: spoken, expiresAt: performance.now() + 6500 });
+            addLog(ev.summary, 'speech');
+          } else if (et === 'combat' || et === 'death') {
+            addLog(ev.summary, 'combat');
+          } else if (ev.summary) {
+            addLog(ev.summary, '');
+          }
+        }
+        updateHud();
+        requestVisibleChunks();
+      } else if (msg.type === 'action_result') {
+        const text = msg.message || msg.reason_code || msg.status;
+        if (msg.status === 'rejected') {
+          setToast(text, 'err');
+          addLog(`[${msg.reason_code || 'REJECTED'}] ${text}`, 'err');
+        } else if (msg.status === 'completed') {
+          setToast(text, 'ok');
+          addLog(text, 'ok');
+        } else if (text) {
+          setToast(text, '');
+        }
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // HUD & Drawer Rendering
+    // ------------------------------------------------------------------
+    function updateHud() {
+      if (worldTime) {
+        $('clockPill').textContent = `D${worldTime.day} ${String(worldTime.hour).padStart(2, '0')}:${String(worldTime.minute).padStart(2, '0')}`;
+      }
+      if (!selfState) return;
+      const hpPct = Math.max(0, Math.min(100, (selfState.hp / Math.max(1, selfState.max_hp)) * 100));
+      $('hpText').textContent = `${selfState.hp}/${selfState.max_hp}`;
+      const fill = $('hpFill');
+      fill.style.width = `${hpPct}%`;
+      fill.style.background = hpPct > 50 ? 'var(--green)' : (hpPct > 25 ? 'var(--amber)' : 'var(--red)');
+
+      $('coinsPill').textContent = `${selfState.coins}g`;
+      const zp = $('zonePill');
+      zp.textContent = selfState.security_zone_name || selfState.security_zone;
+      zp.className = `pill zone-${selfState.security_zone || 'guarded'}`;
+
+      $('outlawPill').style.display = selfState.is_outlaw ? 'inline-flex' : 'none';
+      $('btnFlee').style.display = selfState.in_combat ? 'inline-flex' : 'none';
+
+      $('bagBadge').textContent = String((selfState.inventory || []).length);
+      $('bankBadge').textContent = String((selfState.bank || []).length);
+
+      const pendingCount = (selfState.pending_trades || []).length;
+      const tb = $('tradeBadge');
+      tb.textContent = String(pendingCount);
+      tb.style.display = pendingCount > 0 ? 'inline-block' : 'none';
+
+      if (activeTab && activeTab !== 'log') renderDrawer();
+    }
+
+    function renderDrawer() {
+      const body = $('drawerBody');
+      if (!activeTab) return;
+
+      if (activeTab === 'log') {
+        $('drawerTitle').textContent = 'Adventure Log & Chat';
+        body.innerHTML = logEntries.length
+          ? logEntries.map((e) => `<div class="log-entry ${e.kind}"><span class="log-time">${esc(e.stamp)}</span>${esc(e.text)}</div>`).join('')
+          : '<div class="card-sub">No events yet.</div>';
+        return;
+      }
+
+      if (!selfState) {
+        body.innerHTML = '<div class="card-sub">Waiting for character state...</div>';
+        return;
+      }
+
+      if (activeTab === 'bag') {
+        const inv = selfState.inventory || [];
+        $('drawerTitle').textContent = `Inventory (${inv.length}/${selfState.inventory_capacity || 28})`;
+        if (!inv.length) {
+          body.innerHTML = '<div class="card-sub">Your backpack is empty. Tap trees, rocks, or loot to gather items!</div>';
+          return;
+        }
+        body.innerHTML = '<div class="list">' + inv.map((it) => {
+          const cat = itemCatalog[it.item_id] || {};
+          const btns = [];
+          if (it.category === 'food' || cat.heal_amount > 0) {
+            btns.push(`<button class="mini-btn good" onclick="doBagAction('eat','${esc(it.item_id)}')">Eat</button>`);
+          }
+          if (it.category === 'equipment' || cat.equip_slot) {
+            btns.push(`<button class="mini-btn primary" onclick="doBagAction('equip','${esc(it.item_id)}')">Equip</button>`);
+          }
+          if (it.category === 'seed' || cat.grows_into) {
+            btns.push(`<button class="mini-btn good" onclick="doBagAction('plant','${esc(it.item_id)}')">Plant</button>`);
+          }
+          btns.push(`<button class="mini-btn" onclick="doBankDeposit('${esc(it.item_id)}', ${it.quantity})">Bank</button>`);
+          btns.push(`<button class="mini-btn danger" onclick="doBagAction('drop','${esc(it.item_id)}')">Drop</button>`);
+          return `
+            <div class="card">
+              <div class="card-info">
+                <div class="card-name">${esc(it.name)} ×${it.quantity}</div>
+                <div class="card-sub">${esc(it.category)}</div>
+              </div>
+              <div class="card-actions">${btns.join('')}</div>
+            </div>`;
+        }).join('') + '</div>';
+        return;
+      }
+
+      if (activeTab === 'skills') {
+        $('drawerTitle').textContent = 'Skills & Levels';
+        const skills = Object.values(selfState.skills || {});
+        body.innerHTML = '<div class="skill-grid">' + skills.map((sk) => {
+          const next = sk.next_level_xp || sk.xp || 1;
+          const pct = Math.min(100, Math.round((sk.xp / Math.max(1, next)) * 100));
+          return `
+            <div class="skill-card">
+              <div class="skill-top">
+                <span>${esc(sk.skill.charAt(0).toUpperCase() + sk.skill.slice(1))}</span>
+                <span class="skill-lvl">Lv ${sk.level}</span>
+              </div>
+              <div class="card-sub">${sk.xp}${sk.next_level_xp ? ` / ${sk.next_level_xp} xp` : ' xp'}</div>
+              <div class="xp-track"><div class="xp-fill" style="width:${pct}%"></div></div>
+            </div>`;
+        }).join('') + '</div>';
+        return;
+      }
+
+      if (activeTab === 'gear') {
+        $('drawerTitle').textContent = `Equipment (Atk +${selfState.attack_bonus} · Str +${selfState.strength_bonus} · Def +${selfState.defense_bonus})`;
+        const eq = selfState.equipment || {};
+        const slots = Object.keys(eq);
+        body.innerHTML = '<div class="list">' + slots.map((slot) => {
+          const itemId = eq[slot];
+          const itemName = itemId ? (itemCatalog[itemId]?.name || itemId) : 'Empty';
+          return `
+            <div class="card">
+              <div class="card-info">
+                <div class="card-name">${esc(slot.toUpperCase())}: ${esc(itemName)}</div>
+              </div>
+              <div class="card-actions">
+                ${itemId ? `<button class="mini-btn" onclick="doUnequip('${esc(slot)}')">Unequip</button>` : ''}
+              </div>
+            </div>`;
+        }).join('') + '</div>';
+        return;
+      }
+
+      if (activeTab === 'bank') {
+        const bank = selfState.bank || [];
+        $('drawerTitle').textContent = `Personal Bank (${bank.length} stacks)`;
+        if (!bank.length) {
+          body.innerHTML = '<div class="card-sub">Your bank is empty. Stand next to the Ashbrook Bank Chest and tap "Bank" on items in your Bag to deposit them safely.</div>';
+          return;
+        }
+        body.innerHTML = '<div class="list">' + bank.map((it) => `
+          <div class="card">
+            <div class="card-info">
+              <div class="card-name">${esc(it.name)} ×${it.quantity}</div>
+              <div class="card-sub">${esc(it.category)}</div>
+            </div>
+            <div class="card-actions">
+              <button class="mini-btn primary" onclick="doBankWithdraw('${esc(it.item_id)}', 1)">Take 1</button>
+              ${it.quantity > 1 ? `<button class="mini-btn" onclick="doBankWithdraw('${esc(it.item_id)}', ${it.quantity})">All</button>` : ''}
+            </div>
+          </div>`).join('') + '</div>';
+        return;
+      }
+
+      if (activeTab === 'trades') {
+        const trades = selfState.pending_trades || [];
+        $('drawerTitle').textContent = `Pending Trades (${trades.length})`;
+        if (!trades.length) {
+          body.innerHTML = '<div class="card-sub">No active trade offers right now.</div>';
+          return;
+        }
+        body.innerHTML = '<div class="list">' + trades.map((tr) => {
+          const isIncoming = tr.to_entity_id === selfEntityId;
+          return `
+            <div class="card">
+              <div class="card-info">
+                <div class="card-name">${esc(tr.from_name)} → ${esc(tr.to_name)}</div>
+                <div class="card-sub">Offers: ${esc(tr.offer_summary || 'nothing')} · Wants: ${esc(tr.request_summary || 'nothing')}</div>
+              </div>
+              <div class="card-actions">
+                ${isIncoming ? `<button class="mini-btn good" onclick="sendAction('trade_accept',{trade_id:'${esc(tr.trade_id)}'})">Accept</button>` : ''}
+                <button class="mini-btn danger" onclick="sendAction('trade_decline',{trade_id:'${esc(tr.trade_id)}'})">${isIncoming ? 'Decline' : 'Cancel'}</button>
+              </div>
+            </div>`;
+        }).join('') + '</div>';
+      }
+    }
+
+    window.doBagAction = (action, itemId) => {
+      if (action === 'drop') sendAction('drop', { item_id: itemId, quantity: 1 });
+      else if (action === 'plant') {
+        const me = entitiesById.get(selfEntityId);
+        if (me) sendAction('plant', { seed_item_id: itemId, x: me.x, y: me.y });
+      } else {
+        sendAction(action, { item_id: itemId });
+      }
+    };
+    window.doUnequip = (slot) => sendAction('unequip', { slot });
+    window.doBankDeposit = (itemId, qty) => sendAction('bank_deposit', { item_id: itemId, quantity: qty });
+    window.doBankWithdraw = (itemId, qty) => sendAction('bank_withdraw', { item_id: itemId, quantity: qty });
+
+    // Drawer tab switching
+    document.querySelectorAll('.nav-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.tab;
+        if (activeTab === tab) {
+          activeTab = null;
+          $('drawer').classList.remove('open');
+          document.querySelectorAll('.nav-tab').forEach((b) => b.classList.remove('active'));
+        } else {
+          activeTab = tab;
+          $('drawer').classList.add('open');
+          document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+          renderDrawer();
+        }
+      });
+    });
+    $('drawerCloseBtn').addEventListener('click', () => {
+      activeTab = null;
+      $('drawer').classList.remove('open');
+      document.querySelectorAll('.nav-tab').forEach((b) => b.classList.remove('active'));
+    });
+
+    // Quick buttons & Chat
+    $('btnRest').addEventListener('click', () => sendAction('rest', {}));
+    $('btnFlee').addEventListener('click', () => sendAction('flee', {}));
+    $('btnStop').addEventListener('click', () => sendAction('stop', {}));
+    $('btnZoomIn').addEventListener('click', () => { tilePx = Math.min(72, Math.round(tilePx * 1.2)); requestVisibleChunks(); });
+    $('btnZoomOut').addEventListener('click', () => { tilePx = Math.max(16, Math.round(tilePx / 1.2)); requestVisibleChunks(); });
+    $('btnCenter').addEventListener('click', () => {
+      followPlayer = true;
+      $('btnCenter').classList.add('active');
+      const me = entitiesById.get(selfEntityId);
+      if (me) { camX = me.x + 0.5; camY = me.y + 0.5; }
+      requestVisibleChunks();
+    });
+
+    $('chatForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = $('chatInput');
+      const msg = input.value.trim();
+      if (!msg) return;
+      sendAction('say', { message: msg });
+      input.value = '';
+      input.blur();
+    });
+
+    // Character Name Modal
+    $('nameBtn').addEventListener('click', () => {
+      $('nameInput').value = playerName;
+      $('nameModal').classList.add('open');
+      setTimeout(() => $('nameInput').focus(), 50);
+    });
+    $('nameCancelBtn').addEventListener('click', () => $('nameModal').classList.remove('open'));
+    $('nameSaveBtn').addEventListener('click', () => {
+      const next = $('nameInput').value.trim();
+      if (next) {
+        playerName = next;
+        localStorage.setItem('ae_player_name', playerName);
+        $('playerNameLabel').textContent = playerName;
+        $('nameModal').classList.remove('open');
+        connect();
+      }
+    });
+
+    // ------------------------------------------------------------------
+    // Canvas Coordinates, Hit-Testing & Touch/Mouse Interaction
+    // ------------------------------------------------------------------
+    function screenToTile(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      const sx = clientX - rect.left;
+      const sy = clientY - rect.top;
+      const wx = camX + (sx - rect.width / 2) / tilePx;
+      const wy = camY + (sy - rect.height / 2) / tilePx;
+      return { x: Math.floor(wx), y: Math.floor(wy), sx, sy };
+    }
+
+    function getTileChar(tx, ty) {
+      if (tx < 0 || ty < 0 || tx >= mapWidth || ty >= mapHeight) return null;
+      if (chunked) {
+        const cx = Math.floor(tx / chunkSize);
+        const cy = Math.floor(ty / chunkSize);
+        const ch = loadedChunks.get(`${cx},${cy}`);
+        if (!ch || !ch.terrain_rows) return null;
+        const row = ch.terrain_rows[ty - cy * chunkSize];
+        return row ? row[tx - cx * chunkSize] : null;
+      }
+      const row = terrainRows[ty];
+      return row ? row[tx] : null;
+    }
+
+    function findHitAt(tx, ty) {
+      let entity = null;
+      for (const ent of entitiesById.values()) {
+        if (ent.id === selfEntityId) continue;
+        if (ent.x === tx && ent.y === ty) { entity = ent; break; }
+      }
+      const loot = groundLoot.find((l) => l.x === tx && l.y === ty) || null;
+      let obj = null;
+      for (const o of objectsById.values()) {
+        const w = o.width || 1;
+        const h = o.height || 1;
+        if (tx >= o.x && tx < o.x + w && ty >= o.y && ty < o.y + h) {
+          obj = o;
+          break;
+        }
+      }
+      return { entity, loot, obj };
+    }
+
+    function closeContextMenu() {
+      $('ctxMenu').classList.remove('open');
+    }
+
+    function openContextMenu(sx, sy, title, items) {
+      const menu = $('ctxMenu');
+      menu.innerHTML = `<div class="ctx-title">${esc(title)}</div>`;
+      for (const item of items) {
+        const b = document.createElement('button');
+        b.className = 'ctx-btn' + (item.danger ? ' danger' : '');
+        b.textContent = item.label;
+        b.onclick = () => { closeContextMenu(); item.onClick(); };
+        menu.appendChild(b);
+      }
+      menu.classList.add('open');
+      const rect = canvas.getBoundingClientRect();
+      const left = Math.max(8, Math.min(rect.width - 185, sx - 80));
+      const top = Math.max(8, Math.min(rect.height - (items.length * 40 + 48), sy - 20));
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+    }
+
+    function handlePrimaryTap(clientX, clientY) {
+      closeContextMenu();
+      const { x: tx, y: ty, sx, sy } = screenToTile(clientX, clientY);
+      if (tx < 0 || ty < 0 || tx >= mapWidth || ty >= mapHeight) return;
+      tapRipples.push({ x: tx + 0.5, y: ty + 0.5, createdAt: performance.now() });
+
+      const { entity, loot, obj } = findHitAt(tx, ty);
+      if (loot) {
+        sendAction('pickup', { loot_id: loot.id, auto_approach: true });
+        return;
+      }
+      if (entity) {
+        const isFriendly = entity.visual_role === 'inhabitant' || entity.visual_role === 'guard' || entity.visual_role === 'shopkeeper';
+        if (!isFriendly && entity.combat_capable) {
+          sendAction('attack', { target_id: entity.id, auto_approach: true });
+          return;
+        }
+        const actions = [
+          { label: 'Inspect', onClick: () => sendAction('inspect', { target_id: entity.id }) },
+          { label: 'Greet', onClick: () => sendAction('say', { message: `Hello ${entity.name}!` }) },
+          { label: 'Walk Here', onClick: () => sendAction('move_to', { x: tx, y: ty }) },
+        ];
+        if (entity.combat_capable) {
+          actions.push({ label: 'Attack', danger: true, onClick: () => sendAction('attack', { target_id: entity.id, auto_approach: true }) });
+        }
+        openContextMenu(sx, sy, entity.name, actions);
+        return;
+      }
+      if (obj) {
+        if (obj.structure_state === 'site') {
+          sendAction('build', { target_id: obj.id, auto_approach: true });
+        } else if (obj.resource_skill) {
+          sendAction('gather', { target_id: obj.id, auto_approach: true });
+        } else {
+          sendAction('interact', { target_id: obj.id, auto_approach: true });
+        }
+        return;
+      }
+      sendAction('move_to', { x: tx, y: ty });
+    }
+
+    function handleInspectTap(clientX, clientY) {
+      closeContextMenu();
+      const { x: tx, y: ty } = screenToTile(clientX, clientY);
+      if (tx < 0 || ty < 0 || tx >= mapWidth || ty >= mapHeight) return;
+      const { entity, loot, obj } = findHitAt(tx, ty);
+      if (entity) sendAction('inspect', { target_id: entity.id });
+      else if (loot) sendAction('inspect', { target_id: loot.id });
+      else if (obj) sendAction('inspect', { target_id: obj.id });
+      else sendAction('inspect', { x: tx, y: ty });
+    }
+
+    // Unified Pointer + Pinch Gesture Handling
+    const activePointers = new Map();
+    let dragStart = null;
+    let didDrag = false;
+    let longPressTimer = null;
+    let longPressFired = false;
+    let pinchStartDist = 0;
+    let pinchStartTilePx = 36;
+
+    canvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      handleInspectTap(e.clientX, e.clientY);
+    });
+
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      tilePx = Math.max(16, Math.min(72, tilePx * factor));
+      requestVisibleChunks();
+    }, { passive: false });
+
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.button === 2) return;
+      canvas.setPointerCapture(e.pointerId);
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointers.size === 1) {
+        dragStart = { x: e.clientX, y: e.clientY, camX, camY };
+        didDrag = false;
+        longPressFired = false;
+        clearTimeout(longPressTimer);
+        longPressTimer = setTimeout(() => {
+          if (!didDrag && activePointers.size === 1) {
+            longPressFired = true;
+            handleInspectTap(e.clientX, e.clientY);
+          }
+        }, 450);
+      } else if (activePointers.size === 2) {
+        clearTimeout(longPressTimer);
+        didDrag = true;
+        const pts = Array.from(activePointers.values());
+        pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        pinchStartTilePx = tilePx;
+      }
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      if (!activePointers.has(e.pointerId)) return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointers.size === 2 && pinchStartDist > 10) {
+        const pts = Array.from(activePointers.values());
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        tilePx = Math.max(16, Math.min(72, pinchStartTilePx * (dist / pinchStartDist)));
+        requestVisibleChunks();
+        return;
+      }
+      if (activePointers.size === 1 && dragStart) {
+        const dx = e.clientX - dragStart.x;
+        const dy = e.clientY - dragStart.y;
+        if (!didDrag && Math.hypot(dx, dy) > 10) {
+          didDrag = true;
+          clearTimeout(longPressTimer);
+          closeContextMenu();
+        }
+        if (didDrag) {
+          followPlayer = false;
+          $('btnCenter').classList.remove('active');
+          camX = Math.max(0, Math.min(mapWidth, dragStart.camX - dx / tilePx));
+          camY = Math.max(0, Math.min(mapHeight, dragStart.camY - dy / tilePx));
+          requestVisibleChunks();
+        }
+      }
+    });
+
+    function endPointer(e) {
+      clearTimeout(longPressTimer);
+      const wasSingle = activePointers.size === 1;
+      activePointers.delete(e.pointerId);
+      if (wasSingle && !didDrag && !longPressFired && e.button !== 2) {
+        handlePrimaryTap(e.clientX, e.clientY);
+      }
+      if (activePointers.size === 0) {
+        dragStart = null;
+        didDrag = false;
+      }
+    }
+    canvas.addEventListener('pointerup', endPointer);
+    canvas.addEventListener('pointercancel', endPointer);
+
+    // ------------------------------------------------------------------
+    // 60fps Canvas Renderer
+    // ------------------------------------------------------------------
+    function resizeCanvas() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function drawFrame(now) {
+      resizeCanvas();
+      const vw = canvas.clientWidth;
+      const vh = canvas.clientHeight;
+
+      const t = Math.max(0, Math.min(1, (now - lastTickMs) / Math.max(100, tickDurationMs)));
+      const me = entitiesById.get(selfEntityId);
+      if (followPlayer && me) {
+        const targetX = me.prev_x + (me.x - me.prev_x) * t + 0.5;
+        const targetY = me.prev_y + (me.y - me.prev_y) * t + 0.5;
+        camX += (targetX - camX) * 0.22;
+        camY += (targetY - camY) * 0.22;
+      }
+
+      ctx.fillStyle = '#080b10';
+      ctx.fillRect(0, 0, vw, vh);
+
+      const halfW = vw / 2;
+      const halfH = vh / 2;
+      const toSX = (wx) => halfW + (wx - camX) * tilePx;
+      const toSY = (wy) => halfH + (wy - camY) * tilePx;
+
+      const minTx = Math.max(0, Math.floor(camX - halfW / tilePx) - 1);
+      const maxTx = Math.min(mapWidth - 1, Math.ceil(camX + halfW / tilePx) + 1);
+      const minTy = Math.max(0, Math.floor(camY - halfH / tilePx) - 1);
+      const maxTy = Math.min(mapHeight - 1, Math.ceil(camY + halfH / tilePx) + 1);
+
+      // 1. Terrain tiles
+      for (let ty = minTy; ty <= maxTy; ty++) {
+        const sy = Math.floor(toSY(ty));
+        const sh = Math.ceil(toSY(ty + 1)) - sy;
+        for (let tx = minTx; tx <= maxTx; tx++) {
+          const ch = getTileChar(tx, ty);
+          const sx = Math.floor(toSX(tx));
+          const sw = Math.ceil(toSX(tx + 1)) - sx;
+          if (ch === null) {
+            ctx.fillStyle = '#101620';
+          } else {
+            ctx.fillStyle = tileLegend[ch]?.color || DEFAULT_TILE_COLORS[ch] || '#2c3e35';
+          }
+          ctx.fillRect(sx, sy, sw, sh);
+          if (tilePx >= 26 && ch !== null) {
+            ctx.strokeStyle = 'rgba(0,0,0,0.08)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(sx + 0.5, sy + 0.5, sw - 1, sh - 1);
+          }
+        }
+      }
+
+      // 2. Security zones subtle outlines
+      for (const z of securityZones) {
+        const x1 = toSX(z.x_min);
+        const y1 = toSY(z.y_min);
+        const zw = (z.x_max - z.x_min + 1) * tilePx;
+        const zh = (z.y_max - z.y_min + 1) * tilePx;
+        ctx.strokeStyle = z.level === 'bank_safe'
+          ? 'rgba(250,204,21,0.55)'
+          : (z.level === 'guarded' ? 'rgba(74,222,128,0.28)' : 'rgba(251,146,60,0.24)');
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x1, y1, zw, zh);
+      }
+
+      // 3. Player planned path
+      if (me && me.path_remaining && me.path_remaining.length > 0) {
+        ctx.beginPath();
+        const startX = toSX(me.prev_x + (me.x - me.prev_x) * t + 0.5);
+        const startY = toSY(me.prev_y + (me.y - me.prev_y) * t + 0.5);
+        ctx.moveTo(startX, startY);
+        for (const pt of me.path_remaining) {
+          ctx.lineTo(toSX(pt[0] + 0.5), toSY(pt[1] + 0.5));
+        }
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.55)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // 4. World objects
+      for (const obj of objectsById.values()) {
+        const w = obj.width || 1;
+        const h = obj.height || 1;
+        if (obj.x + w < minTx || obj.x > maxTx || obj.y + h < minTy || obj.y > maxTy) continue;
+        const sx = toSX(obj.x);
+        const sy = toSY(obj.y);
+        const pw = w * tilePx;
+        const ph = h * tilePx;
+
+        ctx.save();
+        if (!obj.available) ctx.globalAlpha = 0.38;
+        const spr = getObjectSprite(obj);
+        if (spr) {
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(spr, sx + 1, sy + 1, pw - 2, ph - 2);
+        } else {
+          ctx.fillStyle = obj.color || OBJ_COLORS[obj.kind] || '#64748b';
+          const pad = Math.max(2, tilePx * 0.14);
+          if (obj.kind.includes('tree')) {
+            ctx.beginPath();
+            ctx.arc(sx + pw / 2, sy + ph / 2, Math.min(pw, ph) * 0.38, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+          } else {
+            ctx.fillRect(sx + pad, sy + pad, pw - pad * 2, ph - pad * 2);
+            ctx.strokeStyle = obj.structure_state === 'site' ? '#fbbf24' : 'rgba(255,255,255,0.22)';
+            ctx.lineWidth = 1.2;
+            ctx.strokeRect(sx + pad, sy + pad, pw - pad * 2, ph - pad * 2);
+          }
+        }
+        ctx.restore();
+
+        if (tilePx >= 32 && (obj.kind === 'bank_chest' || obj.kind === 'shrine' || obj.kind === 'shop_counter' || obj.kind === 'notice_board' || obj.structure_state === 'site')) {
+          ctx.font = '600 10px -apple-system, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = 'rgba(0,0,0,0.72)';
+          ctx.fillText(obj.name, sx + pw / 2 + 1, sy - 3);
+          ctx.fillStyle = '#fde68a';
+          ctx.fillText(obj.name, sx + pw / 2, sy - 4);
+        }
+      }
+
+      // 5. Ground loot
+      for (const loot of groundLoot) {
+        if (loot.x < minTx || loot.x > maxTx || loot.y < minTy || loot.y > maxTy) continue;
+        const cx = toSX(loot.x + 0.5);
+        const cy = toSY(loot.y + 0.5);
+        const r = Math.max(4, tilePx * 0.22);
+        ctx.fillStyle = loot.can_pickup ? '#22d3ee' : '#fbbf24';
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - r);
+        ctx.lineTo(cx + r, cy);
+        ctx.lineTo(cx, cy + r);
+        ctx.lineTo(cx - r, cy);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#080b10';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+
+      // 6. Entities
+      for (const ent of entitiesById.values()) {
+        const ex = ent.prev_x + (ent.x - ent.prev_x) * t;
+        const ey = ent.prev_y + (ent.y - ent.prev_y) * t;
+        if (ex < minTx - 1 || ex > maxTx + 1 || ey < minTy - 1 || ey > maxTy + 1) continue;
+
+        const cx = toSX(ex + 0.5);
+        const cy = toSY(ey + 0.5);
+        const isSelf = ent.id === selfEntityId;
+        const r = Math.max(6, tilePx * 0.34);
+
+        const spr = getEntitySprite(ent);
+        if (spr) {
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(spr, cx - r * 1.15, cy - r * 1.15, r * 2.3, r * 2.3);
+        } else {
+          ctx.fillStyle = ent.color || ROLE_COLORS[ent.visual_role] || '#60a5fa';
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Self ring / Outlaw ring / Combat ring
+        if (isSelf) {
+          ctx.strokeStyle = '#facc15';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.arc(cx, cy, r + 2.5, 0, Math.PI * 2);
+          ctx.stroke();
+        } else if (ent.is_outlaw) {
+          ctx.strokeStyle = '#f87171';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(cx, cy, r + 2, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        // HP bar when damaged or in combat
+        if (ent.in_combat || ent.hp < ent.max_hp) {
+          const bw = Math.max(24, tilePx * 0.72);
+          const bh = 4;
+          const bx = cx - bw / 2;
+          const by = cy - r - 8;
+          const pct = Math.max(0, Math.min(1, ent.hp / Math.max(1, ent.max_hp)));
+          ctx.fillStyle = 'rgba(0,0,0,0.75)';
+          ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+          ctx.fillStyle = pct > 0.5 ? '#4ade80' : (pct > 0.25 ? '#fbbf24' : '#f87171');
+          ctx.fillRect(bx, by, bw * pct, bh);
+        }
+
+        // Nameplate
+        if (tilePx >= 24) {
+          ctx.font = isSelf ? '700 11px -apple-system, sans-serif' : '600 10.5px -apple-system, sans-serif';
+          ctx.textAlign = 'center';
+          const labelY = cy + r + 12;
+          ctx.fillStyle = 'rgba(0,0,0,0.78)';
+          ctx.fillText(ent.name, cx + 1, labelY + 1);
+          ctx.fillStyle = isSelf ? '#fde68a' : '#e8edf4';
+          ctx.fillText(ent.name, cx, labelY);
+        }
+
+        // Speech bubble
+        const bubble = speechBubbles.get(ent.id);
+        if (bubble) {
+          if (now > bubble.expiresAt) {
+            speechBubbles.delete(ent.id);
+          } else {
+            const text = bubble.text.length > 44 ? bubble.text.slice(0, 43) + '…' : bubble.text;
+            ctx.font = '600 11px -apple-system, sans-serif';
+            const tw = ctx.measureText(text).width + 12;
+            const bx = cx - tw / 2;
+            const by = cy - r - 30;
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+            ctx.strokeStyle = '#d9a441';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.roundRect(bx, by, tw, 20, 5);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#fef08a';
+            ctx.textAlign = 'center';
+            ctx.fillText(text, cx, by + 13.5);
+          }
+        }
+      }
+
+      // 7. Tap ripples
+      for (let i = tapRipples.length - 1; i >= 0; i--) {
+        const rp = tapRipples[i];
+        const age = (now - rp.createdAt) / 420;
+        if (age >= 1) { tapRipples.splice(i, 1); continue; }
+        ctx.strokeStyle = `rgba(250, 204, 21, ${(1 - age) * 0.8})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(toSX(rp.x), toSY(rp.y), 4 + age * (tilePx * 0.48), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // 8. Day/night ambient tint
+      if (worldTime) {
+        if (worldTime.phase === 'night') {
+          ctx.fillStyle = 'rgba(8, 15, 35, 0.34)';
+          ctx.fillRect(0, 0, vw, vh);
+        } else if (worldTime.phase === 'dusk') {
+          ctx.fillStyle = 'rgba(55, 28, 18, 0.14)';
+          ctx.fillRect(0, 0, vw, vh);
+        } else if (worldTime.phase === 'dawn') {
+          ctx.fillStyle = 'rgba(40, 32, 55, 0.12)';
+          ctx.fillRect(0, 0, vw, vh);
+        }
+      }
+
+      requestAnimationFrame(drawFrame);
+    }
+
+    connect();
+    requestAnimationFrame(drawFrame);
+  </script>
+</body>
+</html>

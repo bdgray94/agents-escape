@@ -77,6 +77,7 @@ $env:AE_LLM_PROVIDER="ollama"; $env:AE_LLM_MODEL="qwen3.5"; python run_server.py
 AE_HOST=0.0.0.0 python run_server.py
 ```
 Then open:
+- **Play in Browser (Pixel / Mobile / MacBook):** `http://<host-ip>:8765/play`
 - **Observer Mode (Desktop or Pixel Chrome):** `http://<host-ip>:8766/observer`
 - **Godot 4 Inhabitant Client:** change the URL field in the top bar to `ws://<host-ip>:8765/game/ws` and click **Connect**.
 

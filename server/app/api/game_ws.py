@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse
 from pydantic import ValidationError
 
 from app.protocol import ActionRequest, ActionResult, ChunkDataPayload, WorldEventView
 from app.sim.engine import WorldEngine
+
+PLAY_HTML_PATH = Path(__file__).resolve().parents[1] / "play_ui" / "index.html"
 
 
 class GameConnectionManager:
@@ -142,6 +146,11 @@ class GameConnectionManager:
 def create_game_app(engine: WorldEngine, manager: GameConnectionManager) -> FastAPI:
     """Create the Inhabitant Mode ASGI app (strictly no Observer routes here)."""
     app = FastAPI(title="Agent's Escape — Game Server", version="0.1.0")
+
+    @app.get("/", response_class=HTMLResponse)
+    @app.get("/play", response_class=HTMLResponse)
+    async def play_client() -> HTMLResponse:
+        return HTMLResponse(PLAY_HTML_PATH.read_text(encoding="utf-8"))
 
     @app.get("/health")
     async def health() -> dict[str, Any]:

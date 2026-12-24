@@ -29,6 +29,11 @@ async def test_game_ws_and_isolated_observer_api(tmp_path: Path) -> None:
         assert game_client.get("/observer").status_code == 404
         assert game_client.get("/observer/api/state").status_code == 404
         assert game_client.get("/health").status_code == 200
+        play_resp = game_client.get("/play")
+        assert play_resp.status_code == 200
+        assert "/game/ws" in play_resp.text
+        assert "/observer/api/" not in play_resp.text
+        assert game_client.get("/").status_code == 200
 
         # Observer dashboard and admin endpoints work on Observer app
         assert observer_client.get("/observer").status_code == 200
