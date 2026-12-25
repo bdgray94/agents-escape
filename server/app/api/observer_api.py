@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from app.api.game_ws import GameConnectionManager
@@ -20,7 +20,8 @@ if TYPE_CHECKING:
     from app.agents.manager import AgentManager
 
 
-OBSERVER_HTML_PATH = Path(__file__).resolve().parents[1] / "observer_ui" / "index.html"
+OBSERVER_UI_DIR = Path(__file__).resolve().parents[1] / "observer_ui"
+OBSERVER_HTML_PATH = OBSERVER_UI_DIR / "index.html"
 
 
 def _read_git_version() -> dict[str, str | None]:
@@ -366,6 +367,29 @@ def create_observer_app(
     @app.get("/observer", response_class=HTMLResponse)
     async def observer_dashboard() -> HTMLResponse:
         return HTMLResponse(OBSERVER_HTML_PATH.read_text(encoding="utf-8"))
+
+    @app.get("/observer/manifest.webmanifest")
+    async def observer_manifest() -> Response:
+        return Response(
+            content=(OBSERVER_UI_DIR / "manifest.webmanifest").read_text(encoding="utf-8"),
+            media_type="application/manifest+json",
+        )
+
+    @app.get("/observer/sw.js")
+    async def observer_sw() -> Response:
+        return Response(
+            content=(OBSERVER_UI_DIR / "sw.js").read_text(encoding="utf-8"),
+            media_type="application/javascript",
+            headers={"Service-Worker-Allowed": "/"},
+        )
+
+    @app.get("/observer/icon-192.png")
+    async def observer_icon_192() -> FileResponse:
+        return FileResponse(OBSERVER_UI_DIR / "icon-192.png", media_type="image/png")
+
+    @app.get("/observer/icon-512.png")
+    async def observer_icon_512() -> FileResponse:
+        return FileResponse(OBSERVER_UI_DIR / "icon-512.png", media_type="image/png")
 
     @app.get("/observer/api/state")
     async def observer_state() -> dict[str, Any]:

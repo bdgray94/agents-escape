@@ -1,0 +1,26 @@
+{
+  "name": "Agent's Escape Observer",
+  "short_name": "AE Observer",
+  "description": "Observer Control & World Dashboard for Agent's Escape",
+  "id": "/observer",
+  "start_url": "/observer",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0c1016",
+  "theme_color": "#0c1016",
+  "icons": [
+    {
+      "src": "/observer/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/observer/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
