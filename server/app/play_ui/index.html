@@ -276,13 +276,23 @@
     .ctx-btn:active { background: var(--accent-soft); border-color: var(--accent); }
     .ctx-btn.danger { color: #fca5a5; border-color: rgba(248, 113, 113, 0.45); background: var(--red-soft); }
 
-    /* Slide-up Drawer */
+    /* Main Area (Map + Drawer: stacked in portrait, side-by-side in landscape) */
+    .main-area {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* Slide-up Drawer (becomes side panel in landscape) */
     .drawer {
       background: var(--surface);
       border-top: 1px solid var(--border);
       max-height: 0;
       overflow: hidden;
-      transition: max-height 0.2s ease;
+      transition: max-height 0.2s ease, width 0.2s ease;
       flex-shrink: 0;
       display: flex;
       flex-direction: column;
@@ -330,6 +340,8 @@
       border-top: 1px solid var(--border);
       padding: 6px 8px;
       padding-bottom: max(6px, env(safe-area-inset-bottom));
+      padding-left: max(8px, env(safe-area-inset-left));
+      padding-right: max(8px, env(safe-area-inset-right));
       display: flex;
       flex-direction: column;
       gap: 6px;
@@ -365,7 +377,7 @@
 
     .nav-tabs {
       display: grid;
-      grid-template-columns: repeat(6, 1fr);
+      grid-template-columns: repeat(8, 1fr);
       gap: 4px;
     }
     .nav-tab {
@@ -374,13 +386,15 @@
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
       padding: 7px 2px;
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 700;
       cursor: pointer;
       display: flex;
       align-items: center;
       justify-content: center;
       gap: 3px;
+      white-space: nowrap;
+      overflow: hidden;
     }
     .nav-tab.active {
       background: var(--accent-soft);
@@ -389,10 +403,105 @@
     }
     .tab-badge {
       font-family: var(--mono);
-      font-size: 10px;
+      font-size: 9.5px;
       padding: 0 4px;
       border-radius: 999px;
       background: rgba(255, 255, 255, 0.1);
+    }
+
+    .section-hdr {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--accent);
+      margin: 8px 0 4px;
+    }
+    .section-hdr:first-child { margin-top: 0; }
+    .filter-row {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .filter-pill {
+      background: var(--surface-deep);
+      color: var(--text-dim);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 3px 9px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .filter-pill.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: #f6d58e;
+    }
+    .trade-form {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      background: var(--surface-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px;
+      margin-bottom: 8px;
+    }
+    .trade-form label {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-size: 10.5px;
+      color: var(--text-dim);
+      font-weight: 600;
+    }
+    .trade-form select, .trade-form input {
+      background: var(--surface-deep);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 5px 6px;
+      font-size: 12px;
+      font-family: inherit;
+    }
+
+    /* Landscape layout: side-by-side map + right drawer, compact dock */
+    @media (orientation: landscape) and (min-width: 640px) {
+      .hud-top {
+        padding-left: max(10px, env(safe-area-inset-left));
+        padding-right: max(10px, env(safe-area-inset-right));
+      }
+      .main-area {
+        flex-direction: row;
+      }
+      .drawer {
+        border-top: none;
+        border-left: 1px solid var(--border);
+        max-height: none;
+        height: 100%;
+        width: 0;
+      }
+      .drawer.open {
+        max-height: none;
+        width: min(350px, 44vw);
+      }
+    }
+    @media (orientation: landscape) and (max-height: 520px) {
+      .hud-top { padding: 3px 8px; gap: 5px; }
+      .dock {
+        flex-direction: row;
+        align-items: center;
+        padding: 4px 8px;
+        padding-bottom: max(4px, env(safe-area-inset-bottom));
+        gap: 6px;
+      }
+      .chat-row { flex: 0 1 32%; min-width: 170px; }
+      .chat-input { padding: 5px 8px; font-size: 12.5px; }
+      .send-btn { padding: 0 10px; font-size: 12px; }
+      .nav-tabs { flex: 1; }
+      .nav-tab { padding: 5px 2px; font-size: 10px; }
     }
 
     /* Drawer Content Items */
@@ -519,35 +628,37 @@
     </div>
   </header>
 
-  <main class="stage">
-    <canvas id="worldCanvas"></canvas>
+  <div class="main-area">
+    <main class="stage">
+      <canvas id="worldCanvas"></canvas>
 
-    <div class="quick-actions">
-      <button id="btnRest" class="qa-btn" title="Rest to recover HP">Rest</button>
-      <button id="btnFlee" class="qa-btn combat" style="display:none;" title="Flee combat">Flee</button>
-      <button id="btnStop" class="qa-btn" title="Stop current action">Stop</button>
-    </div>
+      <div class="quick-actions">
+        <button id="btnRest" class="qa-btn" title="Rest to recover HP">Rest</button>
+        <button id="btnFlee" class="qa-btn combat" style="display:none;" title="Flee combat">Flee</button>
+        <button id="btnStop" class="qa-btn" title="Stop current action">Stop</button>
+      </div>
 
-    <div class="map-fab-col">
-      <button id="btnZoomIn" class="fab-btn" title="Zoom in">+</button>
-      <button id="btnZoomOut" class="fab-btn" title="Zoom out">−</button>
-      <button id="btnCenter" class="fab-btn active" title="Follow player">◎</button>
-    </div>
+      <div class="map-fab-col">
+        <button id="btnZoomIn" class="fab-btn" title="Zoom in">+</button>
+        <button id="btnZoomOut" class="fab-btn" title="Zoom out">−</button>
+        <button id="btnCenter" class="fab-btn active" title="Follow player">◎</button>
+      </div>
 
-    <div id="ctxMenu" class="ctx-menu"></div>
+      <div id="ctxMenu" class="ctx-menu"></div>
 
-    <div class="toast-bar">
-      <div id="toastMsg" class="toast-msg">Connecting to Ashbrook Vale...</div>
-    </div>
-  </main>
+      <div class="toast-bar">
+        <div id="toastMsg" class="toast-msg">Connecting to Ashbrook Vale...</div>
+      </div>
+    </main>
 
-  <section id="drawer" class="drawer">
-    <div class="drawer-header">
-      <span id="drawerTitle" class="drawer-title">Log</span>
-      <button id="drawerCloseBtn" class="drawer-close">Hide</button>
-    </div>
-    <div id="drawerBody" class="drawer-body"></div>
-  </section>
+    <section id="drawer" class="drawer">
+      <div class="drawer-header">
+        <span id="drawerTitle" class="drawer-title">Log</span>
+        <button id="drawerCloseBtn" class="drawer-close">Hide</button>
+      </div>
+      <div id="drawerBody" class="drawer-body"></div>
+    </section>
+  </div>
 
   <footer class="dock">
     <form id="chatForm" class="chat-row">
@@ -557,6 +668,8 @@
     <div class="nav-tabs">
       <button class="nav-tab" data-tab="log">Log</button>
       <button class="nav-tab" data-tab="bag">Bag <span id="bagBadge" class="tab-badge">0</span></button>
+      <button class="nav-tab" data-tab="shop">Shop</button>
+      <button class="nav-tab" data-tab="craft">Craft</button>
       <button class="nav-tab" data-tab="skills">Skills</button>
       <button class="nav-tab" data-tab="gear">Gear</button>
       <button class="nav-tab" data-tab="bank">Bank <span id="bankBadge" class="tab-badge">0</span></button>
@@ -566,12 +679,14 @@
 
   <div id="nameModal" class="modal-bg">
     <div class="modal-card">
-      <h3>Character Profile</h3>
-      <p>Choose your inhabitant name. Your character ID is saved in this browser so you reconnect to the same character.</p>
+      <h3>Sign In / Character</h3>
+      <p>Pick an existing character or enter your name. Using the same name on desktop and phone signs into the same character.</p>
+      <div id="existingPlayersList" class="list" style="max-height:150px;overflow-y:auto;margin-bottom:8px;"></div>
       <input id="nameInput" type="text" maxlength="24" placeholder="Enter character name" />
       <div class="modal-actions">
+        <button id="nameLogoutBtn" class="mini-btn danger" style="margin-right:auto;display:none;">Log Out</button>
         <button id="nameCancelBtn" class="mini-btn">Cancel</button>
-        <button id="nameSaveBtn" class="mini-btn primary">Connect</button>
+        <button id="nameSaveBtn" class="mini-btn primary">Sign In</button>
       </div>
     </div>
   </div>
@@ -616,18 +731,15 @@
       shopkeeper: '#f59e0b',
     };
 
-    // Persistent player identity in localStorage
-    function getOrCreatePlayerId() {
-      let id = localStorage.getItem('ae_player_entity_id');
-      if (!id) {
-        id = 'player_' + Math.random().toString(36).slice(2, 10);
-        localStorage.setItem('ae_player_entity_id', id);
-      }
-      return id;
+    // Persistent cross-device player identity (deterministic from name unless picking an existing ID)
+    function nameToPlayerId(name) {
+      const slug = String(name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32);
+      return 'player_' + (slug || 'traveler');
     }
-    let playerEntityId = getOrCreatePlayerId();
-    let playerName = localStorage.getItem('ae_player_name') || 'Visitor';
-    $('playerNameLabel').textContent = playerName;
+    let playerEntityId = localStorage.getItem('ae_player_entity_id') || '';
+    let playerName = localStorage.getItem('ae_player_name') || '';
+    let loggedOut = localStorage.getItem('ae_logged_out') === '1' || !playerEntityId || !playerName;
+    $('playerNameLabel').textContent = playerName || 'Sign In';
 
     // World state
     let ws = null;
@@ -652,6 +764,9 @@
     const requestedChunks = new Set();  // "cx,cy"
     let securityZones = [];
     let itemCatalog = {};
+    let structureCatalog = {};
+    let recipeCatalog = {};
+    let shopsCatalog = {};
     let spriteCatalog = { assets: {}, npcs: {}, agent_skins: [] };
     const spriteImageCache = new Map();
 
@@ -664,6 +779,8 @@
     // Logs & UI state
     const logEntries = [];
     let activeTab = null;
+    let craftFilter = 'all';            // 'all' | 'cooking' | 'smithing' | 'crafting' | 'build' | station_kind
+    let tradeTargetId = '';
 
     // Camera state (world tile coordinates at screen center)
     let camX = 16;
@@ -737,29 +854,52 @@
     function connect() {
       if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
       if (ws) {
-        try { ws.close(); } catch (_) {}
+        try { ws.onclose = null; ws.close(); } catch (_) {}
+        ws = null;
+      }
+      if (loggedOut || !playerEntityId || !playerName) {
+        $('connDot').className = 'conn-dot';
+        setToast('Signed out — choose a character to enter the world.');
+        return;
       }
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       const url = `${proto}://${location.host}/game/ws?entity_id=${encodeURIComponent(playerEntityId)}&name=${encodeURIComponent(playerName)}`;
       $('connDot').className = 'conn-dot';
       setToast(`Connecting as ${playerName}...`);
 
-      ws = new WebSocket(url);
-      ws.onopen = () => {
+      const sock = new WebSocket(url);
+      ws = sock;
+      sock.onopen = () => {
+        if (ws !== sock) return;
         $('connDot').className = 'conn-dot ok';
         setToast(`Connected as ${playerName}`, 'ok');
       };
-      ws.onmessage = (ev) => {
+      sock.onmessage = (ev) => {
+        if (ws !== sock) return;
         let msg;
         try { msg = JSON.parse(ev.data); } catch (_) { return; }
         handlePacket(msg);
       };
-      ws.onclose = () => {
+      sock.onclose = (ev) => {
+        if (ws !== sock) return;
+        ws = null;
         $('connDot').className = 'conn-dot err';
+        if (loggedOut) {
+          setToast('Signed out.', '');
+          return;
+        }
+        if (ev.code === 4000) {
+          loggedOut = true;
+          localStorage.setItem('ae_logged_out', '1');
+          setToast('Signed in from another device — disconnected here.', 'err');
+          openCharacterModal();
+          return;
+        }
         setToast('Disconnected — reconnecting...', 'err');
         reconnectTimer = setTimeout(connect, 2200);
       };
-      ws.onerror = () => {
+      sock.onerror = () => {
+        if (ws !== sock) return;
         $('connDot').className = 'conn-dot err';
       };
     }
@@ -821,6 +961,9 @@
         terrainRows = msg.terrain_rows || [];
         securityZones = msg.security_zones || [];
         itemCatalog = msg.item_catalog || {};
+        structureCatalog = msg.structure_catalog || {};
+        recipeCatalog = msg.recipe_catalog || {};
+        shopsCatalog = msg.shops || {};
         spriteCatalog = msg.sprite_catalog || { assets: {}, npcs: {}, agent_skins: [] };
 
         loadedChunks.clear();
@@ -903,12 +1046,31 @@
         requestVisibleChunks();
       } else if (msg.type === 'action_result') {
         const text = msg.message || msg.reason_code || msg.status;
+        if (msg.details && msg.details.shop) {
+          const s = msg.details.shop;
+          const sid = s.id || 'barnaby_general';
+          shopsCatalog[sid] = s;
+        }
+        if (msg.details && msg.details.shop_id && msg.details.item_id && msg.details.remaining_stock !== undefined) {
+          const shop = shopsCatalog[msg.details.shop_id];
+          if (shop && shop.stock && shop.stock[msg.details.item_id]) {
+            shop.stock[msg.details.item_id].quantity = msg.details.remaining_stock;
+          }
+        }
         if (msg.status === 'rejected') {
           setToast(text, 'err');
           addLog(`[${msg.reason_code || 'REJECTED'}] ${text}`, 'err');
         } else if (msg.status === 'completed') {
           setToast(text, 'ok');
           addLog(text, 'ok');
+          if (msg.details && msg.details.kind === 'shop_counter') {
+            openTab('shop');
+          } else if (msg.details && ['campfire', 'furnace', 'anvil', 'workbench', 'sawmill_bench'].includes(msg.details.kind)) {
+            craftFilter = msg.details.kind;
+            openTab('craft');
+          } else if (activeTab === 'shop' || activeTab === 'craft') {
+            renderDrawer();
+          }
         } else if (text) {
           setToast(text, '');
         }
@@ -1058,35 +1220,217 @@
         return;
       }
 
-      if (activeTab === 'trades') {
-        const trades = selfState.pending_trades || [];
-        $('drawerTitle').textContent = `Pending Trades (${trades.length})`;
-        if (!trades.length) {
-          body.innerHTML = '<div class="card-sub">No active trade offers right now.</div>';
-          return;
+      if (activeTab === 'shop') {
+        const shopIds = Object.keys(shopsCatalog);
+        const shopId = shopIds[0] || 'barnaby_general';
+        const shop = shopsCatalog[shopId] || { name: "Barnaby's General Store", stock: {} };
+        $('drawerTitle').textContent = `${shop.name || 'Village Shop'} (${selfState.coins}g)`;
+        const stockEntries = Object.entries(shop.stock || {});
+        const inv = (selfState.inventory || []).filter((it) => it.item_id !== 'coins');
+        let html = '<div class="card-sub" style="margin-bottom:6px;">Stand near Barnaby or the Shop Counter (within 3 tiles) to buy or sell.</div>';
+        html += '<div class="section-hdr">Shop Stock (Buy)</div>';
+        if (!stockEntries.length) {
+          html += '<div class="card-sub">Shop stock unavailable. Tap the Shop Counter to check stock.</div>';
+        } else {
+          html += '<div class="list">' + stockEntries.map(([iid, entry]) => {
+            const name = itemCatalog[iid]?.name || iid;
+            const price = Number(entry.buy_price ?? 1);
+            const qty = Number(entry.quantity ?? 0);
+            return `
+              <div class="card">
+                <div class="card-info">
+                  <div class="card-name">${esc(name)}</div>
+                  <div class="card-sub">${price}g · ${qty} in stock</div>
+                </div>
+                <div class="card-actions">
+                  <button class="mini-btn primary" ${qty < 1 ? 'disabled' : ''} onclick="doShopBuy('${esc(shopId)}','${esc(iid)}',1)">Buy 1</button>
+                  <button class="mini-btn" ${qty < 5 ? 'disabled' : ''} onclick="doShopBuy('${esc(shopId)}','${esc(iid)}',5)">Buy 5</button>
+                </div>
+              </div>`;
+          }).join('') + '</div>';
         }
-        body.innerHTML = '<div class="list">' + trades.map((tr) => {
-          const isIncoming = tr.to_entity_id === selfEntityId;
-          return `
-            <div class="card">
+        html += '<div class="section-hdr">Your Bag (Sell)</div>';
+        if (!inv.length) {
+          html += '<div class="card-sub">No sellable items in your bag.</div>';
+        } else {
+          html += '<div class="list">' + inv.map((it) => {
+            const val = Math.max(1, Math.floor((itemCatalog[it.item_id]?.value || 2) * 0.5));
+            return `
+              <div class="card">
+                <div class="card-info">
+                  <div class="card-name">${esc(it.name)} ×${it.quantity}</div>
+                  <div class="card-sub">~${val}g each</div>
+                </div>
+                <div class="card-actions">
+                  <button class="mini-btn good" onclick="doShopSell('${esc(shopId)}','${esc(it.item_id)}',1)">Sell 1</button>
+                  ${it.quantity > 1 ? `<button class="mini-btn" onclick="doShopSell('${esc(shopId)}','${esc(it.item_id)}',${it.quantity})">All</button>` : ''}
+                </div>
+              </div>`;
+          }).join('') + '</div>';
+        }
+        body.innerHTML = html;
+        return;
+      }
+
+      if (activeTab === 'craft') {
+        $('drawerTitle').textContent = 'Cook, Craft, Smith & Build';
+        const invCounts = {};
+        for (const it of (selfState.inventory || [])) {
+          invCounts[it.item_id] = (invCounts[it.item_id] || 0) + it.quantity;
+        }
+        const filters = [
+          { id: 'all', label: 'All' },
+          { id: 'cooking', label: 'Cook' },
+          { id: 'smithing', label: 'Smith' },
+          { id: 'crafting', label: 'Craft' },
+          { id: 'build', label: 'Build' },
+        ];
+        if (!filters.some((f) => f.id === craftFilter)) {
+          filters.push({ id: craftFilter, label: craftFilter.replace('_', ' ') });
+        }
+        let html = '<div class="filter-row">' + filters.map((f) =>
+          `<button class="filter-pill ${craftFilter === f.id ? 'active' : ''}" onclick="setCraftFilter('${esc(f.id)}')">${esc(f.label)}</button>`
+        ).join('') + '</div>';
+
+        if (craftFilter === 'all' || craftFilter === 'build' || craftFilter === 'sawmill_bench') {
+          const logsHeld = invCounts.logs || 0;
+          html += `
+            <div class="card" style="margin-bottom:8px;">
               <div class="card-info">
-                <div class="card-name">${esc(tr.from_name)} → ${esc(tr.to_name)}</div>
-                <div class="card-sub">Offers: ${esc(tr.offer_summary || 'nothing')} · Wants: ${esc(tr.request_summary || 'nothing')}</div>
+                <div class="card-name">Sawmill: Logs → Planks</div>
+                <div class="card-sub">Stand near sawmill bench · You have ${logsHeld} logs</div>
               </div>
               <div class="card-actions">
-                ${isIncoming ? `<button class="mini-btn good" onclick="sendAction('trade_accept',{trade_id:'${esc(tr.trade_id)}'})">Accept</button>` : ''}
-                <button class="mini-btn danger" onclick="sendAction('trade_decline',{trade_id:'${esc(tr.trade_id)}'})">${isIncoming ? 'Decline' : 'Cancel'}</button>
+                <button class="mini-btn primary" onclick="doSawPlank('logs',1)">Saw 1</button>
+                <button class="mini-btn" onclick="doSawPlank('logs',5)">Saw 5</button>
               </div>
             </div>`;
-        }).join('') + '</div>';
+        }
+
+        if (craftFilter !== 'build') {
+          const recipes = Object.entries(recipeCatalog).filter(([rid, r]) => {
+            if (craftFilter === 'all') return true;
+            if (['cooking', 'smithing', 'crafting'].includes(craftFilter)) return r.skill === craftFilter;
+            return (r.station_kinds || []).includes(craftFilter);
+          });
+          html += '<div class="section-hdr">Recipes</div>';
+          if (!recipes.length) {
+            html += '<div class="card-sub">No matching recipes.</div>';
+          } else {
+            html += '<div class="list">' + recipes.map(([rid, r]) => {
+              const skill = r.skill || 'crafting';
+              const act = skill === 'cooking' ? 'cook' : (skill === 'smithing' ? 'smith' : 'craft');
+              const inputs = r.inputs || {};
+              const inputParts = Object.entries(inputs).map(([mid, need]) => {
+                const have = invCounts[mid] || 0;
+                const mname = itemCatalog[mid]?.name || mid;
+                return `${have}/${need} ${mname}`;
+              });
+              const canMake = Object.entries(inputs).every(([mid, need]) => (invCounts[mid] || 0) >= need);
+              const stations = (r.station_kinds || []).length ? r.station_kinds.map((s) => s.replace('_', ' ')).join('/') : 'hand';
+              const verb = act.charAt(0).toUpperCase() + act.slice(1);
+              return `
+                <div class="card">
+                  <div class="card-info">
+                    <div class="card-name">${esc(r.name || rid)} <span class="card-sub">(${esc(skill)} Lv${r.req_level || 1})</span></div>
+                    <div class="card-sub">${esc(inputParts.join(', '))} · at ${esc(stations)}</div>
+                  </div>
+                  <div class="card-actions">
+                    <button class="mini-btn ${canMake ? 'good' : ''}" onclick="doCraftRecipe('${act}','${esc(rid)}',1)">${verb} 1</button>
+                    <button class="mini-btn" onclick="doCraftRecipe('${act}','${esc(rid)}',5)">×5</button>
+                  </div>
+                </div>`;
+            }).join('') + '</div>';
+          }
+        }
+
+        if (craftFilter === 'all' || craftFilter === 'build') {
+          const bps = Object.entries(structureCatalog);
+          html += '<div class="section-hdr">Construction Blueprints</div>';
+          if (!bps.length) {
+            html += '<div class="card-sub">No blueprints available.</div>';
+          } else {
+            html += '<div class="list">' + bps.map(([bpid, bp]) => {
+              const mats = Object.entries(bp.materials || {}).map(([mid, need]) => `${need} ${itemCatalog[mid]?.name || mid}`).join(', ');
+              return `
+                <div class="card">
+                  <div class="card-info">
+                    <div class="card-name">${esc(bp.name || bpid)}</div>
+                    <div class="card-sub">${esc(mats || 'No materials')}</div>
+                  </div>
+                  <div class="card-actions">
+                    <button class="mini-btn primary" onclick="doPlaceBlueprint('${esc(bpid)}')">Place</button>
+                  </div>
+                </div>`;
+            }).join('') + '</div>';
+          }
+        }
+        body.innerHTML = html;
+        return;
       }
+
+      if (activeTab === 'trades') {
+        const trades = selfState.pending_trades || [];
+        $('drawerTitle').textContent = `Trades (${trades.length} pending)`;
+        const me = entitiesById.get(selfEntityId);
+        const nearbyPeers = Array.from(entitiesById.values()).filter((e) =>
+          e.id !== selfEntityId && e.visual_role === 'inhabitant' &&
+          (!me || Math.max(Math.abs(e.x - me.x), Math.abs(e.y - me.y)) <= 3)
+        );
+        const inv = (selfState.inventory || []).filter((it) => it.item_id !== 'coins');
+        let html = '<div class="section-hdr">Send Barter Offer (within 3 tiles)</div>';
+        if (!nearbyPeers.length) {
+          html += '<div class="card-sub" style="margin-bottom:8px;">Walk within 3 tiles of another inhabitant to offer a direct barter trade.</div>';
+        } else {
+          const selectedPeer = nearbyPeers.some((p) => p.id === tradeTargetId) ? tradeTargetId : nearbyPeers[0].id;
+          const peerOpts = nearbyPeers.map((p) => `<option value="${esc(p.id)}" ${p.id === selectedPeer ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+          const invOpts = '<option value="">(none)</option>' + inv.map((it) => `<option value="${esc(it.item_id)}">${esc(it.name)} (×${it.quantity})</option>`).join('');
+          const allItemOpts = '<option value="">(none)</option>' + Object.entries(itemCatalog).slice(0, 60).map(([iid, def]) => `<option value="${esc(iid)}">${esc(def.name || iid)}</option>`).join('');
+          html += `
+            <div class="trade-form">
+              <label style="grid-column:span 2;">Recipient<select id="trTarget">${peerOpts}</select></label>
+              <label>Offer Item<select id="trOffItem">${invOpts}</select></label>
+              <label>Offer Qty / Coins<div style="display:flex;gap:4px;"><input id="trOffQty" type="number" min="0" value="1" style="width:50%;" /><input id="trOffCoins" type="number" min="0" value="0" placeholder="g" style="width:50%;" /></div></label>
+              <label>Request Item<select id="trReqItem">${allItemOpts}</select></label>
+              <label>Req Qty / Coins<div style="display:flex;gap:4px;"><input id="trReqQty" type="number" min="0" value="1" style="width:50%;" /><input id="trReqCoins" type="number" min="0" value="0" placeholder="g" style="width:50%;" /></div></label>
+              <button class="mini-btn primary" style="grid-column:span 2;" onclick="submitTradeOffer()">Send Trade Offer</button>
+            </div>`;
+        }
+        html += `<div class="section-hdr">Pending Trades (${trades.length})</div>`;
+        if (!trades.length) {
+          html += '<div class="card-sub">No active trade offers right now.</div>';
+        } else {
+          html += '<div class="list">' + trades.map((tr) => {
+            const isIncoming = tr.to_entity_id === selfEntityId;
+            return `
+              <div class="card">
+                <div class="card-info">
+                  <div class="card-name">${esc(tr.from_name)} → ${esc(tr.to_name)}</div>
+                  <div class="card-sub">Offers: ${esc(tr.offer_summary || 'nothing')} · Wants: ${esc(tr.request_summary || 'nothing')}</div>
+                </div>
+                <div class="card-actions">
+                  ${isIncoming ? `<button class="mini-btn good" onclick="sendAction('trade_accept',{trade_id:'${esc(tr.trade_id)}'})">Accept</button>` : ''}
+                  <button class="mini-btn danger" onclick="sendAction('trade_decline',{trade_id:'${esc(tr.trade_id)}'})">${isIncoming ? 'Decline' : 'Cancel'}</button>
+                </div>
+              </div>`;
+          }).join('') + '</div>';
+        }
+        body.innerHTML = html;
+      }
+    }
+
+    function openTab(tab) {
+      activeTab = tab;
+      $('drawer').classList.add('open');
+      document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+      renderDrawer();
     }
 
     window.doBagAction = (action, itemId) => {
       if (action === 'drop') sendAction('drop', { item_id: itemId, quantity: 1 });
       else if (action === 'plant') {
         const me = entitiesById.get(selfEntityId);
-        if (me) sendAction('plant', { seed_item_id: itemId, x: me.x, y: me.y });
+        if (me) sendAction('plant', { item_id: itemId, x: me.x, y: me.y });
       } else {
         sendAction(action, { item_id: itemId });
       }
@@ -1094,6 +1438,31 @@
     window.doUnequip = (slot) => sendAction('unequip', { slot });
     window.doBankDeposit = (itemId, qty) => sendAction('bank_deposit', { item_id: itemId, quantity: qty });
     window.doBankWithdraw = (itemId, qty) => sendAction('bank_withdraw', { item_id: itemId, quantity: qty });
+    window.doShopBuy = (shopId, itemId, qty) => sendAction('buy', { shop_id: shopId, item_id: itemId, quantity: qty });
+    window.doShopSell = (shopId, itemId, qty) => sendAction('sell', { shop_id: shopId, item_id: itemId, quantity: qty });
+    window.doCraftRecipe = (act, recipeId, qty) => sendAction(act, { recipe: recipeId, quantity: qty });
+    window.doSawPlank = (itemId, qty) => sendAction('saw_plank', { item_id: itemId, quantity: qty });
+    window.doPlaceBlueprint = (bpId) => {
+      const me = entitiesById.get(selfEntityId);
+      sendAction('place_blueprint', { blueprint_id: bpId, x: me ? me.x + 1 : 1, y: me ? me.y : 1 });
+    };
+    window.setCraftFilter = (f) => { craftFilter = f; renderDrawer(); };
+    window.submitTradeOffer = () => {
+      const targetId = $('trTarget')?.value || '';
+      if (!targetId) return;
+      const offItem = $('trOffItem')?.value || '';
+      const offQty = offItem ? Math.max(1, parseInt($('trOffQty')?.value || '1', 10)) : 0;
+      const offCoins = Math.max(0, parseInt($('trOffCoins')?.value || '0', 10));
+      const reqItem = $('trReqItem')?.value || '';
+      const reqQty = reqItem ? Math.max(1, parseInt($('trReqQty')?.value || '1', 10)) : 0;
+      const reqCoins = Math.max(0, parseInt($('trReqCoins')?.value || '0', 10));
+      const params = { target_id: targetId };
+      if (offItem) { params.offer_item_id = offItem; params.offer_quantity = offQty; }
+      if (offCoins > 0) params.offer_coins = offCoins;
+      if (reqItem) { params.request_item_id = reqItem; params.request_quantity = reqQty; }
+      if (reqCoins > 0) params.request_coins = reqCoins;
+      sendAction('trade_offer', params);
+    };
 
     // Drawer tab switching
     document.querySelectorAll('.nav-tab').forEach((btn) => {
@@ -1104,10 +1473,7 @@
           $('drawer').classList.remove('open');
           document.querySelectorAll('.nav-tab').forEach((b) => b.classList.remove('active'));
         } else {
-          activeTab = tab;
-          $('drawer').classList.add('open');
-          document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
-          renderDrawer();
+          openTab(tab);
         }
       });
     });
@@ -1141,22 +1507,73 @@
       input.blur();
     });
 
-    // Character Name Modal
-    $('nameBtn').addEventListener('click', () => {
-      $('nameInput').value = playerName;
+    // Character Sign-In / Switch / Log Out Modal
+    async function openCharacterModal() {
+      $('nameInput').value = playerName || '';
+      $('nameLogoutBtn').style.display = (!loggedOut && playerEntityId) ? 'inline-block' : 'none';
       $('nameModal').classList.add('open');
+      const listEl = $('existingPlayersList');
+      listEl.innerHTML = '<div class="card-sub">Loading characters...</div>';
+      try {
+        const res = await fetch('/game/players');
+        const data = await res.json();
+        const players = data.players || [];
+        if (!players.length) {
+          listEl.innerHTML = '<div class="card-sub">No existing characters yet — enter a name below to begin.</div>';
+        } else {
+          listEl.innerHTML = players.map((p) => `
+            <div class="card">
+              <div class="card-info">
+                <div class="card-name">${esc(p.name)} ${p.id === playerEntityId && !loggedOut ? '<span class="card-sub">(you)</span>' : ''}</div>
+                <div class="card-sub">Lv ${p.total_level || 1} · ${p.connected ? 'Online' : 'Offline'} · ${esc(p.id)}</div>
+              </div>
+              <div class="card-actions">
+                <button class="mini-btn primary" onclick="signInAs('${esc(p.id)}','${esc(p.name)}')">Play</button>
+              </div>
+            </div>`).join('');
+        }
+      } catch (_) {
+        listEl.innerHTML = '';
+      }
       setTimeout(() => $('nameInput').focus(), 50);
-    });
+    }
+
+    window.signInAs = (entityId, name) => {
+      playerEntityId = entityId;
+      playerName = name;
+      loggedOut = false;
+      localStorage.setItem('ae_player_entity_id', playerEntityId);
+      localStorage.setItem('ae_player_name', playerName);
+      localStorage.removeItem('ae_logged_out');
+      $('playerNameLabel').textContent = playerName;
+      $('nameModal').classList.remove('open');
+      connect();
+    };
+
+    function logoutSession() {
+      loggedOut = true;
+      localStorage.setItem('ae_logged_out', '1');
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      if (ws) {
+        try { ws.onclose = null; ws.close(1000, 'User logged out'); } catch (_) {}
+        ws = null;
+      }
+      $('connDot').className = 'conn-dot';
+      $('playerNameLabel').textContent = 'Sign In';
+      setToast('Logged out — your character has stepped out of the world.', 'ok');
+      openCharacterModal();
+    }
+
+    $('nameBtn').addEventListener('click', () => openCharacterModal());
     $('nameCancelBtn').addEventListener('click', () => $('nameModal').classList.remove('open'));
+    $('nameLogoutBtn').addEventListener('click', () => logoutSession());
     $('nameSaveBtn').addEventListener('click', () => {
       const next = $('nameInput').value.trim();
-      if (next) {
-        playerName = next;
-        localStorage.setItem('ae_player_name', playerName);
-        $('playerNameLabel').textContent = playerName;
-        $('nameModal').classList.remove('open');
-        connect();
-      }
+      if (!next) return;
+      window.signInAs(nameToPlayerId(next), next);
+    });
+    $('nameInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); $('nameSaveBtn').click(); }
     });
 
     // ------------------------------------------------------------------
@@ -1243,11 +1660,30 @@
           sendAction('attack', { target_id: entity.id, auto_approach: true });
           return;
         }
-        const actions = [
+        const actions = [];
+        if (entity.visual_role === 'shopkeeper') {
+          actions.push({
+            label: 'Open Shop',
+            onClick: () => {
+              sendAction('move_to', { x: tx, y: ty });
+              openTab('shop');
+            },
+          });
+        }
+        if (entity.visual_role === 'inhabitant') {
+          actions.push({
+            label: 'Trade',
+            onClick: () => {
+              tradeTargetId = entity.id;
+              openTab('trades');
+            },
+          });
+        }
+        actions.push(
           { label: 'Inspect', onClick: () => sendAction('inspect', { target_id: entity.id }) },
-          { label: 'Greet', onClick: () => sendAction('say', { message: `Hello ${entity.name}!` }) },
+          { label: 'Greet', onClick: () => sendAction('say', { message: `Hello ${entity.name}!`, target_id: entity.id }) },
           { label: 'Walk Here', onClick: () => sendAction('move_to', { x: tx, y: ty }) },
-        ];
+        );
         if (entity.combat_capable) {
           actions.push({ label: 'Attack', danger: true, onClick: () => sendAction('attack', { target_id: entity.id, auto_approach: true }) });
         }
@@ -1257,6 +1693,15 @@
       if (obj) {
         if (obj.structure_state === 'site') {
           sendAction('build', { target_id: obj.id, auto_approach: true });
+        } else if (obj.kind === 'shop_counter') {
+          sendAction('interact', { target_id: obj.id, auto_approach: true });
+          openTab('shop');
+        } else if (['campfire', 'furnace', 'anvil', 'workbench', 'sawmill_bench'].includes(obj.kind)) {
+          sendAction('interact', { target_id: obj.id, auto_approach: true });
+          craftFilter = obj.kind;
+          openTab('craft');
+        } else if (obj.planted_stage && obj.planted_stage !== 'mature') {
+          sendAction('check_tree', { target_id: obj.id });
         } else if (obj.resource_skill) {
           sendAction('gather', { target_id: obj.id, auto_approach: true });
         } else {
@@ -1643,7 +2088,11 @@
       navigator.serviceWorker.register('/play/sw.js', { scope: '/' }).catch(() => {});
     }
 
-    connect();
+    if (loggedOut || !playerEntityId || !playerName) {
+      openCharacterModal();
+    } else {
+      connect();
+    }
     requestAnimationFrame(drawFrame);
   </script>
 </body>

@@ -552,6 +552,15 @@ def create_observer_app(
         await hub.broadcast_now()
         return res
 
+    @app.delete("/observer/api/players/{entity_id}")
+    async def remove_player(entity_id: str) -> dict[str, Any]:
+        game_manager.disconnect(entity_id)
+        res = await engine.remove_player(entity_id)
+        if not res.get("ok"):
+            raise HTTPException(status_code=404, detail=res.get("error", "Player not found."))
+        await hub.broadcast_now()
+        return res
+
     @app.post("/observer/api/agents/reset")
     async def reset_agents(body: ResetAgentsPayload) -> dict[str, Any]:
         if agent_manager is None:

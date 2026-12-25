@@ -2842,11 +2842,15 @@
           if (ent.is_outlaw) flags.push(`<span class="badge danger">OUTLAW ${ent.outlaw_ticks_remaining}t</span>`);
           if (ent.bank_cooldown_ticks_remaining > 0) flags.push(`<span class="badge paused">Bank CD ${ent.bank_cooldown_ticks_remaining}t</span>`);
           const isAi = ent.kind === 'ai_inhabitant';
+          const isPlayer = ent.kind === 'player';
+          if (isPlayer) {
+            flags.push(ent.connected ? '<span class="badge live">Online</span>' : '<span class="badge paused">Offline</span>');
+          }
           return `
             <div class="card ${isAi ? 'selectable' : ''}" ${isAi ? `onclick="openAgentMind('${esc(ent.id)}')"` : ''}>
               <div class="card-top">
                 <span class="card-name">${esc(ent.name)}</span>
-                <div class="card-actions">${flags.join('')}${isAi ? '<span class="badge info">Inspect</span>' : ''}<span class="badge">${esc(ent.processing_tier)}</span></div>
+                <div class="card-actions">${flags.join('')}${isAi ? '<span class="badge info">Inspect</span>' : ''}${isPlayer ? `<button class="small danger" onclick="event.stopPropagation(); removePlayer('${esc(ent.id)}','${esc(ent.name)}')">Remove</button>` : ''}<span class="badge">${esc(ent.processing_tier)}</span></div>
               </div>
               <div class="card-sub">(${ent.x}, ${ent.y}) [${esc(z.level)}] • HP ${ent.hp}/${ent.max_hp} • Lvl ${ent.total_level}</div>
               <div class="card-sub">Bag ${ent.inventory_count}/28 • Bank ${ent.bank_count} • ${esc(ent.activity)}</div>
@@ -3573,6 +3577,11 @@
         editingLiveNpcId = null;
         $('liveNpcEditorBox').style.display = 'none';
       }
+    };
+
+    window.removePlayer = async (entityId, name) => {
+      if (!confirm(`Permanently remove player "${name}" (${entityId}) from the world?`)) return;
+      await fetch(`/observer/api/players/${encodeURIComponent(entityId)}`, { method: 'DELETE' });
     };
 
     // ------------------------------------------------------------------

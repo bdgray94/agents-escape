@@ -31,13 +31,22 @@ class GameConnectionManager:
     async def connect(self, websocket: WebSocket, entity_id: str, name: str) -> str:
         await websocket.accept()
         entity = self.engine.ensure_entity(entity_id=entity_id, name=name, kind="player")
+        prev_ws = self._sockets.get(entity.id)
         self._sockets[entity.id] = websocket
+        if prev_ws is not None and prev_ws is not websocket:
+            try:
+                await prev_ws.close(code=4000, reason="Signed in from another session")
+            except Exception:
+                pass
         self.engine.set_entity_connected(entity.id, True)
         init_payload = self.engine.build_world_init(entity.id)
         await websocket.send_text(init_payload.model_dump_json())
         return entity.id
 
-    def disconnect(self, entity_id: str) -> None:
+    def disconnect(self, entity_id: str, websocket: WebSocket | None = None) -> None:
+        current = self._sockets.get(entity_id)
+        if websocket is not None and current is not websocket:
+            return
         self._sockets.pop(entity_id, None)
         self.engine.set_entity_connected(entity_id, False)
 
@@ -186,6 +195,22 @@ def create_game_app(engine: WorldEngine, manager: GameConnectionManager) -> Fast
             "connected_clients": manager.connected_count,
         }
 
+    @app.get("/game/players")
+    async def list_players() -> dict[str, Any]:
+        """List existing human player characters so players can sign back into the same character across devices."""
+        players = [
+            {
+                "id": e.id,
+                "name": e.name,
+                "connected": e.connected,
+                "total_level": e.skills.total_level(),
+            }
+            for e in engine.entities.values()
+            if e.kind == "player"
+        ]
+        players.sort(key=lambda p: (not p["connected"], str(p["name"]).lower()))
+        return {"players": players}
+
     @app.websocket("/game/ws")
     async def game_ws(
         websocket: WebSocket,
@@ -198,8 +223,8 @@ def create_game_app(engine: WorldEngine, manager: GameConnectionManager) -> Fast
                 raw_text = await websocket.receive_text()
                 await manager.handle_message(bound_id, raw_text)
         except WebSocketDisconnect:
-            manager.disconnect(bound_id)
+            manager.disconnect(bound_id, websocket=websocket)
         except Exception:
-            manager.disconnect(bound_id)
+            manager.disconnect(bound_id, websocket=websocket)
 
     return app

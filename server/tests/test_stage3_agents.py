@@ -128,6 +128,8 @@ async def test_epistemic_isolation_no_creator_awareness_and_origin_groups(
     # Spawn a distant entity (dist 14 > 12) and an admin QC-tagged ground item next to Alden
     far_player = engine.ensure_entity("p_far", "DistantVisitor", kind="player", spawn_xy=(29, 29))
     near_player = engine.ensure_entity("p_near", "NearVisitor", kind="player", spawn_xy=(15, 16))
+    engine.set_entity_connected(far_player.id, True)
+    engine.set_entity_connected(near_player.id, True)
     engine.admin_spawn_item("iron_axe", 1, 15, 14, qc_tag="secret_qc_tag_99", require_stealth=False)
 
     # Build epistemic context + prompts for Alden

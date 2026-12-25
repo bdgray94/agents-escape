@@ -594,6 +594,14 @@ class SimEntity:
         return self.dead_respawn_at_tick == 0 and self.hp > 0
 
     @property
+    def is_present_in_world(self) -> bool:
+        if not self.is_alive:
+            return False
+        if self.kind == "player" and not self.connected:
+            return False
+        return True
+
+    @property
     def is_inhabitant(self) -> bool:
         return self.kind in ("player", "ai_inhabitant")
 
@@ -1490,7 +1498,36 @@ class WorldEngine:
         ent = self.entities.get(entity_id)
         if ent is not None:
             ent.connected = connected
+            if not connected and ent.kind == "player":
+                self._clear_active_tasks(ent)
+                ent.activity = "offline"
+                for other in self.entities.values():
+                    if other.combat_target_id == entity_id:
+                        other.combat_target_id = None
+            elif connected and ent.kind == "player" and ent.activity == "offline":
+                ent.activity = "idle"
             self._update_processing_tiers()
+
+    async def remove_player(self, entity_id: str) -> dict[str, Any]:
+        """Permanently delete a human player character (e.g., duplicate Visitor) from simulation and DB."""
+        ent = self.entities.get(entity_id)
+        if ent is None or ent.kind != "player":
+            return {"ok": False, "error": f"Player entity '{entity_id}' not found."}
+        self._clear_active_tasks(ent)
+        for other in self.entities.values():
+            if other.combat_target_id == entity_id:
+                other.combat_target_id = None
+        for tid in [
+            t.trade_id
+            for t in self.pending_trades.values()
+            if t.from_entity_id == entity_id or t.to_entity_id == entity_id
+        ]:
+            self.pending_trades.pop(tid, None)
+        name = ent.name
+        self.entities.pop(entity_id, None)
+        await self.db.delete_entity(entity_id)
+        self._update_processing_tiers()
+        return {"ok": True, "entity_id": entity_id, "name": name}
 
     def _clear_active_tasks(self, actor: SimEntity) -> None:
         actor.path.clear()
@@ -5871,7 +5908,7 @@ class WorldEngine:
                     cur_t = self.entities.get(npc.combat_target_id)
                     if (
                         cur_t is None
-                        or not cur_t.is_alive
+                        or not cur_t.is_present_in_world
                         or (
                             cur_t.is_inhabitant
                             and not cur_t.is_outlaw_at(self.current_tick)
@@ -5885,7 +5922,7 @@ class WorldEngine:
 
                 if npc.combat_target_id is None:
                     for other in self.entities.values():
-                        if not (other.is_inhabitant and other.is_alive and other.is_outlaw_at(self.current_tick)):
+                        if not (other.is_inhabitant and other.is_present_in_world and other.is_outlaw_at(self.current_tick)):
                             continue
                         if self._is_sheltered_in_bank(other):
                             continue
@@ -5902,7 +5939,7 @@ class WorldEngine:
             # Aggressive NPC scan (e.g., Goblins) — never attacks someone sheltered in Bank Sanctuary
             if ndef.aggressive and npc.combat_target_id is None:
                 for other in self.entities.values():
-                    if other.is_inhabitant and other.is_alive and not self._is_sheltered_in_bank(other):
+                    if other.is_inhabitant and other.is_present_in_world and not self._is_sheltered_in_bank(other):
                         if self.world_map.chebyshev_distance(npc.x, npc.y, other.x, other.y) <= ndef.aggro_radius:
                             npc.combat_target_id = other.id
                             npc.activity = f"fighting:{other.name}"
@@ -7518,7 +7555,8 @@ class WorldEngine:
         visible_entities = [
             e.to_public_view(self.current_tick)
             for e in self.entities.values()
-            if e.is_alive
+            if (e.is_present_in_world or e.id == viewer_entity_id)
+            and e.is_alive
             and self.world_map.chebyshev_distance(viewer.x, viewer.y, e.x, e.y)
             <= self.config.visible_radius
         ]
@@ -7585,7 +7623,8 @@ class WorldEngine:
         visible_entities = [
             e.to_public_view(self.current_tick)
             for e in self.entities.values()
-            if e.is_alive
+            if (e.is_present_in_world or e.id == viewer_entity_id)
+            and e.is_alive
             and self.world_map.chebyshev_distance(viewer.x, viewer.y, e.x, e.y)
             <= self.config.visible_radius
         ]

@@ -49,7 +49,7 @@ class EpistemicContextBuilder:
         # 1. Strictly local visible entities within INSPECT_MAX_RANGE (no kind/mortality leak!)
         visible_entities: list[dict[str, Any]] = []
         for other in self.engine.entities.values():
-            if other.id == agent.id or not other.is_alive:
+            if other.id == agent.id or not other.is_present_in_world:
                 continue
             dist = world_map.chebyshev_distance(agent.x, agent.y, other.x, other.y)
             if dist <= INSPECT_MAX_RANGE:
@@ -181,6 +181,60 @@ class EpistemicContextBuilder:
             if self.engine._is_near_market_point(agent)
             else []
         )
+        nearby_shops: list[dict[str, Any]] = []
+        if self.engine._is_near_shop(agent):
+            for sid, shop in self.engine.shops.items():
+                stock_list = []
+                for iid, entry in (shop.get("stock") or {}).items():
+                    idef = self.engine.items.get(iid)
+                    stock_list.append(
+                        {
+                            "item_id": iid,
+                            "name": idef.name if idef else iid,
+                            "buy_price": int(entry.get("buy_price", 1)),
+                            "quantity": int(entry.get("quantity", 0)),
+                        }
+                    )
+                nearby_shops.append(
+                    {
+                        "shop_id": sid,
+                        "name": str(shop.get("name", sid)),
+                        "stock": stock_list,
+                    }
+                )
+
+        # Recipes the inhabitant currently has the ingredients & skill level to make
+        nearby_station_kinds_in_range = {
+            o["kind"] for o in visible_objects if int(o["distance"]) <= 2
+        }
+        visible_station_kinds = {o["kind"] for o in visible_objects}
+        craftable_now: list[dict[str, Any]] = []
+        for rdef in self.engine.recipes.recipes.values():
+            if agent.skills.level(rdef.skill) < rdef.req_level:
+                continue
+            if not all(agent.inv.count_item(mid) >= qty for mid, qty in rdef.inputs):
+                continue
+            if rdef.requires_tool_tag and agent.inv.has_tool_tag(self.engine.items, rdef.requires_tool_tag) is None:
+                continue
+            action_name = (
+                "cook" if rdef.skill == "cooking" else ("smith" if rdef.skill == "smithing" else "craft")
+            )
+            station_ready = (not rdef.station_kinds) or any(
+                sk in nearby_station_kinds_in_range for sk in rdef.station_kinds
+            )
+            station_visible = (not rdef.station_kinds) or any(
+                sk in visible_station_kinds for sk in rdef.station_kinds
+            )
+            craftable_now.append(
+                {
+                    "recipe": rdef.id,
+                    "name": rdef.name,
+                    "action": action_name,
+                    "station_kinds": list(rdef.station_kinds),
+                    "station_in_range": station_ready,
+                    "station_visible": station_visible,
+                }
+            )
         self_info = {
             "id": agent.id,
             "name": agent.name,
@@ -271,6 +325,8 @@ class EpistemicContextBuilder:
             "visible_loot": visible_loot[:10],
             "recent_heard_speech": recent_heard_speech[-5:],
             "pending_trades": pending_trades_ctx,
+            "nearby_shops": nearby_shops,
+            "craftable_now": craftable_now[:12],
         }
 
         system_prompt = self._build_system_prompt(agent.name, traits, arrival_history)
@@ -342,10 +398,15 @@ class EpistemicContextBuilder:
             "When speaking aloud to someone specific, set speech_target_id to their id and use their name. "
             "Pay close attention to recent_heard: if addressed_to_you is false or overheard is true, they were talking to someone else—do not assume they meant you, and stay focused on your own tasks. "
             "When someone does speak to you, you may reply briefly while also choosing a real action (like gather or move_to), and let casual exchanges end naturally after one or two lines instead of endlessly replying back and forth. "
-            "You can also barter with nearby residents (within 3 tiles) using trade_offer (params: target_id, offer_item_id, offer_quantity, offer_coins, request_item_id, request_quantity, request_coins), and respond to incoming pending_trades with trade_accept or trade_decline (params: trade_id) based on fair value, your needs, and trust. "
+            "You can barter with nearby residents (within 3 tiles) using trade_offer (params: target_id, offer_item_id, offer_quantity, offer_coins, request_item_id, request_quantity, request_coins), and respond to incoming pending_trades with trade_accept or trade_decline (params: trade_id) based on fair value, your needs, and trust. "
+            "When near a shopkeeper or shop_counter (check nearby_shops), use buy or sell (params: shop_id, item_id, quantity). "
+            "Check craftable_now for recipes you can make: use cook (near campfire/furnace), smith (near furnace/anvil), or craft (by hand or near workbench/sawmill_bench) with params {recipe, quantity}; use saw_plank (near sawmill_bench, params: item_id, quantity) to cut logs into planks. "
+            "For forestry, use plant (params: item_id, x, y) and check_tree (params: target_id). "
+            "For construction, use place_blueprint (params: blueprint_id, x, y), build/repair/claim_structure/attack_structure (params: target_id), and store/retrieve (params: target_id, item_id, quantity). "
+            "Near a notice_board or market_stall, use market_list (item_id, quantity, price_per_unit), market_buy (order_id, quantity), market_cancel (order_id), write_note (title, body), or read_note (target_id). "
             "Respond strictly as a JSON object with keys: thought, speech (or null), speech_target_id (or null), "
             "whisper_target_id (or null), whisper_message (or null), action, action_params, goal_update (or null), memory_note (or null), social_impression (or null). "
-            "Valid actions: move_to, gather, attack, flee, eat, equip, pickup, interact, rest, bank_deposit, give_item, trade_offer, trade_accept, trade_decline, say, whisper, stop, idle."
+            "Valid actions: move_to, inspect, gather, attack, flee, eat, equip, unequip, drop, pickup, interact, rest, bank_deposit, bank_withdraw, give_item, trade_offer, trade_accept, trade_decline, plant, check_tree, buy, sell, saw_plank, smith, cook, craft, place_blueprint, build, repair, store, retrieve, attack_structure, market_list, market_buy, market_cancel, write_note, read_note, claim_structure, say, whisper, stop, idle."
         )
 
     @staticmethod
@@ -383,6 +444,8 @@ class EpistemicContextBuilder:
             "nearby_items_on_ground": context["visible_loot"][:8],
             "recent_heard": formatted_heard,
             "pending_trades": context.get("pending_trades", []),
+            "nearby_shops": context.get("nearby_shops", []),
+            "craftable_now": context.get("craftable_now", []),
             "relationships_nearby": context["relationships_nearby"],
         }
         return "Current local surroundings and memories:\n" + json.dumps(compact, separators=(",", ":"))

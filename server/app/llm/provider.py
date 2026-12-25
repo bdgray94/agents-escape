@@ -1141,6 +1141,46 @@ class HeuristicMockLLMProvider(BaseLLMProvider):
                 )
             )
 
+        # 4.5. Cook raw food or craft/smith ready recipes when materials & stations are available
+        craftable_now = context.get("craftable_now") or []
+        if craftable_now and not in_combat:
+            cook_ready = [c for c in craftable_now if c.get("action") == "cook" and c.get("station_in_range")]
+            if cook_ready:
+                rec = cook_ready[0]
+                return _attach_speech(
+                    AgentDecisionOutput(
+                        thought=f"I'm right by the fire—let's cook {rec['name']}.",
+                        action="cook",
+                        action_params={"recipe": rec["recipe"], "quantity": 1},
+                    )
+                )
+            cook_visible = [c for c in craftable_now if c.get("action") == "cook" and c.get("station_visible")]
+            if cook_visible:
+                rec = cook_visible[0]
+                station_kinds = set(rec.get("station_kinds") or [])
+                station_obj = next((o for o in visible_objects if o["kind"] in station_kinds), None)
+                if station_obj is not None:
+                    return _attach_speech(
+                        AgentDecisionOutput(
+                            thought=f"Heading over to {station_obj['name']} to cook {rec['name']}.",
+                            action="move_to",
+                            action_params={"x": int(station_obj["x"]), "y": int(station_obj["y"])},
+                        )
+                    )
+            other_ready = [
+                c for c in craftable_now
+                if c.get("action") in ("smith", "craft") and c.get("station_in_range")
+            ]
+            if other_ready and self._rng.random() < 0.55:
+                rec = other_ready[0]
+                return _attach_speech(
+                    AgentDecisionOutput(
+                        thought=f"I have what I need to make {rec['name']}.",
+                        action=rec["action"],
+                        action_params={"recipe": rec["recipe"], "quantity": 1},
+                    )
+                )
+
         # 5. Bank excess raw resources when inventory gets crowded
         resource_stacks = [s for s in inv if s["category"] == "resource"]
         if len(inv) >= 20 and resource_stacks:
@@ -1161,6 +1201,38 @@ class HeuristicMockLLMProvider(BaseLLMProvider):
                     action_params={"x": 11, "y": 13},
                 )
             )
+
+        # 5.5. Trade with a nearby shopkeeper when standing near a shop
+        nearby_shops = context.get("nearby_shops") or []
+        if nearby_shops and not in_combat:
+            shop = nearby_shops[0]
+            shop_id = shop["shop_id"]
+            has_food = any(s["category"] == "food" for s in inv)
+            coins_held = int(self_info.get("coins", 0))
+            if not has_food:
+                bread_entry = next(
+                    (st for st in shop.get("stock", []) if st["item_id"] == "bread" and st["quantity"] > 0),
+                    None,
+                )
+                if bread_entry is not None and coins_held >= int(bread_entry["buy_price"]):
+                    return _attach_speech(
+                        AgentDecisionOutput(
+                            thought=f"Picking up a loaf of bread at {shop['name']} while I'm here.",
+                            action="buy",
+                            action_params={"shop_id": shop_id, "item_id": "bread", "quantity": 1},
+                        )
+                    )
+            sellable_res = [s for s in resource_stacks if int(s.get("quantity", 0)) >= 3]
+            if len(inv) >= 12 and sellable_res and self._rng.random() < 0.35:
+                chosen = sellable_res[0]
+                qty_to_sell = min(3, int(chosen["quantity"]))
+                return _attach_speech(
+                    AgentDecisionOutput(
+                        thought=f"Selling {qty_to_sell}x {chosen['name']} at {shop['name']} for coins.",
+                        action="sell",
+                        action_params={"shop_id": shop_id, "item_id": chosen["item_id"], "quantity": qty_to_sell},
+                    )
+                )
 
         # 6. Optional in-passing situational remark if not a loner & haven't chatted with this peer recently
         if pending_speech is None and solitude_soc > -0.1:
