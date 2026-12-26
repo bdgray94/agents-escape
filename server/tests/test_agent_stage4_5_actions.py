@@ -93,6 +93,25 @@ async def test_agent_cooks_raw_shrimp_and_buys_at_shop(tmp_path: Path) -> None:
             agent, mgr.profiles[agent_id], [], "test_shop"
         )
         assert len(ctx2["nearby_shops"]) >= 1
+        shopkeeper_vis = next(
+            (e for e in ctx2["visible_entities"] if e["visual_role"] == "shopkeeper"),
+            None,
+        )
+        assert shopkeeper_vis is not None
+        assert shopkeeper_vis["can_barter"] is False
+
+        # trade_offer against a shopkeeper must be rejected with USE_SHOP_ACTIONS
+        from app.protocol import ActionRequest
+        bad_trade = engine.submit_action(
+            agent_id,
+            ActionRequest(
+                request_id="bad_shop_trade",
+                action="trade_offer",
+                params={"target_id": shopkeeper_vis["id"], "offer_coins": 5, "request_item_id": "bread", "request_quantity": 1},
+            ),
+        )
+        assert bad_trade.status == "rejected"
+        assert bad_trade.reason_code == "USE_SHOP_ACTIONS"
 
         res2 = await mgr.step_agent_decision(agent_id, reason="test_shop")
         assert res2["decision"]["action"] == "buy"

@@ -58,6 +58,7 @@ class EpistemicContextBuilder:
                         "id": other.id,
                         "name": other.name,
                         "visual_role": other.visual_role,
+                        "can_barter": other.visual_role == "inhabitant",
                         "combat_capable": other.combat_capable,
                         "x": other.x,
                         "y": other.y,
@@ -398,8 +399,8 @@ class EpistemicContextBuilder:
             "When speaking aloud to someone specific, set speech_target_id to their id and use their name. "
             "Pay close attention to recent_heard: if addressed_to_you is false or overheard is true, they were talking to someone else—do not assume they meant you, and stay focused on your own tasks. "
             "When someone does speak to you, you may reply briefly while also choosing a real action (like gather or move_to), and let casual exchanges end naturally after one or two lines instead of endlessly replying back and forth. "
-            "You can barter with nearby residents (within 3 tiles) using trade_offer (params: target_id, offer_item_id, offer_quantity, offer_coins, request_item_id, request_quantity, request_coins), and respond to incoming pending_trades with trade_accept or trade_decline (params: trade_id) based on fair value, your needs, and trust. "
-            "When near a shopkeeper or shop_counter (check nearby_shops), use buy or sell (params: shop_id, item_id, quantity). "
+            "You can converse and barter ONLY with fellow residents (visual_role 'inhabitant', can_barter: true) within 3 tiles using trade_offer (params: target_id, offer_item_id, offer_quantity, offer_coins, request_item_id, request_quantity, request_coins), and respond to incoming pending_trades with trade_accept or trade_decline (params: trade_id) based on fair value, your needs, and trust. "
+            "Shopkeepers (visual_role 'shopkeeper') and guards (visual_role 'guard') do not speak, reply, or accept trade_offer—never ask a shopkeeper to trade or send them a trade_offer; instead, stand near the shopkeeper or shop_counter, check nearby_shops, and use buy or sell directly (params: shop_id, item_id, quantity). "
             "Check craftable_now for recipes you can make: use cook (near campfire/furnace), smith (near furnace/anvil), or craft (by hand or near workbench/sawmill_bench) with params {recipe, quantity}; use saw_plank (near sawmill_bench, params: item_id, quantity) to cut logs into planks. "
             "For forestry, use plant (params: item_id, x, y) and check_tree (params: target_id). "
             "For construction, use place_blueprint (params: blueprint_id, x, y), build/repair/claim_structure/attack_structure (params: target_id), and store/retrieve (params: target_id, item_id, quantity). "

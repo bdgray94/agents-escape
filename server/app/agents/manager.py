@@ -462,6 +462,7 @@ class AgentManager:
                 "TARGET_IN_BANK_SANCTUARY",
                 "BANK_COMBAT_COOLDOWN",
                 "LOOT_PROTECTED",
+                "USE_SHOP_ACTIONS",
             ):
                 await self.memory.record_mechanical_knowledge(
                     agent_id=agent.id,

@@ -3040,7 +3040,16 @@ class WorldEngine:
     def _handle_trade_offer(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
         target_id = str(req.params.get("target_id", "")).strip()
         target = self.entities.get(target_id)
-        if target is None or not target.is_alive or not target.is_inhabitant or target.id == actor.id:
+        if target is not None and target.visual_role == "shopkeeper":
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="USE_SHOP_ACTIONS",
+                message=f"{target.name} runs a shop counter and does not accept trade_offer — use 'buy' or 'sell' with shop_id instead.",
+            )
+        if target is None or not target.is_present_in_world or not target.is_inhabitant or target.id == actor.id:
             return ActionResult(
                 request_id=req.request_id,
                 actor_id=actor.id,
