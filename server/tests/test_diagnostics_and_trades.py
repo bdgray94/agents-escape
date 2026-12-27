@@ -1,0 +1,195 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.agents.context_builder import FORBIDDEN_META_TERMS
+from app.agents.manager import AgentManager
+from app.api.game_ws import GameConnectionManager
+from app.api.observer_api import create_observer_app
+from app.config import DEFAULT_MAP_PATH, ServerConfig
+from app.llm.provider import BaseLLMProvider, _coerce_decision_dict
+from app.llm.schemas import AgentDecisionOutput, ReflectionOutput
+from app.persistence.db import WorldDatabase
+from app.protocol import ActionRequest
+from app.sim.engine import WorldEngine
+from app.sim.world_map import WorldMap
+
+
+class _ScriptedLLMProvider(BaseLLMProvider):
+    provider_name = "scripted-test"
+
+    def __init__(self, decisions: list[AgentDecisionOutput]) -> None:
+        self._decisions = list(decisions)
+
+    async def probe(self) -> bool:
+        return True
+
+    async def decide(
+        self, context: dict[str, Any], system_prompt: str, user_prompt: str
+    ) -> AgentDecisionOutput:
+        if self._decisions:
+            return self._decisions.pop(0)
+        return AgentDecisionOutput(thought="Waiting", action="idle")
+
+    async def reflect(
+        self, context: dict[str, Any], system_prompt: str, user_prompt: str
+    ) -> ReflectionOutput:
+        return ReflectionOutput(consolidated_summary="Reflected.")
+
+
+def _make_config(tmp_path: Path) -> ServerConfig:
+    return ServerConfig(
+        map_path=DEFAULT_MAP_PATH,
+        db_path=tmp_path / "diag_test.db",
+        llm_provider="mock",
+        initial_agent_count=0,
+    )
+
+
+def test_coerce_decision_dict_parses_blocked_reason_and_trade_id_aliases() -> None:
+    coerced = _coerce_decision_dict(
+        {
+            "thought": "Accepting trade",
+            "action": "trade_accept",
+            "action_params": {"offer_id": "tr_123"},
+            "blocked_reason": "Was unsure how to reply earlier",
+        }
+    )
+    assert coerced["action"] == "trade_accept"
+    assert coerced["action_params"]["trade_id"] == "tr_123"
+    assert coerced["blocked_reason"] == "Was unsure how to reply earlier"
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_records_rejections_ignored_trades_blocked_and_autowalk(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path)
+    world_map = WorldMap.from_json_file(cfg.map_path)
+    db = WorldDatabase(cfg.db_path)
+    engine = WorldEngine(cfg, world_map, db, rng_seed=42)
+    await engine.initialize()
+
+    try:
+        # Spawn a human player and an AI inhabitant next to each other
+        spawn_x, spawn_y = engine.world_map.spawn_tile
+        player = engine.ensure_entity(
+            entity_id="ent_tester",
+            name="Tester",
+            kind="player",
+            spawn_xy=(spawn_x, spawn_y),
+        )
+        player.connected = True
+        player.inv.add_item(engine.items, "coins", 50)
+
+        decisions = [
+            # 1. Agent ignores incoming trade and idles -> flagged as trade_ignored
+            AgentDecisionOutput(thought="Just admiring the trees", action="idle"),
+            # 2. Agent tries to accept trade while out of range -> auto_walk toward player
+            AgentDecisionOutput(
+                thought="Let me accept that trade",
+                action="trade_accept",
+                action_params={},
+            ),
+            # 3. Agent attempts impossible action (drop item they don't have) -> rejected
+            AgentDecisionOutput(
+                thought="Dropping phantom gold",
+                action="drop",
+                action_params={"item_id": "nonexistent_gem", "quantity": 1},
+            ),
+            # 4. Agent reports blocked_reason -> flagged as blocked
+            AgentDecisionOutput(
+                thought="Need an iron pickaxe",
+                action="idle",
+                blocked_reason="No iron pickaxe in my pack",
+            ),
+        ]
+        llm = _ScriptedLLMProvider(decisions)
+        manager = AgentManager(engine, llm_provider=llm, rng_seed=42)
+        await manager.initialize(spawn_initial_if_empty=False)
+        await manager.spawn_arrival_batch(count=1, names=["Alden"], spawn_xy=(spawn_x, spawn_y))
+        aid = next(iter(manager.profiles.keys()))
+        agent = engine.entities[aid]
+
+        # Verify prompt still respects FORBIDDEN_META_TERMS
+        _, sys_prompt, user_prompt = await manager.context_builder.build_decision_context(
+            agent=agent,
+            profile=manager.profiles[aid],
+            recent_heard_speech=[],
+            wake_reason="test",
+        )
+        combined_lower = (sys_prompt + "\n" + user_prompt).lower()
+        for term in FORBIDDEN_META_TERMS:
+            assert term not in combined_lower, f"Forbidden meta-term leaked: {term}"
+
+        # Offer trade from player -> Alden
+        offer_res = engine.submit_action(
+            player.id,
+            ActionRequest(
+                request_id="req_offer_1",
+                action="trade_offer",
+                params={
+                    "target_id": aid,
+                    "offer_coins": 5,
+                    "request_item_id": "bread",
+                    "request_quantity": 1,
+                },
+            ),
+        )
+        assert offer_res.status == "completed"
+
+        # Step 1: Agent ignores incoming trade
+        res1 = await manager.step_agent_decision(aid, reason="trade_offer:Tester")
+        assert res1["diagnostic"]["outcome"] == "trade_ignored"
+        assert res1["diagnostic"]["reason_code"] == "INCOMING_TRADE_IGNORED"
+
+        # Move agent 6 tiles away so trade_accept is OUT_OF_RANGE, then step 2 -> auto_walk
+        far_tiles = [
+            pt
+            for pt in engine.world_map.walkable_tiles_in_range(spawn_x, spawn_y, 8)
+            if engine.world_map.chebyshev_distance(spawn_x, spawn_y, pt[0], pt[1]) >= 5
+        ]
+        assert far_tiles
+        agent.x, agent.y = far_tiles[0]
+        res2 = await manager.step_agent_decision(aid, reason="trade_retry")
+        assert res2["diagnostic"]["outcome"] == "auto_walk"
+        assert res2["diagnostic"]["auto_walked"] is True
+
+        # Cancel trade so steps 3 & 4 aren't classified as trade_ignored
+        engine.pending_trades.clear()
+
+        # Step 3: Rejected action
+        res3 = await manager.step_agent_decision(aid, reason="test_reject")
+        assert res3["diagnostic"]["outcome"] == "rejected"
+
+        # Step 4: Agent-reported blocked_reason
+        res4 = await manager.step_agent_decision(aid, reason="test_blocked")
+        assert res4["diagnostic"]["outcome"] == "blocked"
+        assert res4["diagnostic"]["blocked_reason"] == "No iron pickaxe in my pack"
+
+        # Verify Observer API endpoints
+        gm = GameConnectionManager(engine)
+        app = create_observer_app(engine, gm, agent_manager=manager)
+        client = TestClient(app)
+
+        r_all = client.get("/observer/api/diagnostics?only_issues=true")
+        assert r_all.status_code == 200
+        payload = r_all.json()
+        assert payload["total_matching"] == 4
+        assert payload["counts"]["trade_ignored"] == 1
+        assert payload["counts"]["auto_walk"] == 1
+        assert payload["counts"]["rejected"] == 1
+        assert payload["counts"]["blocked"] == 1
+
+        r_clear = client.delete("/observer/api/diagnostics")
+        assert r_clear.status_code == 200
+        assert r_clear.json()["cleared"] == 4
+
+        r_after = client.get("/observer/api/diagnostics")
+        assert r_after.json()["total_buffered"] == 0
+    finally:
+        await engine.shutdown()
