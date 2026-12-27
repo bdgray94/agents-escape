@@ -1875,16 +1875,27 @@
               <span class="badge info">Local Cache</span>
             </div>
             <div class="form-row" style="gap:6px; margin-bottom:6px;">
-              <select id="osrsKindSelect" style="width:92px;">
+              <select id="osrsKindSelect" style="width:98px;">
                 <option value="item">Item</option>
                 <option value="npc">NPC</option>
+                <option value="resource">Resource</option>
               </select>
-              <input id="osrsSearchInput" type="text" placeholder="e.g. Iron scimitar, Lobster, Hill Giant..." style="flex:1;" onkeydown="if(event.key==='Enter'){osrsSearch();}" />
+              <input id="osrsSearchInput" type="text" placeholder="e.g. Iron scimitar, Black dragon, Adamantite rocks..." style="flex:1;" onkeydown="if(event.key==='Enter'){osrsSearch();}" />
               <button class="primary small" onclick="osrsSearch()">Search</button>
+            </div>
+            <div class="form-row" style="gap:10px; margin-bottom:6px; flex-wrap:wrap;">
+              <label class="check-label" style="margin:0;">
+                <input id="osrsAssignSpriteCheck" type="checkbox" checked />
+                <span>Assign Wiki PNG icon</span>
+              </label>
+              <label class="check-label" style="margin:0;" title="Automatically fetches and creates missing monster drops (e.g. Black dragonhide) or resource yields (e.g. Adamantite ore)">
+                <input id="osrsAutoDepsCheck" type="checkbox" checked />
+                <span>Auto-import missing drops / yields</span>
+              </label>
             </div>
             <div id="osrsSearchResults" class="list" style="max-height: 140px; margin-bottom: 6px;"></div>
             <div id="osrsPreviewBox" class="card" style="display:none; margin-bottom: 6px;"></div>
-            <div id="osrsStatus" class="status-msg">Pulls stats &amp; PNG icons from the OSRS Wiki API and caches them locally in server/data/osrs_cache/.</div>
+            <div id="osrsStatus" class="status-msg">Pulls items, NPCs (with drops), or resources (trees/ores/fishing) from the OSRS Wiki and caches locally.</div>
           </div>
 
           <div class="panel-box">
@@ -1892,16 +1903,12 @@
               <span class="panel-box-title">Batch Import (Up to 30)</span>
             </div>
             <div class="form-row" style="margin-bottom:6px;">
-              <textarea id="osrsBatchInput" rows="3" placeholder="Comma or newline-separated wiki titles, e.g.&#10;Iron scimitar, Mithril axe, Lobster, Rune platebody" style="width:100%; resize:vertical; background:var(--bg-soft); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:6px; font-size:12px;"></textarea>
+              <textarea id="osrsBatchInput" rows="3" placeholder="Comma or newline-separated wiki titles, e.g.&#10;Adamantite rocks, Yew tree, Lobster fishing spot" style="width:100%; resize:vertical; background:var(--bg-soft); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:6px; font-size:12px;"></textarea>
             </div>
-            <div class="form-row" style="justify-content:space-between;">
-              <label class="check-label" style="margin:0;">
-                <input id="osrsAssignSpriteCheck" type="checkbox" checked />
-                <span>Assign Wiki PNG icon</span>
-              </label>
+            <div class="form-row" style="justify-content:flex-end;">
               <button class="primary small" onclick="osrsBatchImport()">Batch Import</button>
             </div>
-            <div id="osrsBatchStatus" class="status-msg">Imported items immediately appear in Items, Shops, Drop Tables &amp; Spawners; NPCs appear in NPC Types.</div>
+            <div id="osrsBatchStatus" class="status-msg">Imported items appear in Items/Shops/Drops; NPCs in NPC Types; resources in Assets &amp; Place.</div>
           </div>
         </div>
       </div>
@@ -4417,7 +4424,16 @@
           : `<div style="width:40px;height:40px;display:flex;align-items:center;justify-content:center;background:#1e293b;border:1px solid #334155;border-radius:6px;font-size:10px;color:#94a3b8;">No PNG</div>`;
         const statsLine = kind === 'item'
           ? `ID: <code>${esc(p.item_id)}</code> • Cat: <strong>${esc(p.category)}</strong> • Val: ${p.value}g • Atk +${p.attack_bonus} / Str +${p.strength_bonus} / Def +${p.defense_bonus}${p.heal_amount ? ` • Heal +${p.heal_amount}` : ''}`
-          : `ID: <code>${esc(p.type_id)}</code> • HP ${p.max_hp} • Atk ${p.attack_lvl} / Def ${p.defense_lvl} • Max Hit ${p.max_hit} • ${p.aggressive ? 'Aggressive' : 'Passive'}`;
+          : (kind === 'resource'
+              ? `ID: <code>${esc(p.kind)}</code> • Skill: <strong>${esc(p.skill)} L${p.req_level}</strong> • Yields: <code>${esc(p.yield_item)}</code> (+${p.xp} XP)`
+              : `ID: <code>${esc(p.type_id)}</code> • HP ${p.max_hp} • Atk ${p.attack_lvl} / Def ${p.defense_lvl} • Max Hit ${p.max_hit} • ${p.aggressive ? 'Aggressive' : 'Passive'}`);
+        let extraLine = '';
+        if (kind === 'npc' && Array.isArray(p.drops) && p.drops.length) {
+          const dropList = p.drops.map(d => `${esc(d.item_id)} (${Math.round((d.chance || 0) * 100)}%)`).join(', ');
+          extraLine = `<div class="card-sub" style="margin-top:2px;color:#fcd34d;"><strong>Drops (${p.drops.length}):</strong> ${dropList}</div>`;
+        } else if (kind === 'resource' && data.yield_wiki_title) {
+          extraLine = `<div class="card-sub" style="margin-top:2px;color:#86efac;"><strong>Yield item:</strong> ${esc(data.yield_wiki_title)} (auto-created if missing)</div>`;
+        }
         box.style.display = 'block';
         box.innerHTML = `
           <div style="display:flex;gap:10px;align-items:flex-start;">
@@ -4428,6 +4444,7 @@
                 <button class="primary small" onclick="osrsImportCurrent()">Import into World</button>
               </div>
               <div class="card-sub">${statsLine}</div>
+              ${extraLine}
               <div class="card-sub" style="margin-top:3px;color:#cbd5e1;">${esc(p.description || '')}</div>
             </div>
           </div>
@@ -4442,6 +4459,7 @@
       if (!lastOsrsPreview) return;
       const statusEl = $('osrsStatus');
       const assignSprite = $('osrsAssignSpriteCheck') ? $('osrsAssignSpriteCheck').checked : true;
+      const autoDeps = $('osrsAutoDepsCheck') ? $('osrsAutoDepsCheck').checked : true;
       if (statusEl) statusEl.textContent = `Importing "${lastOsrsPreview.wiki_title}"...`;
       try {
         const res = await fetch('/observer/api/admin/osrs/import', {
@@ -4451,13 +4469,16 @@
             kind: lastOsrsPreview.kind,
             title: lastOsrsPreview.wiki_title,
             assign_sprite: assignSprite,
+            auto_import_deps: autoDeps,
           }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || 'Import failed');
         if (data.imported_count > 0) {
           const item = data.imported[0];
-          if (statusEl) statusEl.textContent = `Imported ${item.kind} "${item.name}" (${item.id})${item.sprite_assigned ? ' + PNG sprite assigned!' : '!'}`;
+          const autoList = (data.auto_created_items || []).map(x => x.name).join(', ');
+          const autoPart = autoList ? ` • Auto-created items: ${autoList}` : '';
+          if (statusEl) statusEl.textContent = `Imported ${item.kind} "${item.name}" (${item.id})${item.sprite_assigned ? ' + PNG sprite' : ''}${autoPart}!`;
         } else {
           const errMsg = (data.errors && data.errors[0] && data.errors[0].error) || 'Nothing imported';
           if (statusEl) statusEl.textContent = `Import error: ${errMsg}`;
@@ -4471,6 +4492,7 @@
       const raw = ($('osrsBatchInput')?.value || '').trim();
       const kind = $('osrsKindSelect')?.value || 'item';
       const assignSprite = $('osrsAssignSpriteCheck') ? $('osrsAssignSpriteCheck').checked : true;
+      const autoDeps = $('osrsAutoDepsCheck') ? $('osrsAutoDepsCheck').checked : true;
       const statusEl = $('osrsBatchStatus');
       const titles = raw.split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
       if (titles.length === 0) {
@@ -4482,13 +4504,15 @@
         const res = await fetch('/observer/api/admin/osrs/import', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ kind, titles, assign_sprite: assignSprite }),
+          body: JSON.stringify({ kind, titles, assign_sprite: assignSprite, auto_import_deps: autoDeps }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || 'Batch import failed');
         const names = (data.imported || []).map(x => x.name).join(', ');
+        const autoCount = data.auto_created_items_count || 0;
+        const autoPart = autoCount ? ` + auto-created ${autoCount} missing item(s)` : '';
         const errPart = data.error_count ? ` (${data.error_count} failed)` : '';
-        if (statusEl) statusEl.textContent = `Imported ${data.imported_count} ${kind}(s)${errPart}: ${names || 'none'}`;
+        if (statusEl) statusEl.textContent = `Imported ${data.imported_count} ${kind}(s)${autoPart}${errPart}: ${names || 'none'}`;
       } catch (err) {
         if (statusEl) statusEl.textContent = `Batch import error: ${err.message}`;
       }

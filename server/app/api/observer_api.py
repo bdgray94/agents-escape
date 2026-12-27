@@ -348,10 +348,12 @@ class ObserverHub:
 
 
 class OsrsImportPayload(BaseModel):
-    kind: str = Field(default="item", pattern="^(item|npc)$")
+    kind: str = Field(default="item", pattern="^(item|npc|resource)$")
     title: str | None = Field(default=None, max_length=120)
     titles: list[str] | None = None
     assign_sprite: bool = True
+    auto_import_deps: bool = True
+    max_auto_drops: int = Field(default=6, ge=0, le=12)
     override_payload: dict[str, Any] | None = None
 
 
@@ -830,7 +832,7 @@ def create_observer_app(
     @app.get("/observer/api/admin/osrs/preview")
     async def admin_osrs_preview(
         title: str = Query(..., min_length=1, max_length=120),
-        kind: str = Query(default="item", pattern="^(item|npc)$"),
+        kind: str = Query(default="item", pattern="^(item|npc|resource)$"),
     ) -> dict[str, Any]:
         try:
             return await wiki_importer.preview(title, kind=kind, fetch_sprite=True)
@@ -838,6 +840,60 @@ def create_observer_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"OSRS Wiki preview failed: {exc}") from exc
+
+    async def _ensure_osrs_item_exists(
+        item_id: str,
+        wiki_title: str,
+        *,
+        assign_sprite: bool,
+        fallback_category: str = "misc",
+        auto_created_items: list[dict[str, Any]],
+    ) -> str:
+        """Ensure an item referenced by a resource yield or monster drop exists in engine.items."""
+        if engine.items.get(item_id) is not None:
+            return item_id
+        try:
+            item_prev = await wiki_importer.preview(wiki_title, kind="item", fetch_sprite=assign_sprite)
+            ip = dict(item_prev["payload"])
+            resolved_id = str(ip.pop("item_id"))
+            if engine.items.get(resolved_id) is None:
+                await engine.admin_upsert_item(resolved_id, ip)
+                sp_url = item_prev.get("sprite_data_url")
+                sp_ok = False
+                if assign_sprite and sp_url:
+                    await engine.admin_assign_sprite("item", resolved_id, sp_url, archetype="osrs_wiki")
+                    sp_ok = True
+                auto_created_items.append(
+                    {
+                        "id": resolved_id,
+                        "name": ip.get("name", resolved_id),
+                        "wiki_title": item_prev.get("wiki_title", wiki_title),
+                        "sprite_assigned": sp_ok,
+                    }
+                )
+            return resolved_id
+        except Exception:
+            # Fallback stub item so resource/drop table never breaks if wiki lookup fails
+            stub_name = wiki_title.strip()[:64] or item_id.replace("_", " ").title()
+            await engine.admin_upsert_item(
+                item_id,
+                {
+                    "name": stub_name,
+                    "category": fallback_category,
+                    "stackable": fallback_category == "resource",
+                    "value": 5,
+                    "description": f"{stub_name} auto-created for OSRS Wiki import.",
+                },
+            )
+            auto_created_items.append(
+                {
+                    "id": item_id,
+                    "name": stub_name,
+                    "wiki_title": wiki_title,
+                    "sprite_assigned": False,
+                }
+            )
+            return item_id
 
     @app.post("/observer/api/admin/osrs/import")
     async def admin_osrs_import(body: OsrsImportPayload) -> dict[str, Any]:
@@ -859,6 +915,7 @@ def create_observer_app(
         )
 
         imported: list[dict[str, Any]] = []
+        auto_created_items: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
         any_item_changed = False
 
@@ -889,8 +946,43 @@ def create_observer_app(
                             "sprite_data_url": sprite_url,
                         }
                     )
-                else:
+                elif body.kind == "npc":
                     type_id = str(payload.pop("type_id"))
+                    drop_wiki_map = {
+                        str(d["item_id"]): str(d["wiki_title"])
+                        for d in (entry.get("drop_wiki_items") or [])
+                    }
+                    raw_drops = list(payload.get("drops") or [])
+                    resolved_drops: list[dict[str, Any]] = []
+                    auto_count_for_npc = 0
+                    for d in raw_drops:
+                        did = str(d.get("item_id", "")).strip()
+                        if not did:
+                            continue
+                        if engine.items.get(did) is None:
+                            if body.auto_import_deps and auto_count_for_npc < body.max_auto_drops:
+                                wtitle = drop_wiki_map.get(did, did.replace("_", " ").title())
+                                did = await _ensure_osrs_item_exists(
+                                    did,
+                                    wtitle,
+                                    assign_sprite=body.assign_sprite,
+                                    fallback_category="misc",
+                                    auto_created_items=auto_created_items,
+                                )
+                                any_item_changed = True
+                                auto_count_for_npc += 1
+                            else:
+                                # Skip missing drop items when auto_import_deps is disabled or cap reached
+                                continue
+                        resolved_drops.append(
+                            {
+                                "item_id": did,
+                                "min_qty": int(d.get("min_qty", 1)),
+                                "max_qty": int(d.get("max_qty", 1)),
+                                "chance": float(d.get("chance", 0.1)),
+                            }
+                        )
+                    payload["drops"] = resolved_drops
                     await engine.admin_upsert_npc_type(type_id, payload, apply_to_live=False)
                     if body.assign_sprite and sprite_url:
                         await engine.admin_assign_sprite("npc", type_id, sprite_url, archetype="osrs_wiki")
@@ -901,6 +993,44 @@ def create_observer_app(
                             "id": type_id,
                             "name": payload.get("name", type_id),
                             "wiki_title": entry.get("wiki_title"),
+                            "drop_count": len(resolved_drops),
+                            "sprite_assigned": sprite_assigned,
+                            "sprite_data_url": sprite_url,
+                        }
+                    )
+                else:
+                    # Resource (tree, ore, fishing spot)
+                    res_kind = str(payload.pop("kind"))
+                    yield_id = str(payload.get("yield_item", "")).strip()
+                    yield_wiki = str(entry.get("yield_wiki_title") or yield_id.replace("_", " ").title())
+                    if yield_id and engine.items.get(yield_id) is None:
+                        if body.auto_import_deps:
+                            resolved_yield = await _ensure_osrs_item_exists(
+                                yield_id,
+                                yield_wiki,
+                                assign_sprite=body.assign_sprite,
+                                fallback_category="resource",
+                                auto_created_items=auto_created_items,
+                            )
+                            payload["yield_item"] = resolved_yield
+                            any_item_changed = True
+                        else:
+                            raise ValueError(
+                                f"Yield item '{yield_id}' does not exist yet. Enable auto_import_deps or import '{yield_wiki}' first."
+                            )
+                    await engine.admin_upsert_asset_type(res_kind, payload)
+                    if body.assign_sprite and sprite_url:
+                        await engine.admin_assign_sprite("asset", res_kind, sprite_url, archetype="osrs_wiki")
+                        sprite_assigned = True
+                    imported.append(
+                        {
+                            "kind": "resource",
+                            "id": res_kind,
+                            "name": payload.get("name", res_kind),
+                            "wiki_title": entry.get("wiki_title"),
+                            "skill": payload.get("skill"),
+                            "req_level": payload.get("req_level"),
+                            "yield_item": payload.get("yield_item"),
                             "sprite_assigned": sprite_assigned,
                             "sprite_data_url": sprite_url,
                         }
@@ -910,13 +1040,15 @@ def create_observer_app(
 
         if any_item_changed:
             await game_manager.resync_all_clients()
-        if imported:
+        if imported or auto_created_items:
             await hub.broadcast_now()
 
         return {
             "imported_count": len(imported),
+            "auto_created_items_count": len(auto_created_items),
             "error_count": len(errors),
             "imported": imported,
+            "auto_created_items": auto_created_items,
             "errors": errors,
         }
 

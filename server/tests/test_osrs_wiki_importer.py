@@ -221,3 +221,204 @@ async def test_osrs_wiki_importer_caching_and_observer_api(tmp_path: Path) -> No
         assert "hill_giant" in engine.sprite_catalog["npcs"]
     finally:
         await engine.shutdown()
+
+
+_ADAMANT_ROCK_WIKITEXT = """
+{{Infobox Rock
+|name = Adamantite rocks
+|image = [[File:Adamantite rocks.png]]
+|level = 70
+|exp = 95
+|respawn = 120
+|examine = This rock contains adamantite.
+}}
+Mining '''adamantite rocks''' requires level 70 [[Mining]] and yields [[Adamantite ore]].
+"""
+
+_ADAMANT_ORE_WIKITEXT = """
+{{Infobox Item
+|name = Adamantite ore
+|image = [[File:Adamantite ore.png]]
+|stackable = No
+|value = 400
+|examine = This needs refining.
+}}
+"""
+
+_BLACK_DRAGON_WIKITEXT = """
+{{Infobox Monster
+|name = Black dragon
+|image = [[File:Black dragon.png]]
+|combat = 227
+|hitpoints = 190
+|att = 200
+|def = 200
+|max hit = 21
+|attack speed = 6
+|aggressive = Yes
+|examine = A fierce black dragon.
+}}
+{{DropsLine|name=Dragon bones|quantity=1|rarity=Always}}
+{{DropsLine|name=Black dragonhide|quantity=1|rarity=Always}}
+{{DropsLine|name=Coins|quantity=196|rarity=Common}}
+{{DropsLine|name=Clue scroll (hard)|quantity=1|rarity=1/128}}
+"""
+
+_DRAGON_BONES_WIKITEXT = """
+{{Infobox Item
+|name = Dragon bones
+|image = [[File:Dragon bones.png]]
+|stackable = No
+|value = 150
+|examine = These are the remains of a mighty dragon.
+}}
+"""
+
+_BLACK_DHIDE_WIKITEXT = """
+{{Infobox Item
+|name = Black dragonhide
+|image = [[File:Black dragonhide.png]]
+|stackable = No
+|value = 300
+|examine = The scaly rough hide from a black dragon.
+}}
+"""
+
+
+@pytest.mark.asyncio
+async def test_resource_and_monster_auto_dependency_import_and_progression_horizon(
+    tmp_path: Path,
+) -> None:
+    from app.agents.context_builder import FORBIDDEN_META_TERMS
+    from app.agents.manager import AgentManager
+    from app.llm.provider import HeuristicMockLLMProvider
+
+    pages = {
+        "Adamantite rocks": _ADAMANT_ROCK_WIKITEXT,
+        "Adamantite ore": _ADAMANT_ORE_WIKITEXT,
+        "Black dragon": _BLACK_DRAGON_WIKITEXT,
+        "Dragon bones": _DRAGON_BONES_WIKITEXT,
+        "Black dragonhide": _BLACK_DHIDE_WIKITEXT,
+    }
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(".png"):
+            return httpx.Response(200, content=_TINY_PNG, headers={"content-type": "image/png"})
+        action = request.url.params.get("action")
+        if action == "query" and request.url.params.get("prop") == "revisions":
+            title = request.url.params.get("titles", "")
+            if title not in pages:
+                return httpx.Response(200, json={"query": {"pages": [{"title": title, "missing": True}]}})
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": [
+                            {
+                                "title": title,
+                                "revisions": [{"slots": {"main": {"content": pages[title]}}}],
+                            }
+                        ]
+                    }
+                },
+            )
+        if action == "query" and request.url.params.get("prop") == "imageinfo":
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": [
+                            {
+                                "title": request.url.params.get("titles", ""),
+                                "imageinfo": [{"thumburl": "https://oldschool.runescape.wiki/images/mock.png"}],
+                            }
+                        ]
+                    }
+                },
+            )
+        return httpx.Response(404)
+
+    importer = OSRSWikiImporter(cache_dir=tmp_path / "osrs_cache", transport=httpx.MockTransport(_handler))
+    cfg = ServerConfig(
+        map_path=DEFAULT_MAP_PATH,
+        db_path=tmp_path / "osrs_deps.db",
+        llm_provider="mock",
+        initial_agent_count=0,
+    )
+    world_map = WorldMap.from_json_file(cfg.map_path)
+    db = WorldDatabase(cfg.db_path)
+    engine = WorldEngine(cfg, world_map, db, rng_seed=42)
+    await engine.initialize()
+    try:
+        gm = GameConnectionManager(engine)
+        app = create_observer_app(engine, gm, osrs_importer=importer)
+        client = TestClient(app)
+
+        # 1. Import Adamantite rocks -> auto-creates adamantite_ore + sets Mining L70
+        assert engine.items.get("adamantite_ore") is None
+        r_res = client.post(
+            "/observer/api/admin/osrs/import",
+            json={"kind": "resource", "title": "Adamantite rocks", "assign_sprite": True, "auto_import_deps": True},
+        )
+        assert r_res.status_code == 200
+        res_data = r_res.json()
+        assert res_data["imported_count"] == 1
+        assert res_data["auto_created_items_count"] == 1
+        assert engine.items.get("adamantite_ore") is not None
+        assert "adamantite_rocks" in engine.resource_types
+        assert engine.resource_types["adamantite_rocks"].req_level == 70
+        assert engine.resource_types["adamantite_rocks"].yield_item == "adamantite_ore"
+        assert "adamantite_rocks" in engine.sprite_catalog["assets"]
+        assert "adamantite_ore" in engine.sprite_catalog["items"]
+
+        # 2. Import Black dragon -> auto-creates dragon_bones & black_dragonhide (ignores clue scroll)
+        assert engine.items.get("black_dragonhide") is None
+        assert engine.items.get("dragon_bones") is None
+        r_mon = client.post(
+            "/observer/api/admin/osrs/import",
+            json={"kind": "npc", "title": "Black dragon", "assign_sprite": True, "auto_import_deps": True},
+        )
+        assert r_mon.status_code == 200
+        mon_data = r_mon.json()
+        assert mon_data["imported_count"] == 1
+        assert mon_data["auto_created_items_count"] == 2
+        assert engine.items.get("black_dragonhide") is not None
+        assert engine.items.get("dragon_bones") is not None
+        drops = engine.npc_types.raw_npc_types["black_dragon"]["drops"]
+        drop_ids = {d["item_id"] for d in drops}
+        assert {"dragon_bones", "black_dragonhide", "coins"}.issubset(drop_ids)
+        assert not any("clue" in did for did in drop_ids)
+
+        # 3. Verify Agent progression_horizon sees imported Adamantite rocks & Black dragon, with zero meta-term leaks
+        manager = AgentManager(engine, llm_provider=HeuristicMockLLMProvider(rng_seed=42), rng_seed=42)
+        await manager.initialize(spawn_initial_if_empty=False)
+        await manager.spawn_arrival_batch(count=1, names=["Kael"])
+        aid = next(iter(manager.profiles.keys()))
+        agent = engine.entities[aid]
+
+        ctx, sys_prompt, user_prompt = await manager.context_builder.build_decision_context(
+            agent=agent,
+            profile=manager.profiles[aid],
+            recent_heard_speech=[],
+            wake_reason="test_progression",
+        )
+        horizon = ctx["progression_horizon"]
+        assert horizon["calling"]
+        assert horizon["suggested_next_step"]
+        assert any(
+            u["resource"] == "adamantite_rocks" and u["req_level"] == 70
+            for u in horizon["next_resource_unlocks"]
+        )
+        assert "Black dragon" in horizon["combat_ladder"]["aspirational_foes"]
+
+        # Confirm zero forbidden meta-terms leaked into decision or reflection prompts
+        _, refl_sys, refl_user = await manager.context_builder.build_reflection_context(
+            agent=agent,
+            profile=manager.profiles[aid],
+        )
+        combined_lower = (sys_prompt + "\n" + user_prompt + "\n" + refl_sys + "\n" + refl_user).lower()
+        for term in FORBIDDEN_META_TERMS:
+            assert term not in combined_lower, f"Forbidden meta-term leaked: {term}"
+    finally:
+        await engine.shutdown()
+

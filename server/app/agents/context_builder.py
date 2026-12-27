@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 from app.agents.memory import AgentMemoryStore
-from app.agents.personality import describe_traits, describe_voice_style
+from app.agents.personality import derive_adventurer_calling, describe_traits, describe_voice_style
 from app.sim.engine import INSPECT_MAX_RANGE, SimEntity, WorldEngine
 
 # Forbidden meta-vocabulary that MUST NEVER appear in any agent prompt (§11.3 No Creator Awareness).
@@ -338,6 +338,7 @@ class EpistemicContextBuilder:
 
         day_phase = self.engine.world_time.phase
         day_rhythm = _PHASE_RHYTHM_CUES.get(day_phase, _PHASE_RHYTHM_CUES["day"])
+        progression_horizon = self._build_progression_horizon(agent, traits)
 
         context: dict[str, Any] = {
             "world_time": self.engine.world_time.formatted,
@@ -354,6 +355,7 @@ class EpistemicContextBuilder:
             "trait_descriptions": describe_traits(traits),
             "arrival_history": arrival_history,
             "active_goals": [g["title"] for g in goals[:5]],
+            "progression_horizon": progression_horizon,
             "recent_memories": memories,
             "knowledge": [
                 {
@@ -378,6 +380,179 @@ class EpistemicContextBuilder:
         user_prompt = self._build_decision_user_prompt(context)
         return context, system_prompt, user_prompt
 
+    def _build_progression_horizon(
+        self, agent: SimEntity, traits: dict[str, float]
+    ) -> dict[str, Any]:
+        """
+        Compute a diegetic, zero-LLM-cost progression ladder from the world's actual
+        resources, recipes, items, and creatures (automatically adapts to OSRS Wiki imports).
+        """
+        skills = {k: agent.skills.level(k) for k in agent.skills.skills}
+        calling = derive_adventurer_calling(traits)
+
+        # 1. Nearest upcoming resource unlock per gathering skill
+        next_by_skill: dict[str, dict[str, Any]] = {}
+        for rkind, rdef in self.engine.resource_types.items():
+            sk = str(getattr(rdef, "skill", "") or "").lower()
+            req = int(getattr(rdef, "req_level", 1))
+            cur = int(skills.get(sk, 1))
+            if not sk or req <= cur:
+                continue
+            prev = next_by_skill.get(sk)
+            if prev is None or req < int(prev["req_level"]):
+                next_by_skill[sk] = {
+                    "resource": rkind,
+                    "skill": sk,
+                    "req_level": req,
+                    "current_level": cur,
+                    "levels_needed": req - cur,
+                    "yield_item": str(getattr(rdef, "yield_item", "")),
+                }
+        next_resource_unlocks = sorted(
+            next_by_skill.values(), key=lambda x: int(x["levels_needed"])
+        )[:4]
+
+        # 2. Nearest upcoming crafting / smithing / cooking recipe unlocks
+        recipe_by_skill: dict[str, dict[str, Any]] = {}
+        for rdef in self.engine.recipes.recipes.values():
+            cur = int(skills.get(rdef.skill, 1))
+            if rdef.req_level <= cur:
+                continue
+            prev = recipe_by_skill.get(rdef.skill)
+            if prev is None or rdef.req_level < int(prev["req_level"]):
+                recipe_by_skill[rdef.skill] = {
+                    "recipe": rdef.id,
+                    "name": rdef.name,
+                    "skill": rdef.skill,
+                    "req_level": rdef.req_level,
+                    "current_level": cur,
+                    "levels_needed": rdef.req_level - cur,
+                }
+        next_recipe_unlocks = sorted(
+            recipe_by_skill.values(), key=lambda x: int(x["levels_needed"])
+        )[:3]
+
+        # 3. Nearest gear & tool upgrades above what the inhabitant currently owns
+        cur_slot_power: dict[str, int] = {"weapon": 0, "shield": 0, "armor": 0}
+        for slot in ("weapon", "shield", "armor"):
+            eq_id = agent.inv.equipment.get(slot)
+            if eq_id:
+                idef = self.engine.items.get(eq_id)
+                if idef is not None:
+                    cur_slot_power[slot] = idef.attack_bonus + idef.strength_bonus + idef.defense_bonus
+
+        cur_tool_tier: dict[str, int] = {}
+        for slot_entry in agent.inv.inventory:
+            idef = self.engine.items.get(slot_entry.item_id)
+            if idef is not None:
+                for tag in idef.tool_tags:
+                    cur_tool_tier[tag] = max(cur_tool_tier.get(tag, 0), idef.tool_tier)
+
+        gear_candidates: list[tuple[int, dict[str, Any]]] = []
+        for iid, idef in self.engine.items.items.items():
+            if idef.equip_slot in cur_slot_power and not idef.tool_tags:
+                power = idef.attack_bonus + idef.strength_bonus + idef.defense_bonus
+                cur_p = cur_slot_power[idef.equip_slot]
+                if power > cur_p and agent.inv.count_item(iid) == 0:
+                    req_sk = idef.req_skill or ""
+                    req_lv = idef.req_level
+                    gap = max(0, req_lv - int(skills.get(req_sk, 1))) if req_sk else 0
+                    gear_candidates.append(
+                        (
+                            gap * 10 + (power - cur_p),
+                            {
+                                "item_id": iid,
+                                "name": idef.name,
+                                "slot": idef.equip_slot,
+                                "power_gain": power - cur_p,
+                                "req": f"{req_sk} {req_lv}" if req_sk and req_lv > 1 else "none",
+                            },
+                        )
+                    )
+            elif idef.tool_tags:
+                tag = idef.tool_tags[0]
+                if idef.tool_tier > cur_tool_tier.get(tag, 0):
+                    req_sk = idef.req_skill or ""
+                    req_lv = idef.req_level
+                    gap = max(0, req_lv - int(skills.get(req_sk, 1))) if req_sk else 0
+                    gear_candidates.append(
+                        (
+                            gap * 10 + idef.tool_tier,
+                            {
+                                "item_id": iid,
+                                "name": idef.name,
+                                "slot": f"tool:{tag}",
+                                "tier": idef.tool_tier,
+                                "req": f"{req_sk} {req_lv}" if req_sk and req_lv > 1 else "none",
+                            },
+                        )
+                    )
+        gear_candidates.sort(key=lambda pair: pair[0])
+        next_gear_upgrades = [entry for _, entry in gear_candidates[:4]]
+
+        # 4. Combat readiness ladder against known world creature types
+        combat_power = (
+            agent.max_hp
+            + int(skills.get("attack", 1))
+            + int(skills.get("defense", 1))
+            + cur_slot_power["weapon"]
+            + cur_slot_power["shield"]
+            + cur_slot_power["armor"]
+        )
+        has_food = any(
+            (self.engine.items.get(s.item_id) is not None and int(getattr(self.engine.items.get(s.item_id), "heal_hp", 0)) > 0)
+            for s in agent.inv.inventory
+        )
+        suitable_foes: list[str] = []
+        aspirational_foes: list[str] = []
+        scored_foes: list[tuple[int, str]] = []
+        for tid, ninfo in self.engine.npc_types.raw_npc_types.items():
+            if not ninfo.get("combat_capable", True):
+                continue
+            vrole = str(ninfo.get("visual_role", "")).lower()
+            if vrole in ("guard", "shopkeeper"):
+                continue
+            foe_score = int(ninfo.get("max_hp", 10)) + int(ninfo.get("max_hit", 2)) * 4 + int(ninfo.get("defense_lvl", 1))
+            scored_foes.append((foe_score, str(ninfo.get("name", tid))))
+        scored_foes.sort(key=lambda pair: pair[0])
+        for fscore, fname in scored_foes:
+            if fscore <= combat_power + 8:
+                if len(suitable_foes) < 3:
+                    suitable_foes.append(fname)
+            elif len(aspirational_foes) < 2:
+                aspirational_foes.append(fname)
+
+        # 5. Concrete 1-sentence progression nudge
+        if not has_food and suitable_foes:
+            suggested = (
+                f"Gather and cook food before pushing combat, then train against {suitable_foes[0]} "
+                "or gather resources toward your next skill unlock."
+            )
+        elif next_resource_unlocks:
+            nr = next_resource_unlocks[0]
+            suggested = (
+                f"Train {nr['skill']} ({nr['current_level']} -> {nr['req_level']}) to unlock {nr['resource']}, "
+                "smelt/craft gear upgrades, or build up coins and supplies."
+            )
+        elif next_gear_upgrades:
+            ng = next_gear_upgrades[0]
+            suggested = f"Work toward upgrading to {ng['name']} ({ng['slot']}) through crafting, trade, or coin savings."
+        else:
+            suggested = "Keep refining your strongest skills, craft higher-tier gear, and test your mettle on tougher foes."
+
+        return {
+            "calling": calling,
+            "next_resource_unlocks": next_resource_unlocks,
+            "next_recipe_unlocks": next_recipe_unlocks,
+            "next_gear_upgrades": next_gear_upgrades,
+            "combat_ladder": {
+                "has_food": has_food,
+                "suitable_foes": suitable_foes,
+                "aspirational_foes": aspirational_foes,
+            },
+            "suggested_next_step": suggested,
+        }
+
     async def build_reflection_context(
         self, agent: SimEntity, profile: dict[str, Any]
     ) -> tuple[dict[str, Any], str, str]:
@@ -394,6 +569,7 @@ class EpistemicContextBuilder:
         ]
         goals = await self.engine.db.load_agent_goals(agent.id, active_only=True)
         traits = dict(profile.get("traits", {}))
+        horizon = self._build_progression_horizon(agent, traits)
         context = {
             "world_time": self.engine.world_time.formatted,
             "self": {
@@ -405,16 +581,21 @@ class EpistemicContextBuilder:
             },
             "traits": traits,
             "active_goals": [g["title"] for g in goals[:5]],
+            "progression_horizon": horizon,
             "recent_memories": memories,
         }
         system_prompt = (
-            f"You are {agent.name}, a resident living in Ashbrook Vale. "
-            "Take a quiet moment to reflect on your lived experiences and summarize what matters most to you. "
+            f"You are {agent.name}, an ambitious resident and adventurer in Ashbrook Vale. "
+            "Reflect on your lived experiences and set a concrete, progression-focused next goal "
+            "(such as unlocking a higher-tier resource, forging or acquiring better gear, cooking supplies, "
+            "building a structure, or training to defeat tougher foes). "
             "Respond strictly as JSON with keys: consolidated_summary, trait_deltas (values between -0.05 and 0.05), and new_goal."
         )
         user_prompt = (
             f"Current time: {context['world_time']}\n"
             f"Current inclinations: {', '.join(describe_traits(traits))}\n"
+            f"Personal calling: {horizon['calling']}\n"
+            f"Progression horizon: {json.dumps(horizon, separators=(',', ':'))}\n"
             f"Active goals: {json.dumps(context['active_goals'])}\n"
             f"Recent memories:\n"
             + "\n".join(f"- [T{m['sim_tick']}] {m['summary']}" for m in memories[:12])
@@ -427,6 +608,7 @@ class EpistemicContextBuilder:
     ) -> str:
         inclinations = ", ".join(describe_traits(traits))
         voice = describe_voice_style(name, traits)
+        calling = derive_adventurer_calling(traits)
         arrival_day = arrival_history.get("arrival_day", 1)
         arrival_loc = arrival_history.get("arrival_location", "Ashbrook Vale")
         companions = arrival_history.get("initial_companions", [])
@@ -436,11 +618,14 @@ class EpistemicContextBuilder:
             else ""
         )
         return (
-            f"You are {name}, an independent resident of {arrival_loc} since Day {arrival_day}.{companion_note} "
+            f"You are {name}, an ambitious adventurer and resident of {arrival_loc} since Day {arrival_day}.{companion_note} "
             f"Inclinations: {inclinations}. Voice: {voice}. "
-            "Live like a real villager with curiosity, appetite, and initiative—react to the time of day, your surroundings, and your memories. "
+            f"Long-term calling: {calling} "
+            "Pursue steady mastery and tangible progress rather than wandering aimlessly: check progression_horizon and your primary active goal, "
+            "train skills toward upcoming resource or recipe unlocks, smelt/craft/buy better tools and gear, stock cooked food before fighting tougher foes, "
+            "and stick with your current pursuit across steps until it is finished or a better opportunity arises. "
             "Speak naturally and colloquially in short lines; never announce numeric levels, XP, or mechanical terms aloud. "
-            "Stay actively engaged with the world: avoid picking 'idle' unless pausing for a brief breath. If nothing right beside you grabs your interest, walk toward a spot in known_landmarks (e.g. a campfire to cook raw fish, the woods, mines, river, shop, or plaza) or start a new task. "
+            "Stay actively engaged with the world: avoid picking 'idle' unless pausing for a brief breath. If nothing right beside you advances your pursuit, walk toward a spot in known_landmarks (e.g. a campfire to cook raw fish, the woods, mines, river, furnace/anvil, shop, or plaza) or start a concrete task. "
             "Check last_action_feedback: if your previous action failed, adjust (walk closer, gather ingredients, or pick a different task) instead of repeating the same mistake. "
             "When addressing someone directly, set speech_target_id to their id and use their name; ignore overheard lines (overheard: true) unless they genuinely interest you, and feel free to reply while also taking a real action like gather or move_to. "
             "Barter and conversation are ONLY for fellow residents (visual_role 'inhabitant', can_barter: true) via trade_offer (target_id, offer_item_id, offer_quantity, offer_coins, request_item_id, request_quantity, request_coins) and trade_accept/trade_decline (trade_id). "
@@ -481,7 +666,9 @@ class EpistemicContextBuilder:
             "day_rhythm": context.get("day_rhythm", ""),
             "reason": context["wake_reason"],
             "self": context["self"],
+            "primary_goal": context["active_goals"][0] if context["active_goals"] else None,
             "goals": context["active_goals"],
+            "progression_horizon": context.get("progression_horizon", {}),
             "memories": [m["summary"] for m in context["recent_memories"][:6]],
             "knowledge": [k["statement"] for k in context["knowledge"][:10]],
             "known_landmarks": context.get("known_landmarks", []),

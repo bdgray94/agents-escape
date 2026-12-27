@@ -92,7 +92,7 @@ async def _run(args: argparse.Namespace) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Import OSRS items and NPCs from the OSRS Wiki API.")
     parser.add_argument("titles", nargs="*", help="OSRS Wiki page titles (e.g. 'Iron scimitar' 'Lobster')")
-    parser.add_argument("--kind", choices=["item", "npc"], default="item", help="Entity type to map to")
+    parser.add_argument("--kind", choices=["item", "npc", "resource"], default="item", help="Entity type to map to")
     parser.add_argument("--search", help="Search the OSRS Wiki and print matching page titles")
     parser.add_argument("--limit", type=int, default=12, help="Search result limit")
     parser.add_argument("--file", help="Path to a text file with comma/newline-separated titles")
