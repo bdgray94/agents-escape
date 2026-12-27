@@ -4310,8 +4310,8 @@
         const counts = data.counts || {};
 
         // Keep agent filter dropdown populated from live world state
-        if (sel && lastState && Array.isArray(lastState.entities)) {
-          const aiList = lastState.entities
+        if (sel && state && Array.isArray(state.entities)) {
+          const aiList = state.entities
             .filter(e => e.kind === 'ai_inhabitant')
             .sort((a, b) => a.name.localeCompare(b.name));
           const prevVal = sel.value;
@@ -4360,7 +4360,13 @@
             </div>
           `;
         }).join('');
-      } catch (_err) {}
+      } catch (err) {
+        console.error('loadDiagnosticsPanel failed:', err);
+        const listEl = $('diagList');
+        if (listEl) {
+          listEl.innerHTML = `<div class="card"><div class="card-sub" style="color:#fca5a5;">Diagnostics error: ${esc(err && err.message ? err.message : String(err))}</div></div>`;
+        }
+      }
     };
 
     window.clearDiagnosticsLog = async () => {
