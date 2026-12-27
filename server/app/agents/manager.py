@@ -90,6 +90,7 @@ class AgentManager:
         self.profiles: dict[str, dict[str, Any]] = {}
         self._recent_speech_by_agent: dict[str, deque[dict[str, Any]]] = {}
         self._pair_conversations: dict[tuple[str, str], dict[str, Any]] = {}
+        self._last_action_feedback: dict[str, dict[str, Any]] = {}
 
         # 4-tier priority queue with per-agent deduplication & delayed speech pacing
         self._heap: list[tuple[int, int, str, str]] = []
@@ -950,6 +951,7 @@ class AgentManager:
             profile=prof,
             recent_heard_speech=recent_speech,
             wake_reason=reason,
+            last_action_feedback=self._last_action_feedback.get(agent_id),
         )
 
         t0 = time.perf_counter()
@@ -1046,7 +1048,21 @@ class AgentManager:
                 ),
             )
             results.append(act_res.model_dump())
-            await self._on_action_result(act_res)
+            self._last_action_feedback[agent_id] = {
+                "action": decision.action,
+                "status": act_res.status,
+                "reason_code": act_res.reason_code,
+                "message": act_res.message,
+                "tick": self.engine.current_tick,
+            }
+            if act_res.status == "rejected":
+                walk_res = self._try_auto_walk_for_rejection(agent, decision.action, act_params, act_res)
+                if walk_res is not None:
+                    results.append(walk_res.model_dump())
+                else:
+                    await self._on_action_result(act_res)
+            else:
+                await self._on_action_result(act_res)
 
         return {
             "agent_id": agent_id,
@@ -1058,6 +1074,68 @@ class AgentManager:
             "decision": decision.model_dump(),
             "action_results": results,
         }
+
+    def _try_auto_walk_for_rejection(
+        self,
+        agent: SimEntity,
+        action: str,
+        params: dict[str, Any],
+        act_res: ActionResult,
+    ) -> ActionResult | None:
+        """If an agent tried cook/smith/craft/buy/sell/bank while a few tiles too far, walk toward the nearest fixture."""
+        code = act_res.reason_code or ""
+        target_kinds: set[str] = set()
+        if code == "NOT_NEAR_STATION":
+            if action == "saw_plank":
+                target_kinds = {"sawmill_bench"}
+            else:
+                rid = str(params.get("recipe", params.get("item_id", ""))).strip().lower()
+                rdef = self.engine.recipes.get(rid)
+                if rdef is not None and rdef.station_kinds:
+                    target_kinds = set(rdef.station_kinds)
+                elif action == "cook":
+                    target_kinds = {"campfire", "furnace"}
+                elif action == "smith":
+                    target_kinds = {"furnace", "anvil"}
+                else:
+                    target_kinds = {"workbench", "sawmill_bench"}
+        elif code == "NOT_NEAR_SHOP":
+            target_kinds = {"shop_counter"}
+        elif code in ("NOT_NEAR_BANK", "OUT_OF_RANGE") and action in ("bank_deposit", "bank_withdraw"):
+            target_kinds = {"bank_chest"}
+        else:
+            return None
+
+        wm = self.engine.world_map
+        candidates = [
+            (wm.chebyshev_distance(agent.x, agent.y, o.x, o.y), o)
+            for o in wm.objects.values()
+            if o.kind in target_kinds
+        ]
+        if not candidates:
+            return None
+        candidates.sort(key=lambda pair: pair[0])
+        _, nearest = candidates[0]
+        adj = wm.walkable_tiles_in_range(nearest.x, nearest.y, 1)
+        dest = min(adj, key=lambda pt: wm.chebyshev_distance(agent.x, agent.y, pt[0], pt[1])) if adj else (nearest.x, nearest.y)
+        walk_res = self.engine.submit_action(
+            agent.id,
+            ActionRequest(
+                request_id=f"ag_walk_{uuid.uuid4().hex[:8]}",
+                action="move_to",
+                params={"x": dest[0], "y": dest[1]},
+            ),
+        )
+        if walk_res.status in ("accepted", "completed"):
+            self._last_action_feedback[agent.id] = {
+                "action": action,
+                "status": "approaching",
+                "reason_code": code,
+                "message": f"Walking over to {nearest.name} so I can {action} once I arrive.",
+                "tick": self.engine.current_tick,
+            }
+            return walk_res
+        return None
 
     async def step_agent_reflection(self, agent_id: str) -> dict[str, Any]:
         """Run one periodic P3 reflection: consolidate memories & gently drift personality."""

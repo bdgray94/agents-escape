@@ -180,6 +180,31 @@ async def test_offline_player_hidden_and_removable(tmp_path: Path) -> None:
         assert del_res.json()["ok"] is True
         assert "player_dupe1" not in engine.entities
         assert game_client.get("/game/players").json()["players"] == []
+
+        # Verify liveliness context: known_landmarks, day_rhythm, voice style, and auto-walk fallback
+        ctx_live, sys_p, user_p = await mgr.context_builder.build_decision_context(
+            agent, mgr.profiles[agent_id], [], "check_liveliness"
+        )
+        assert len(ctx_live["known_landmarks"]) >= 1
+        assert "known_landmarks" in user_p
+        assert "day_rhythm" in user_p
+        assert "Voice:" in sys_p
+        for term in FORBIDDEN_META_TERMS:
+            assert term not in (sys_p + "\n" + user_p).lower()
+
+        # Move agent far from campfire and verify NOT_NEAR_STATION triggers auto-walk
+        from app.protocol import ActionRequest
+        agent.x, agent.y = 2, 2
+        agent.inv.add_item(engine.items, "raw_shrimp", 1)
+        rej = engine.submit_action(
+            agent_id,
+            ActionRequest(request_id="far_cook", action="cook", params={"recipe": "cooked_shrimp", "quantity": 1}),
+        )
+        assert rej.status == "rejected" and rej.reason_code == "NOT_NEAR_STATION"
+        walk_res = mgr._try_auto_walk_for_rejection(agent, "cook", {"recipe": "cooked_shrimp"}, rej)
+        assert walk_res is not None
+        assert walk_res.status in ("accepted", "completed")
+        assert mgr._last_action_feedback[agent_id]["status"] == "approaching"
     finally:
         await mgr.stop()
         await engine.shutdown()

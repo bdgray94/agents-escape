@@ -534,7 +534,7 @@ class OpenAICompatibleLLMProvider(BaseLLMProvider):
             "stream": False,
             "format": schema_dict,
             "options": {
-                "temperature": 0.7,
+                "temperature": 0.85,
                 "num_predict": max_tokens,
             },
             "messages": [
@@ -572,7 +572,7 @@ class OpenAICompatibleLLMProvider(BaseLLMProvider):
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self._active_model,
-            "temperature": 0.7,
+            "temperature": 0.85,
             "max_tokens": max_tokens,
             "messages": [
                 {"role": "system", "content": system_prompt},

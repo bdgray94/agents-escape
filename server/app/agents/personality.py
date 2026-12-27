@@ -56,3 +56,30 @@ def describe_traits(traits: dict[str, float]) -> list[str]:
         else:
             lines.append(f"balanced between {low_word} and {high_word}")
     return lines
+
+
+_VOICE_CADENCES: tuple[str, ...] = (
+    "dry, understated humor and crisp sentences",
+    "warm, folksy phrasing with an easygoing cadence",
+    "blunt, practical remarks that get straight to the point",
+    "vivid, sensory observations about the weather, woods, and craft",
+    "quiet, thoughtful remarks with occasional wry amusement",
+    "lively, upbeat banter and expressive exclamations",
+    "unhurried, conversational rhythm with down-to-earth idioms",
+    "keen curiosity, often wondering aloud about people and places",
+    "earnest, neighborly speech with a touch of stubborn pride",
+    "playful, teasing tone kept friendly and light",
+)
+
+
+def describe_voice_style(name: str, traits: dict[str, float]) -> str:
+    """Derive a consistent, grounded conversational cadence from name and continuous traits."""
+    idx = sum(ord(ch) * (i + 1) for i, ch in enumerate(name or "resident")) % len(_VOICE_CADENCES)
+    base = _VOICE_CADENCES[idx]
+    soc = float(traits.get("solitude_sociability", 0.0))
+    if soc <= -0.35:
+        return f"{base}; prefers brief, unhurried words over long chatter"
+    if soc >= 0.35:
+        return f"{base}; enjoys trading quick banter with passing neighbors"
+    return base
+

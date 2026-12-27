@@ -135,7 +135,7 @@ class ServerConfig(BaseModel):
         le=50,
     )
     agent_decision_cooldown_ticks: int = Field(
-        default_factory=lambda: int(os.getenv("AE_AGENT_DECISION_COOLDOWN_TICKS", "8")),
+        default_factory=lambda: int(os.getenv("AE_AGENT_DECISION_COOLDOWN_TICKS", "4")),
         ge=1,
     )
     agent_reflection_interval_ticks: int = Field(

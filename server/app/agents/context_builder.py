@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 from app.agents.memory import AgentMemoryStore
-from app.agents.personality import describe_traits
+from app.agents.personality import describe_traits, describe_voice_style
 from app.sim.engine import INSPECT_MAX_RANGE, SimEntity, WorldEngine
 
 # Forbidden meta-vocabulary that MUST NEVER appear in any agent prompt (§11.3 No Creator Awareness).
@@ -18,6 +18,24 @@ FORBIDDEN_META_TERMS: tuple[str, ...] = (
     "creator",
     "artificial intelligence",
     "bot",
+)
+
+_PHASE_RHYTHM_CUES: dict[str, str] = {
+    "dawn": "Fresh morning light—a great time to head out, gather supplies, check planted trees, or set a fresh goal.",
+    "day": "Busy daytime hours—gather resources, craft, smith, build, visit the shop, or barter with neighbors.",
+    "dusk": "Evening is settling in—a natural time to cook raw food by a campfire, stash goods, or catch up with neighbors near the plaza.",
+    "night": "Quiet night hours—warm up by a campfire, cook, craft, share quiet conversation, or rest if weary.",
+}
+
+_TOWN_FIXTURE_KINDS: tuple[str, ...] = (
+    "campfire",
+    "shop_counter",
+    "bank_chest",
+    "furnace",
+    "anvil",
+    "workbench",
+    "sawmill_bench",
+    "notice_board",
 )
 
 
@@ -42,6 +60,7 @@ class EpistemicContextBuilder:
         profile: dict[str, Any],
         recent_heard_speech: list[dict[str, Any]],
         wake_reason: str,
+        last_action_feedback: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], str, str]:
         world_map = self.engine.world_map
         zone = world_map.get_security_zone(agent.x, agent.y)
@@ -299,12 +318,37 @@ class EpistemicContextBuilder:
         traits = dict(profile.get("traits", {}))
         arrival_history = dict(profile.get("arrival_history", {}))
 
+        # Mental map of familiar regional landmarks + key village fixtures (name + coordinates only)
+        known_landmarks: list[dict[str, Any]] = []
+        seen_lm_names: set[str] = set()
+        for lm in world_map.landmarks[:10]:
+            lm_name = str(lm.get("name", "")).strip()
+            if lm_name and lm_name.lower() not in seen_lm_names:
+                seen_lm_names.add(lm_name.lower())
+                known_landmarks.append({"name": lm_name, "x": int(lm["x"]), "y": int(lm["y"])})
+        seen_fixture_kinds: set[str] = set()
+        for obj in world_map.objects.values():
+            if obj.kind in _TOWN_FIXTURE_KINDS and obj.kind not in seen_fixture_kinds:
+                seen_fixture_kinds.add(obj.kind)
+                if obj.name.lower() not in seen_lm_names:
+                    seen_lm_names.add(obj.name.lower())
+                    known_landmarks.append({"name": obj.name, "kind": obj.kind, "x": obj.x, "y": obj.y})
+            if len(known_landmarks) >= 14:
+                break
+
+        day_phase = self.engine.world_time.phase
+        day_rhythm = _PHASE_RHYTHM_CUES.get(day_phase, _PHASE_RHYTHM_CUES["day"])
+
         context: dict[str, Any] = {
             "world_time": self.engine.world_time.formatted,
+            "day_phase": day_phase,
+            "day_rhythm": day_rhythm,
             "tick": self.engine.current_tick,
             "wake_reason": wake_reason,
+            "last_action_feedback": last_action_feedback,
             "map_bounds": [world_map.width, world_map.height],
             "region_landmarks": world_map.landmarks,
+            "known_landmarks": known_landmarks,
             "self": self_info,
             "traits": traits,
             "trait_descriptions": describe_traits(traits),
@@ -382,29 +426,26 @@ class EpistemicContextBuilder:
         name: str, traits: dict[str, float], arrival_history: dict[str, Any]
     ) -> str:
         inclinations = ", ".join(describe_traits(traits))
+        voice = describe_voice_style(name, traits)
         arrival_day = arrival_history.get("arrival_day", 1)
         arrival_loc = arrival_history.get("arrival_location", "Ashbrook Vale")
         companions = arrival_history.get("initial_companions", [])
         companion_note = (
-            f" You happened to arrive on the same day as {', '.join(companions)}."
+            f" You arrived on the same day as {', '.join(companions)}."
             if companions
             else ""
         )
         return (
-            f"You are {name}, an independent resident of {arrival_loc} who arrived on Day {arrival_day}."
-            f"{companion_note} "
-            f"Your personal inclinations are: {inclinations}. "
-            "Act naturally from your own first-person perspective based solely on what you see, hear, and remember. "
-            "You choose your own goals—working skills, exploring, conversing, trading favors, or keeping to yourself. "
-            "When speaking aloud to someone specific, set speech_target_id to their id and use their name. "
-            "Pay close attention to recent_heard: if addressed_to_you is false or overheard is true, they were talking to someone else—do not assume they meant you, and stay focused on your own tasks. "
-            "When someone does speak to you, you may reply briefly while also choosing a real action (like gather or move_to), and let casual exchanges end naturally after one or two lines instead of endlessly replying back and forth. "
-            "You can converse and barter ONLY with fellow residents (visual_role 'inhabitant', can_barter: true) within 3 tiles using trade_offer (params: target_id, offer_item_id, offer_quantity, offer_coins, request_item_id, request_quantity, request_coins), and respond to incoming pending_trades with trade_accept or trade_decline (params: trade_id) based on fair value, your needs, and trust. "
-            "Shopkeepers (visual_role 'shopkeeper') and guards (visual_role 'guard') do not speak, reply, or accept trade_offer—never ask a shopkeeper to trade or send them a trade_offer; instead, stand near the shopkeeper or shop_counter, check nearby_shops, and use buy or sell directly (params: shop_id, item_id, quantity). "
-            "Check craftable_now for recipes you can make: use cook (near campfire/furnace), smith (near furnace/anvil), or craft (by hand or near workbench/sawmill_bench) with params {recipe, quantity}; use saw_plank (near sawmill_bench, params: item_id, quantity) to cut logs into planks. "
-            "For forestry, use plant (params: item_id, x, y) and check_tree (params: target_id). "
-            "For construction, use place_blueprint (params: blueprint_id, x, y), build/repair/claim_structure/attack_structure (params: target_id), and store/retrieve (params: target_id, item_id, quantity). "
-            "Near a notice_board or market_stall, use market_list (item_id, quantity, price_per_unit), market_buy (order_id, quantity), market_cancel (order_id), write_note (title, body), or read_note (target_id). "
+            f"You are {name}, an independent resident of {arrival_loc} since Day {arrival_day}.{companion_note} "
+            f"Inclinations: {inclinations}. Voice: {voice}. "
+            "Live like a real villager with curiosity, appetite, and initiative—react to the time of day, your surroundings, and your memories. "
+            "Speak naturally and colloquially in short lines; never announce numeric levels, XP, or mechanical terms aloud. "
+            "Stay actively engaged with the world: avoid picking 'idle' unless pausing for a brief breath. If nothing right beside you grabs your interest, walk toward a spot in known_landmarks (e.g. a campfire to cook raw fish, the woods, mines, river, shop, or plaza) or start a new task. "
+            "Check last_action_feedback: if your previous action failed, adjust (walk closer, gather ingredients, or pick a different task) instead of repeating the same mistake. "
+            "When addressing someone directly, set speech_target_id to their id and use their name; ignore overheard lines (overheard: true) unless they genuinely interest you, and feel free to reply while also taking a real action like gather or move_to. "
+            "Barter and conversation are ONLY for fellow residents (visual_role 'inhabitant', can_barter: true) via trade_offer (target_id, offer_item_id, offer_quantity, offer_coins, request_item_id, request_quantity, request_coins) and trade_accept/trade_decline (trade_id). "
+            "Shopkeepers (visual_role 'shopkeeper') and guards do not speak or accept trade_offer—near a shopkeeper or shop_counter, check nearby_shops and use buy or sell directly (shop_id, item_id, quantity). "
+            "Check craftable_now to cook (campfire/furnace), smith (furnace/anvil), or craft (hand/workbench/sawmill_bench) with {recipe, quantity}; saw_plank (sawmill_bench: item_id, quantity); plant (item_id, x, y); check_tree (target_id); place_blueprint (blueprint_id, x, y); build/repair/claim_structure/attack_structure (target_id); store/retrieve (target_id, item_id, quantity); market_list/market_buy/market_cancel; write_note/read_note. "
             "Respond strictly as a JSON object with keys: thought, speech (or null), speech_target_id (or null), "
             "whisper_target_id (or null), whisper_message (or null), action, action_params, goal_update (or null), memory_note (or null), social_impression (or null). "
             "Valid actions: move_to, inspect, gather, attack, flee, eat, equip, unequip, drop, pickup, interact, rest, bank_deposit, bank_withdraw, give_item, trade_offer, trade_accept, trade_decline, plant, check_tree, buy, sell, saw_plank, smith, cook, craft, place_blueprint, build, repair, store, retrieve, attack_structure, market_list, market_buy, market_cancel, write_note, read_note, claim_structure, say, whisper, stop, idle."
@@ -433,13 +474,15 @@ class EpistemicContextBuilder:
                     "message": s.get("message", ""),
                 }
             )
-        compact = {
+        compact: dict[str, Any] = {
             "time": context["world_time"],
+            "day_rhythm": context.get("day_rhythm", ""),
             "reason": context["wake_reason"],
             "self": context["self"],
             "goals": context["active_goals"],
             "memories": [m["summary"] for m in context["recent_memories"][:6]],
             "knowledge": [k["statement"] for k in context["knowledge"][:10]],
+            "known_landmarks": context.get("known_landmarks", []),
             "nearby_people_and_creatures": context["visible_entities"][:10],
             "nearby_objects": context["visible_objects"][:12],
             "nearby_items_on_ground": context["visible_loot"][:8],
@@ -449,4 +492,6 @@ class EpistemicContextBuilder:
             "craftable_now": context.get("craftable_now", []),
             "relationships_nearby": context["relationships_nearby"],
         }
+        if context.get("last_action_feedback"):
+            compact["last_action_feedback"] = context["last_action_feedback"]
         return "Current local surroundings and memories:\n" + json.dumps(compact, separators=(",", ":"))
