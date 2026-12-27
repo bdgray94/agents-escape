@@ -950,7 +950,7 @@ class WorldEngine:
         self._market_trade_count: int = 0
         self._market_item_volume: dict[str, int] = {}
         self._watchtower_cooldowns: dict[str, int] = {}
-        self.sprite_catalog: dict[str, Any] = {"assets": {}, "npcs": {}, "agent_skins": []}
+        self.sprite_catalog: dict[str, Any] = {"assets": {}, "npcs": {}, "items": {}, "agent_skins": []}
         self.shops: dict[str, dict[str, Any]] = {}
         self.notice_motd: dict[str, Any] = {"message": "", "author": "Town Crier", "updated_tick": 0}
         self.ground_loot: dict[str, GroundLootItem] = {}
@@ -1074,7 +1074,7 @@ class WorldEngine:
                 self.recipes.upsert(rec_row["id"], rec_row["recipe"])
 
         # Stage 4B.5: Load persisted sprite assignments, shop stock, and Notice Board MOTD
-        self.sprite_catalog = {"assets": {}, "npcs": {}, "agent_skins": []}
+        self.sprite_catalog = {"assets": {}, "npcs": {}, "items": {}, "agent_skins": []}
         for srow in await self.db.load_sprite_assignments():
             tk = srow["target_kind"]
             tid = srow["target_id"]
@@ -1082,6 +1082,8 @@ class WorldEngine:
                 self.sprite_catalog["assets"][tid] = srow["data_url"]
             elif tk == "npc":
                 self.sprite_catalog["npcs"][tid] = srow["data_url"]
+            elif tk == "item":
+                self.sprite_catalog["items"][tid] = srow["data_url"]
             elif tk == "agent_skin":
                 self.sprite_catalog["agent_skins"].append(
                     {
@@ -5601,8 +5603,8 @@ class WorldEngine:
     ) -> dict[str, Any]:
         tk = target_kind.strip().lower()
         tid = target_id.strip().lower()
-        if tk not in ("asset", "npc", "agent_skin"):
-            raise ValueError("target_kind must be 'asset', 'npc', or 'agent_skin'.")
+        if tk not in ("asset", "npc", "item", "agent_skin"):
+            raise ValueError("target_kind must be 'asset', 'npc', 'item', or 'agent_skin'.")
         if not tid or not data_url.startswith("data:image/png;base64,"):
             raise ValueError("Valid target_id and PNG data_url are required.")
         await self.db.upsert_sprite_assignment(tk, tid, data_url, archetype, primary_color, secondary_color)
@@ -5610,6 +5612,8 @@ class WorldEngine:
             self.sprite_catalog["assets"][tid] = data_url
         elif tk == "npc":
             self.sprite_catalog["npcs"][tid] = data_url
+        elif tk == "item":
+            self.sprite_catalog.setdefault("items", {})[tid] = data_url
         else:
             skins = [s for s in self.sprite_catalog["agent_skins"] if s["id"] != tid]
             skins.append(
@@ -5632,6 +5636,8 @@ class WorldEngine:
             self.sprite_catalog["assets"].pop(tid, None)
         elif tk == "npc":
             self.sprite_catalog["npcs"].pop(tid, None)
+        elif tk == "item":
+            self.sprite_catalog.setdefault("items", {}).pop(tid, None)
         elif tk == "agent_skin":
             self.sprite_catalog["agent_skins"] = [
                 s for s in self.sprite_catalog["agent_skins"] if s["id"] != tid

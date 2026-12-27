@@ -765,6 +765,7 @@
       <div class="tab-bar">
         <button class="tab-btn active" data-tab="live">Live <span id="tabLiveCount" class="tab-pill-count">0</span></button>
         <button class="tab-btn" data-tab="minds">AI Minds <span id="tabMindsCount" class="tab-pill-count">0</span></button>
+        <button class="tab-btn" data-tab="diag" title="Agent decision traces, rejected actions, and ignored trades">Diag <span id="tabDiagCount" class="tab-pill-count">0</span></button>
         <button class="tab-btn" data-tab="chronicle">Board</button>
         <button class="tab-btn" data-tab="admin">Admin QC</button>
       </div>
@@ -824,6 +825,34 @@
           </div>
           <div id="agentInspectorBody" class="list">
             <div class="card"><div class="card-sub">Select an autonomous resident above to inspect thoughts, skills, gear, inventory, bank, traits, and memories.</div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2.5: AGENT ACTION DIAGNOSTICS LOG -->
+      <div id="tab-diag" class="tab-pane">
+        <div class="section" style="padding: 9px 12px; gap: 6px;">
+          <div class="panel-box-header">
+            <span class="panel-box-title">Agent Action &amp; Failure Diagnostics</span>
+            <span id="diagSummaryBadge" class="badge info">0 logged</span>
+          </div>
+          <div class="form-row" style="flex-wrap: wrap; gap: 6px;">
+            <label class="check-label" style="margin:0;">
+              <input id="diagIssuesOnly" type="checkbox" checked onchange="loadDiagnosticsPanel()" />
+              <span>Issues only</span>
+            </label>
+            <select id="diagAgentFilter" onchange="loadDiagnosticsPanel()" style="flex:1; min-width:110px;">
+              <option value="">All agents</option>
+            </select>
+            <button class="small" onclick="loadDiagnosticsPanel()">Refresh</button>
+            <button class="small danger" onclick="clearDiagnosticsLog()">Clear</button>
+          </div>
+          <div id="diagCountsLine" class="card-sub">Rejected: 0 • Trade Ignored: 0 • Auto-Walk: 0 • Blocked: 0 • OK: 0</div>
+        </div>
+        <div class="section grow">
+          <h2>Decision &amp; Rejection Stream <span id="diagMatchCount" class="badge">0</span></h2>
+          <div id="diagList" class="list">
+            <div class="card"><div class="card-sub">No diagnostic entries yet. Agent rejections, ignored trades, auto-walks, and blocked reasons appear here automatically with zero extra LLM calls.</div></div>
           </div>
         </div>
       </div>
@@ -890,6 +919,7 @@
           <button class="sub-btn" data-admin-tab="npcs">NPCs</button>
           <button class="sub-btn" data-admin-tab="shops">Shops</button>
           <button class="sub-btn" data-admin-tab="sprites">Sprites</button>
+          <button class="sub-btn" data-admin-tab="osrs">OSRS Wiki</button>
           <button class="sub-btn" data-admin-tab="snapshots">Snapshots</button>
         </div>
 
@@ -1836,6 +1866,44 @@
             <div id="snapshotList" class="list" style="max-height: 420px;"></div>
           </div>
         </div>
+
+        <!-- ADMIN SUB-TAB 7: OSRS WIKI API IMPORTER -->
+        <div id="admin-osrs" class="sub-pane">
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">OSRS Wiki Search &amp; Import</span>
+              <span class="badge info">Local Cache</span>
+            </div>
+            <div class="form-row" style="gap:6px; margin-bottom:6px;">
+              <select id="osrsKindSelect" style="width:92px;">
+                <option value="item">Item</option>
+                <option value="npc">NPC</option>
+              </select>
+              <input id="osrsSearchInput" type="text" placeholder="e.g. Iron scimitar, Lobster, Hill Giant..." style="flex:1;" onkeydown="if(event.key==='Enter'){osrsSearch();}" />
+              <button class="primary small" onclick="osrsSearch()">Search</button>
+            </div>
+            <div id="osrsSearchResults" class="list" style="max-height: 140px; margin-bottom: 6px;"></div>
+            <div id="osrsPreviewBox" class="card" style="display:none; margin-bottom: 6px;"></div>
+            <div id="osrsStatus" class="status-msg">Pulls stats &amp; PNG icons from the OSRS Wiki API and caches them locally in server/data/osrs_cache/.</div>
+          </div>
+
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Batch Import (Up to 30)</span>
+            </div>
+            <div class="form-row" style="margin-bottom:6px;">
+              <textarea id="osrsBatchInput" rows="3" placeholder="Comma or newline-separated wiki titles, e.g.&#10;Iron scimitar, Mithril axe, Lobster, Rune platebody" style="width:100%; resize:vertical; background:var(--bg-soft); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:6px; font-size:12px;"></textarea>
+            </div>
+            <div class="form-row" style="justify-content:space-between;">
+              <label class="check-label" style="margin:0;">
+                <input id="osrsAssignSpriteCheck" type="checkbox" checked />
+                <span>Assign Wiki PNG icon</span>
+              </label>
+              <button class="primary small" onclick="osrsBatchImport()">Batch Import</button>
+            </div>
+            <div id="osrsBatchStatus" class="status-msg">Imported items immediately appear in Items, Shops, Drop Tables &amp; Spawners; NPCs appear in NPC Types.</div>
+          </div>
+        </div>
       </div>
     </aside>
   </main>
@@ -1897,6 +1965,7 @@
     let activeMindTab = 'overview';
     let lastAgentInspectorData = null;
     let lastAgentsPollAt = 0;
+    let lastDiagPollAt = 0;
 
     let lastItemHash = '';
     let lastAssetHash = '';
@@ -1919,6 +1988,8 @@
         refreshStealthCheck();
       } else if (tabName === 'minds') {
         loadAgentsPanel();
+      } else if (tabName === 'diag') {
+        loadDiagnosticsPanel();
       }
     }
     document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -2814,6 +2885,13 @@
       const aiActive = metrics.active_agents ?? state.entities.filter(e => e.kind === 'ai_inhabitant').length;
       $('aiCount').textContent = String(aiActive);
       $('tabMindsCount').textContent = String(aiActive);
+      const diagIssues = metrics.diagnostics_issues || 0;
+      const diagPill = $('tabDiagCount');
+      if (diagPill) {
+        diagPill.textContent = String(diagIssues);
+        diagPill.style.background = diagIssues > 0 ? 'rgba(239, 68, 68, 0.25)' : '';
+        diagPill.style.color = diagIssues > 0 ? '#fca5a5' : '';
+      }
       if (metrics.provider) {
         $('llmProviderBadge').textContent = metrics.provider;
         const errHint = metrics.llm_last_error ? ` • Note: ${metrics.llm_last_error}` : '';
@@ -2823,6 +2901,10 @@
       if ($('tab-minds').classList.contains('active') && (Date.now() - lastAgentsPollAt) > 1800) {
         lastAgentsPollAt = Date.now();
         loadAgentsPanel();
+      }
+      if ($('tab-diag').classList.contains('active') && (Date.now() - lastDiagPollAt) > 1800) {
+        lastDiagPollAt = Date.now();
+        loadDiagnosticsPanel();
       }
 
       if (state.paused) {
@@ -4202,6 +4284,215 @@
         }
       }, 1500);
     });
+
+    // ------------------------------------------------------------------
+    // Agent Action & Failure Diagnostics Panel
+    // ------------------------------------------------------------------
+    window.loadDiagnosticsPanel = async () => {
+      try {
+        const onlyIssues = $('diagIssuesOnly') ? $('diagIssuesOnly').checked : true;
+        const sel = $('diagAgentFilter');
+        const selectedAid = sel ? sel.value : '';
+        const params = new URLSearchParams({ limit: '120', only_issues: onlyIssues ? 'true' : 'false' });
+        if (selectedAid) params.set('agent_id', selectedAid);
+
+        const res = await fetch('/observer/api/diagnostics?' + params.toString());
+        if (!res.ok) return;
+        const data = await res.json();
+        const entries = data.entries || [];
+        const counts = data.counts || {};
+
+        // Keep agent filter dropdown populated from live world state
+        if (sel && lastState && Array.isArray(lastState.entities)) {
+          const aiList = lastState.entities
+            .filter(e => e.kind === 'ai_inhabitant')
+            .sort((a, b) => a.name.localeCompare(b.name));
+          const prevVal = sel.value;
+          const opts = ['<option value="">All agents</option>'].concat(
+            aiList.map(e => `<option value="${esc(e.id)}">${esc(e.name)}</option>`)
+          );
+          sel.innerHTML = opts.join('');
+          sel.value = prevVal;
+        }
+
+        $('diagSummaryBadge').textContent = `${data.total_buffered || 0} logged`;
+        $('diagMatchCount').textContent = String(data.total_matching || 0);
+        $('diagCountsLine').textContent =
+          `Rejected: ${counts.rejected || 0} • Trade Ignored: ${counts.trade_ignored || 0} • Auto-Walk: ${counts.auto_walk || 0} • Blocked: ${counts.blocked || 0} • OK: ${counts.ok || 0}`;
+
+        if (entries.length === 0) {
+          $('diagList').innerHTML = `<div class="card"><div class="card-sub">${onlyIssues ? 'No issues recorded yet! Uncheck "Issues only" to inspect all agent decisions.' : 'No diagnostic entries yet.'}</div></div>`;
+          return;
+        }
+
+        const badgeMeta = {
+          rejected: { label: 'REJECTED', style: 'background:rgba(239,68,68,0.22);color:#fca5a5;border-color:#ef4444;' },
+          trade_ignored: { label: 'TRADE IGNORED', style: 'background:rgba(245,158,11,0.22);color:#fcd34d;border-color:#f59e0b;' },
+          auto_walk: { label: 'AUTO-WALK', style: 'background:rgba(59,130,246,0.22);color:#93c5fd;border-color:#3b82f6;' },
+          blocked: { label: 'BLOCKED', style: 'background:rgba(168,85,247,0.22);color:#d8b4fe;border-color:#a855f7;' },
+          ok: { label: 'OK', style: 'background:rgba(34,197,94,0.18);color:#86efac;border-color:#22c55e;' },
+        };
+
+        $('diagList').innerHTML = entries.map(e => {
+          const bm = badgeMeta[e.outcome] || badgeMeta.ok;
+          const paramsStr = e.action_params && Object.keys(e.action_params).length
+            ? JSON.stringify(e.action_params)
+            : '{}';
+          const codePart = e.reason_code ? `[${esc(e.reason_code)}] ` : '';
+          const msgColor = (e.outcome === 'rejected') ? '#fca5a5' : (e.outcome === 'trade_ignored' ? '#fcd34d' : (e.outcome === 'blocked' ? '#d8b4fe' : '#9ca3af'));
+          return `
+            <div class="card" style="${e.is_issue ? 'border-color:rgba(239,68,68,0.35);' : ''}">
+              <div class="card-top">
+                <span class="card-name">${esc(e.agent_name)} <span style="color:var(--muted);font-weight:400;">T${e.tick}</span></span>
+                <span class="badge" style="${bm.style}">${bm.label}</span>
+              </div>
+              <div class="card-sub"><strong>Wake:</strong> ${esc(e.wake_reason)} • <strong>Action:</strong> <code>${esc(e.action)}</code> <code>${esc(paramsStr.slice(0, 110))}</code></div>
+              <div class="card-sub" style="color:${msgColor};margin-top:2px;">${codePart}${esc(e.message || '')}</div>
+              ${e.thought ? `<div class="card-sub" style="color:#93c5fd;margin-top:2px;"><strong>Thought:</strong> "${esc(e.thought)}"</div>` : ''}
+              ${e.blocked_reason ? `<div class="card-sub" style="color:#d8b4fe;margin-top:2px;"><strong>Blocked note:</strong> ${esc(e.blocked_reason)}</div>` : ''}
+            </div>
+          `;
+        }).join('');
+      } catch (_err) {}
+    };
+
+    window.clearDiagnosticsLog = async () => {
+      try {
+        await fetch('/observer/api/diagnostics', { method: 'DELETE' });
+        await loadDiagnosticsPanel();
+      } catch (_err) {}
+    };
+
+    // ------------------------------------------------------------------
+    // OSRS Wiki API Importer Panel
+    // ------------------------------------------------------------------
+    let lastOsrsPreview = null;
+
+    window.osrsSearch = async () => {
+      const q = ($('osrsSearchInput')?.value || '').trim();
+      const statusEl = $('osrsStatus');
+      const resEl = $('osrsSearchResults');
+      if (!q) {
+        if (statusEl) statusEl.textContent = 'Enter an item or monster name to search the OSRS Wiki.';
+        return;
+      }
+      if (statusEl) statusEl.textContent = `Searching OSRS Wiki for "${q}"...`;
+      try {
+        const res = await fetch('/observer/api/admin/osrs/search?q=' + encodeURIComponent(q) + '&limit=10');
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Search failed');
+        const hits = data.results || [];
+        if (hits.length === 0) {
+          resEl.innerHTML = '<div class="card"><div class="card-sub">No matching OSRS Wiki pages found.</div></div>';
+          if (statusEl) statusEl.textContent = `No matches for "${q}".`;
+          return;
+        }
+        resEl.innerHTML = hits.map(h => `
+          <div class="card selectable" onclick="osrsPreview(${JSON.stringify(h.title).replace(/"/g, '&quot;')})">
+            <div class="card-top">
+              <span class="card-name">${esc(h.title)}</span>
+              <span class="badge">Preview</span>
+            </div>
+          </div>
+        `).join('');
+        if (statusEl) statusEl.textContent = `Found ${hits.length} wiki page(s). Click one to preview stats & icon.`;
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Search error: ${err.message}`;
+      }
+    };
+
+    window.osrsPreview = async (title) => {
+      const kind = $('osrsKindSelect')?.value || 'item';
+      const statusEl = $('osrsStatus');
+      const box = $('osrsPreviewBox');
+      if (statusEl) statusEl.textContent = `Fetching "${title}" (${kind}) from OSRS Wiki...`;
+      try {
+        const res = await fetch('/observer/api/admin/osrs/preview?title=' + encodeURIComponent(title) + '&kind=' + encodeURIComponent(kind));
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Preview failed');
+        lastOsrsPreview = data;
+        const p = data.payload || {};
+        const imgHtml = data.sprite_data_url
+          ? `<img src="${data.sprite_data_url}" alt="${esc(p.name || title)}" style="width:40px;height:40px;image-rendering:pixelated;object-fit:contain;background:#1e293b;border:1px solid #334155;border-radius:6px;padding:3px;" />`
+          : `<div style="width:40px;height:40px;display:flex;align-items:center;justify-content:center;background:#1e293b;border:1px solid #334155;border-radius:6px;font-size:10px;color:#94a3b8;">No PNG</div>`;
+        const statsLine = kind === 'item'
+          ? `ID: <code>${esc(p.item_id)}</code> • Cat: <strong>${esc(p.category)}</strong> • Val: ${p.value}g • Atk +${p.attack_bonus} / Str +${p.strength_bonus} / Def +${p.defense_bonus}${p.heal_amount ? ` • Heal +${p.heal_amount}` : ''}`
+          : `ID: <code>${esc(p.type_id)}</code> • HP ${p.max_hp} • Atk ${p.attack_lvl} / Def ${p.defense_lvl} • Max Hit ${p.max_hit} • ${p.aggressive ? 'Aggressive' : 'Passive'}`;
+        box.style.display = 'block';
+        box.innerHTML = `
+          <div style="display:flex;gap:10px;align-items:flex-start;">
+            ${imgHtml}
+            <div style="flex:1;min-width:0;">
+              <div class="card-top">
+                <span class="card-name">${esc(p.name || title)}</span>
+                <button class="primary small" onclick="osrsImportCurrent()">Import into World</button>
+              </div>
+              <div class="card-sub">${statsLine}</div>
+              <div class="card-sub" style="margin-top:3px;color:#cbd5e1;">${esc(p.description || '')}</div>
+            </div>
+          </div>
+        `;
+        if (statusEl) statusEl.textContent = `Preview ready for "${data.wiki_title}". Click "Import into World" to save it live.`;
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Preview error: ${err.message}`;
+      }
+    };
+
+    window.osrsImportCurrent = async () => {
+      if (!lastOsrsPreview) return;
+      const statusEl = $('osrsStatus');
+      const assignSprite = $('osrsAssignSpriteCheck') ? $('osrsAssignSpriteCheck').checked : true;
+      if (statusEl) statusEl.textContent = `Importing "${lastOsrsPreview.wiki_title}"...`;
+      try {
+        const res = await fetch('/observer/api/admin/osrs/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            kind: lastOsrsPreview.kind,
+            title: lastOsrsPreview.wiki_title,
+            assign_sprite: assignSprite,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Import failed');
+        if (data.imported_count > 0) {
+          const item = data.imported[0];
+          if (statusEl) statusEl.textContent = `Imported ${item.kind} "${item.name}" (${item.id})${item.sprite_assigned ? ' + PNG sprite assigned!' : '!'}`;
+        } else {
+          const errMsg = (data.errors && data.errors[0] && data.errors[0].error) || 'Nothing imported';
+          if (statusEl) statusEl.textContent = `Import error: ${errMsg}`;
+        }
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Import error: ${err.message}`;
+      }
+    };
+
+    window.osrsBatchImport = async () => {
+      const raw = ($('osrsBatchInput')?.value || '').trim();
+      const kind = $('osrsKindSelect')?.value || 'item';
+      const assignSprite = $('osrsAssignSpriteCheck') ? $('osrsAssignSpriteCheck').checked : true;
+      const statusEl = $('osrsBatchStatus');
+      const titles = raw.split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
+      if (titles.length === 0) {
+        if (statusEl) statusEl.textContent = 'Paste one or more comma/newline-separated OSRS Wiki titles first.';
+        return;
+      }
+      if (statusEl) statusEl.textContent = `Batch importing ${titles.length} ${kind}(s) from OSRS Wiki...`;
+      try {
+        const res = await fetch('/observer/api/admin/osrs/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind, titles, assign_sprite: assignSprite }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Batch import failed');
+        const names = (data.imported || []).map(x => x.name).join(', ');
+        const errPart = data.error_count ? ` (${data.error_count} failed)` : '';
+        if (statusEl) statusEl.textContent = `Imported ${data.imported_count} ${kind}(s)${errPart}: ${names || 'none'}`;
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Batch import error: ${err.message}`;
+      }
+    };
 
     // ------------------------------------------------------------------
     // AI Minds Panel & Inspector

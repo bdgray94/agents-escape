@@ -70,6 +70,7 @@ class AgentDecisionOutput(BaseModel):
     goal_update: str | None = Field(default=None, max_length=160)
     memory_note: str | None = Field(default=None, max_length=240)
     social_impression: SocialImpressionUpdate | None = None
+    blocked_reason: str | None = Field(default=None, max_length=200)
 
 
 class ReflectionOutput(BaseModel):

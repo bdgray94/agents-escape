@@ -199,6 +199,7 @@ def _coerce_decision_dict(raw: dict[str, Any]) -> dict[str, Any]:
     whisper_message = _opt_str(raw.get("whisper_message"), 240)
     goal_update = _opt_str(raw.get("goal_update"), 160)
     memory_note = _opt_str(raw.get("memory_note"), 240)
+    blocked_reason = _opt_str(raw.get("blocked_reason"), 200)
 
     raw_action = str(raw.get("action") or "idle").strip().lower()
     if raw_action not in _VALID_ACTIONS:
@@ -234,6 +235,12 @@ def _coerce_decision_dict(raw: dict[str, Any]) -> dict[str, Any]:
                     action_params["loot_id"] = str(action_params.pop(alt))
                     break
         action_params.setdefault("auto_approach", True)
+    elif raw_action in ("trade_accept", "trade_decline"):
+        if "trade_id" not in action_params:
+            for alt in ("id", "offer_id", "trade"):
+                if alt in action_params and action_params[alt]:
+                    action_params["trade_id"] = str(action_params.pop(alt))
+                    break
     elif raw_action == "move_to":
         for coord in ("x", "y"):
             if coord in action_params:
@@ -271,6 +278,7 @@ def _coerce_decision_dict(raw: dict[str, Any]) -> dict[str, Any]:
         "goal_update": goal_update,
         "memory_note": memory_note,
         "social_impression": social_impression,
+        "blocked_reason": blocked_reason,
     }
 
 

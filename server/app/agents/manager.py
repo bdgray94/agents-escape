@@ -102,11 +102,15 @@ class AgentManager:
         self._workers: list[asyncio.Task[None]] = []
         self._running = False
 
-        # Observer-only telemetry
+        # Observer-only telemetry & action diagnostics log
         self._total_decisions = 0
         self._total_reflections = 0
         self._total_latency_ms = 0.0
         self._priority_counts: dict[str, int] = {"P0": 0, "P1": 0, "P2": 0, "P3": 0}
+        self._diagnostics: deque[dict[str, Any]] = deque(maxlen=250)
+        self._diag_seq: int = 0
+        self._rejected_action_count: int = 0
+        self._trade_ignored_count: int = 0
 
         # Subscribe to authoritative WorldEngine streams
         self.engine.add_tick_listener(self._on_tick)
@@ -137,6 +141,7 @@ class AgentManager:
         self._heap.clear()
         self._delayed_wakes.clear()
         self._pending_priority.clear()
+        self._diagnostics.clear()
         for eid in list(self.profiles.keys()):
             if eid not in self.engine.entities:
                 self.profiles.pop(eid, None)
@@ -1035,6 +1040,8 @@ class AgentManager:
             )
             results.append(wh_res.model_dump())
 
+        act_res: ActionResult | None = None
+        walk_res: ActionResult | None = None
         if decision.action != "idle":
             act_params = dict(decision.action_params)
             if decision.action == "say" and decision.speech_target_id and "target_id" not in act_params:
@@ -1064,6 +1071,66 @@ class AgentManager:
             else:
                 await self._on_action_result(act_res)
 
+        # Record Observer-only diagnostic trace (0 extra LLM tokens)
+        incoming_trades = [
+            t for t in context.get("pending_trades", []) if t.get("direction") == "incoming"
+        ]
+        trade_ignored = (
+            bool(incoming_trades)
+            and decision.action not in ("trade_accept", "trade_decline", "flee", "eat")
+            and agent.combat_target_id is None
+        )
+        outcome = "ok"
+        reason_code: str | None = act_res.reason_code if act_res is not None else None
+        error_message: str | None = (
+            act_res.message if (act_res is not None and act_res.status == "rejected") else None
+        )
+        if act_res is not None and act_res.status == "rejected":
+            if walk_res is not None:
+                outcome = "auto_walk"
+            else:
+                outcome = "rejected"
+                self._rejected_action_count += 1
+        elif trade_ignored:
+            outcome = "trade_ignored"
+            self._trade_ignored_count += 1
+            first_offer = incoming_trades[0]
+            reason_code = "INCOMING_TRADE_IGNORED"
+            error_message = (
+                f"Had incoming trade from {first_offer.get('from_name', 'someone')} "
+                f"({first_offer.get('offer_summary', '')} for {first_offer.get('request_summary', '')}) "
+                f"but chose '{decision.action}' instead of trade_accept/trade_decline."
+            )
+        elif decision.blocked_reason:
+            outcome = "blocked"
+            reason_code = "AGENT_REPORTED_BLOCKED"
+            error_message = decision.blocked_reason
+
+        self._diag_seq += 1
+        diag_entry = {
+            "seq": self._diag_seq,
+            "tick": self.engine.current_tick,
+            "world_time": self.engine.world_time.formatted,
+            "agent_id": agent_id,
+            "agent_name": agent.name,
+            "wake_reason": reason,
+            "outcome": outcome,
+            "is_issue": outcome != "ok",
+            "thought": decision.thought,
+            "speech": decision.speech,
+            "action": decision.action,
+            "action_params": dict(decision.action_params),
+            "status": act_res.status if act_res is not None else "idle",
+            "reason_code": reason_code,
+            "message": error_message or (act_res.message if act_res is not None else "Idled"),
+            "blocked_reason": decision.blocked_reason,
+            "auto_walked": walk_res is not None,
+            "incoming_trade_count": len(incoming_trades),
+            "latency_ms": round(elapsed_ms, 1),
+            "provider": self.llm.provider_name,
+        }
+        self._diagnostics.append(diag_entry)
+
         return {
             "agent_id": agent_id,
             "name": agent.name,
@@ -1073,6 +1140,7 @@ class AgentManager:
             "provider": self.llm.provider_name,
             "decision": decision.model_dump(),
             "action_results": results,
+            "diagnostic": diag_entry,
         }
 
     def _try_auto_walk_for_rejection(
@@ -1082,8 +1150,48 @@ class AgentManager:
         params: dict[str, Any],
         act_res: ActionResult,
     ) -> ActionResult | None:
-        """If an agent tried cook/smith/craft/buy/sell/bank while a few tiles too far, walk toward the nearest fixture."""
+        """If an agent tried cook/smith/craft/buy/sell/bank/trade while a few tiles too far, walk toward the target."""
         code = act_res.reason_code or ""
+        wm = self.engine.world_map
+
+        # Trade partner auto-walk when OUT_OF_RANGE
+        if code == "OUT_OF_RANGE" and action in ("trade_accept", "trade_offer"):
+            partner: SimEntity | None = None
+            if action == "trade_accept":
+                raw_tid = str(params.get("trade_id") or "").strip() or None
+                offer = self.engine._find_trade_for_actor(agent.id, raw_tid, incoming_only=True)
+                if offer is not None:
+                    partner = self.engine.entities.get(offer.from_entity_id)
+            else:
+                target_id = str(params.get("target_id") or "").strip()
+                if target_id:
+                    partner = self.engine.entities.get(target_id)
+            if partner is not None and partner.is_present_in_world:
+                adj = wm.walkable_tiles_in_range(partner.x, partner.y, 1)
+                dest = (
+                    min(adj, key=lambda pt: wm.chebyshev_distance(agent.x, agent.y, pt[0], pt[1]))
+                    if adj
+                    else (partner.x, partner.y)
+                )
+                walk_res = self.engine.submit_action(
+                    agent.id,
+                    ActionRequest(
+                        request_id=f"ag_walk_{uuid.uuid4().hex[:8]}",
+                        action="move_to",
+                        params={"x": dest[0], "y": dest[1]},
+                    ),
+                )
+                if walk_res.status in ("accepted", "completed"):
+                    self._last_action_feedback[agent.id] = {
+                        "action": action,
+                        "status": "approaching",
+                        "reason_code": code,
+                        "message": f"Walking closer to {partner.name} so I can complete {action} once I arrive.",
+                        "tick": self.engine.current_tick,
+                    }
+                    return walk_res
+            return None
+
         target_kinds: set[str] = set()
         if code == "NOT_NEAR_STATION":
             if action == "saw_plank":
@@ -1106,7 +1214,6 @@ class AgentManager:
         else:
             return None
 
-        wm = self.engine.world_map
         candidates = [
             (wm.chebyshev_distance(agent.x, agent.y, o.x, o.y), o)
             for o in wm.objects.values()
@@ -1218,6 +1325,7 @@ class AgentManager:
     def get_metrics(self) -> dict[str, Any]:
         total_calls = self._total_decisions + self._total_reflections
         avg_ms = round(self._total_latency_ms / total_calls, 1) if total_calls > 0 else 0.0
+        issue_count = sum(1 for d in self._diagnostics if d.get("is_issue"))
         return {
             "active_agents": len(self.profiles),
             "provider": self.llm.provider_name,
@@ -1229,7 +1337,48 @@ class AgentManager:
             "total_reflections": self._total_reflections,
             "avg_latency_ms": avg_ms,
             "priority_counts": dict(self._priority_counts),
+            "rejected_actions": self._rejected_action_count,
+            "trade_ignored_count": self._trade_ignored_count,
+            "diagnostics_total": len(self._diagnostics),
+            "diagnostics_issues": issue_count,
         }
+
+    def get_diagnostics(
+        self,
+        limit: int = 100,
+        agent_id: str | None = None,
+        only_issues: bool = False,
+    ) -> dict[str, Any]:
+        """Return newest-first Observer-only agent decision & failure diagnostics."""
+        clamped = max(1, min(250, int(limit)))
+        entries = list(self._diagnostics)
+        entries.reverse()
+        if agent_id:
+            entries = [e for e in entries if e.get("agent_id") == agent_id]
+        if only_issues:
+            entries = [e for e in entries if e.get("is_issue")]
+        total_matching = len(entries)
+        counts: dict[str, int] = {
+            "ok": 0,
+            "rejected": 0,
+            "auto_walk": 0,
+            "trade_ignored": 0,
+            "blocked": 0,
+        }
+        for e in self._diagnostics:
+            oc = str(e.get("outcome", "ok"))
+            counts[oc] = counts.get(oc, 0) + 1
+        return {
+            "entries": entries[:clamped],
+            "total_matching": total_matching,
+            "total_buffered": len(self._diagnostics),
+            "counts": counts,
+        }
+
+    def clear_diagnostics(self) -> int:
+        cleared = len(self._diagnostics)
+        self._diagnostics.clear()
+        return cleared
 
     def list_agent_summaries(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []

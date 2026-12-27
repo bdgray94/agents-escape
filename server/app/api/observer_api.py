@@ -15,6 +15,7 @@ from app.api.game_ws import GameConnectionManager
 from app.config import PROJECT_ROOT
 from app.protocol import WorldEventView
 from app.sim.engine import WorldEngine
+from app.sim.osrs_wiki import OSRSWikiImporter
 
 if TYPE_CHECKING:
     from app.agents.manager import AgentManager
@@ -346,12 +347,21 @@ class ObserverHub:
         await self.broadcast_now()
 
 
+class OsrsImportPayload(BaseModel):
+    kind: str = Field(default="item", pattern="^(item|npc)$")
+    title: str | None = Field(default=None, max_length=120)
+    titles: list[str] | None = None
+    assign_sprite: bool = True
+    override_payload: dict[str, Any] | None = None
+
+
 def create_observer_app(
     engine: WorldEngine,
     game_manager: GameConnectionManager,
     agent_manager: AgentManager | None = None,
     on_reboot_requested: Callable[[], Awaitable[None] | None] | None = None,
     boot_id: str | None = None,
+    osrs_importer: OSRSWikiImporter | None = None,
 ) -> FastAPI:
     """
     Create the strictly isolated Observer Mode ASGI app (§11.2–11.3).
@@ -362,6 +372,9 @@ def create_observer_app(
     resolved_boot_id = boot_id or uuid.uuid4().hex[:12]
     git_info = _read_git_version()
     reboot_state = {"in_progress": False}
+    wiki_importer = osrs_importer or OSRSWikiImporter(
+        cache_dir=engine.config.db_path.parent / "osrs_cache"
+    )
 
     @app.get("/", response_class=HTMLResponse)
     @app.get("/observer", response_class=HTMLResponse)
@@ -528,6 +541,31 @@ def create_observer_app(
             "agents": agent_manager.list_agent_summaries(),
             "metrics": agent_manager.get_metrics(),
         }
+
+    @app.get("/observer/api/diagnostics")
+    async def get_agent_diagnostics(
+        limit: int = Query(default=100, ge=1, le=250),
+        agent_id: str | None = Query(default=None),
+        only_issues: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        if agent_manager is None:
+            return {
+                "entries": [],
+                "total_matching": 0,
+                "total_buffered": 0,
+                "counts": {"ok": 0, "rejected": 0, "auto_walk": 0, "trade_ignored": 0, "blocked": 0},
+            }
+        return agent_manager.get_diagnostics(
+            limit=limit,
+            agent_id=agent_id,
+            only_issues=only_issues,
+        )
+
+    @app.delete("/observer/api/diagnostics")
+    async def clear_agent_diagnostics() -> dict[str, Any]:
+        if agent_manager is None:
+            return {"cleared": 0}
+        return {"cleared": agent_manager.clear_diagnostics()}
 
     @app.get("/observer/api/agents/{agent_id}")
     async def inspect_agent(agent_id: str) -> dict[str, Any]:
@@ -774,6 +812,113 @@ def create_observer_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         await hub.broadcast_now()
         return res
+
+    # ------------------------------------------------------------------
+    # OSRS Wiki API Importer (Search, Preview & Single/Batch Import)
+    # ------------------------------------------------------------------
+    @app.get("/observer/api/admin/osrs/search")
+    async def admin_osrs_search(
+        q: str = Query(..., min_length=1, max_length=80),
+        limit: int = Query(default=12, ge=1, le=25),
+    ) -> dict[str, Any]:
+        try:
+            results = await wiki_importer.search(q, limit=limit)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"OSRS Wiki search failed: {exc}") from exc
+        return {"query": q, "results": results}
+
+    @app.get("/observer/api/admin/osrs/preview")
+    async def admin_osrs_preview(
+        title: str = Query(..., min_length=1, max_length=120),
+        kind: str = Query(default="item", pattern="^(item|npc)$"),
+    ) -> dict[str, Any]:
+        try:
+            return await wiki_importer.preview(title, kind=kind, fetch_sprite=True)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"OSRS Wiki preview failed: {exc}") from exc
+
+    @app.post("/observer/api/admin/osrs/import")
+    async def admin_osrs_import(body: OsrsImportPayload) -> dict[str, Any]:
+        titles_to_import: list[str] = []
+        if body.titles:
+            titles_to_import.extend(t.strip() for t in body.titles if t and t.strip())
+        elif body.title and body.title.strip():
+            titles_to_import.append(body.title.strip())
+        if not titles_to_import:
+            raise HTTPException(status_code=400, detail="Provide 'title' or non-empty 'titles'.")
+        if len(titles_to_import) > 30:
+            raise HTTPException(status_code=400, detail="Batch import is limited to 30 entries at a time.")
+
+        previews = await wiki_importer.preview_batch(
+            titles_to_import,
+            kind=body.kind,
+            fetch_sprite=body.assign_sprite,
+            delay_seconds=0.12 if len(titles_to_import) > 1 else 0.0,
+        )
+
+        imported: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        any_item_changed = False
+
+        for entry in previews:
+            if not entry.get("ok"):
+                errors.append({"query": entry.get("query", ""), "error": entry.get("error", "Unknown error")})
+                continue
+            payload = dict(entry["payload"])
+            if body.override_payload and len(titles_to_import) == 1:
+                payload.update(body.override_payload)
+            sprite_url = entry.get("sprite_data_url")
+            sprite_assigned = False
+            try:
+                if body.kind == "item":
+                    item_id = str(payload.pop("item_id"))
+                    await engine.admin_upsert_item(item_id, payload)
+                    any_item_changed = True
+                    if body.assign_sprite and sprite_url:
+                        await engine.admin_assign_sprite("item", item_id, sprite_url, archetype="osrs_wiki")
+                        sprite_assigned = True
+                    imported.append(
+                        {
+                            "kind": "item",
+                            "id": item_id,
+                            "name": payload.get("name", item_id),
+                            "wiki_title": entry.get("wiki_title"),
+                            "sprite_assigned": sprite_assigned,
+                            "sprite_data_url": sprite_url,
+                        }
+                    )
+                else:
+                    type_id = str(payload.pop("type_id"))
+                    await engine.admin_upsert_npc_type(type_id, payload, apply_to_live=False)
+                    if body.assign_sprite and sprite_url:
+                        await engine.admin_assign_sprite("npc", type_id, sprite_url, archetype="osrs_wiki")
+                        sprite_assigned = True
+                    imported.append(
+                        {
+                            "kind": "npc",
+                            "id": type_id,
+                            "name": payload.get("name", type_id),
+                            "wiki_title": entry.get("wiki_title"),
+                            "sprite_assigned": sprite_assigned,
+                            "sprite_data_url": sprite_url,
+                        }
+                    )
+            except Exception as exc:
+                errors.append({"query": entry.get("query", ""), "error": str(exc)})
+
+        if any_item_changed:
+            await game_manager.resync_all_clients()
+        if imported:
+            await hub.broadcast_now()
+
+        return {
+            "imported_count": len(imported),
+            "error_count": len(errors),
+            "imported": imported,
+            "errors": errors,
+        }
 
     @app.post("/observer/api/admin/spawn_item")
     async def admin_spawn_item(body: AdminSpawnItemPayload) -> dict[str, Any]:

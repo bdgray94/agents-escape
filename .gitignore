@@ -12,6 +12,7 @@ server/data/*.db
 server/data/*.db-wal
 server/data/*.db-shm
 server/data/snapshots/
+server/data/osrs_cache/
 *.log
 
 # Godot 4
