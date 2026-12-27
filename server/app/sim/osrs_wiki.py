@@ -324,6 +324,7 @@ def map_wikitext_to_item(
         "strength_bonus": max(-50, min(500, strength_bonus)),
         "defense_bonus": max(-50, min(500, defense_bonus)),
         "speed_ticks": speed_ticks,
+        "heal_hp": heal_amount,
         "heal_amount": heal_amount,
         "value": value,
         "description": examine[:240],
@@ -338,11 +339,179 @@ def map_wikitext_to_item(
     }
 
 
+_IGNORED_DROP_PREFIXES: tuple[str, ...] = (
+    "nothing",
+    "clue scroll",
+    "brimstone key",
+    "larran's key",
+    "ancient shard",
+    "dark totem",
+    "ensouled ",
+    "long bone",
+    "curved bone",
+    "champion scroll",
+    "jar of ",
+    "pet ",
+)
+
+
+def _parse_drop_quantity(raw: str | None) -> tuple[int, int]:
+    if not raw:
+        return (1, 1)
+    cleaned = clean_wikitext_value(str(raw)).replace(",", "")
+    nums = [int(m) for m in re.findall(r"\d+", cleaned)]
+    if not nums:
+        return (1, 1)
+    if len(nums) == 1:
+        q = max(1, min(100000, nums[0]))
+        return (q, q)
+    lo = max(1, min(100000, min(nums[0], nums[-1])))
+    hi = max(lo, min(100000, max(nums[0], nums[-1])))
+    return (lo, hi)
+
+
+def _parse_drop_rarity(raw: str | None) -> float:
+    if not raw:
+        return 0.1
+    s = clean_wikitext_value(str(raw)).strip().lower()
+    if "always" in s:
+        return 1.0
+    m = re.search(r"(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)", s.replace(",", ""))
+    if m:
+        try:
+            num = float(m.group(1))
+            den = float(m.group(2))
+            if den > 0:
+                return round(max(0.002, min(1.0, num / den)), 4)
+        except ValueError:
+            pass
+    if "very rare" in s:
+        return 0.005
+    if "rare" in s:
+        return 0.02
+    if "uncommon" in s:
+        return 0.08
+    if "common" in s:
+        return 0.25
+    return 0.08
+
+
+def parse_drops_lines(wikitext: str, max_drops: int = 8) -> list[dict[str, Any]]:
+    """
+    Parse {{DropsLine|name=...|quantity=...|rarity=...}} templates from an OSRS Wiki monster page.
+    Returns up to `max_drops` deduplicated entries prioritized by Always + highest chance.
+    """
+    raw_entries: dict[str, dict[str, Any]] = {}
+    idx = 0
+    n = len(wikitext)
+
+    while idx < n:
+        start = wikitext.find("{{", idx)
+        if start == -1:
+            break
+        depth = 0
+        pos = start
+        end = -1
+        while pos < n - 1:
+            two = wikitext[pos : pos + 2]
+            if two == "{{":
+                depth += 1
+                pos += 2
+            elif two == "}}":
+                depth -= 1
+                pos += 2
+                if depth == 0:
+                    end = pos
+                    break
+            else:
+                pos += 1
+        if end == -1:
+            break
+        idx = end
+
+        block = wikitext[start + 2 : end - 2]
+        first_pipe = block.find("|")
+        if first_pipe == -1:
+            continue
+        tpl_name = re.sub(r"\s+", " ", block[:first_pipe].strip().lower())
+        if not tpl_name.startswith("dropsline"):
+            continue
+
+        # Split top-level pipes inside DropsLine
+        fields: dict[str, str] = {}
+        buf: list[str] = []
+        b_depth = 0
+        sq_depth = 0
+        i = first_pipe + 1
+        blen = len(block)
+        parts: list[str] = []
+        while i < blen:
+            two = block[i : i + 2]
+            if two == "{{":
+                b_depth += 1
+                buf.append(two)
+                i += 2
+            elif two == "}}" and b_depth > 0:
+                b_depth -= 1
+                buf.append(two)
+                i += 2
+            elif two == "[[":
+                sq_depth += 1
+                buf.append(two)
+                i += 2
+            elif two == "]]" and sq_depth > 0:
+                sq_depth -= 1
+                buf.append(two)
+                i += 2
+            elif block[i] == "|" and b_depth == 0 and sq_depth == 0:
+                parts.append("".join(buf))
+                buf = []
+                i += 1
+            else:
+                buf.append(block[i])
+                i += 1
+        parts.append("".join(buf))
+
+        for part in parts:
+            if "=" in part:
+                k, v = part.split("=", 1)
+                fields[k.strip().lower()] = v.strip()
+
+        raw_name = clean_wikitext_value(fields.get("name", ""))
+        if not raw_name:
+            continue
+        lower_name = raw_name.lower()
+        if any(lower_name.startswith(pref) for pref in _IGNORED_DROP_PREFIXES):
+            continue
+
+        item_id = "coins" if lower_name == "coins" else slugify_id(raw_name)
+        min_qty, max_qty = _parse_drop_quantity(fields.get("quantity"))
+        chance = _parse_drop_rarity(fields.get("rarity"))
+
+        prev = raw_entries.get(item_id)
+        if prev is None or chance > prev["chance"]:
+            raw_entries[item_id] = {
+                "wiki_name": raw_name,
+                "item_id": item_id,
+                "min_qty": min_qty,
+                "max_qty": max_qty,
+                "chance": chance,
+            }
+
+    ranked = sorted(
+        raw_entries.values(),
+        key=lambda e: (1 if e["chance"] >= 0.999 else 0, e["chance"], e["item_id"] == "coins"),
+        reverse=True,
+    )
+    return ranked[: max(1, int(max_drops))]
+
+
 def map_wikitext_to_npc(
     title: str,
     wikitext: str,
     sprite_data_url: str | None = None,
     source_url: str | None = None,
+    max_drops: int = 8,
 ) -> dict[str, Any]:
     """Map parsed OSRS Wiki monster/NPC wikitext into Agent's Escape's NPC type schema."""
     boxes = parse_infoboxes(wikitext)
@@ -373,9 +542,28 @@ def map_wikitext_to_npc(
     if not image_file:
         image_file = f"{name}.png"
 
-    # Coin drop scales gently with HP so imported monsters immediately participate in the economy
-    min_coins = max(1, max_hp // 4)
-    max_coins = max(min_coins + 2, max_hp)
+    parsed_drops = parse_drops_lines(wikitext, max_drops=max_drops)
+    if parsed_drops:
+        drops = [
+            {
+                "item_id": d["item_id"],
+                "min_qty": d["min_qty"],
+                "max_qty": d["max_qty"],
+                "chance": d["chance"],
+            }
+            for d in parsed_drops
+        ]
+        drop_wiki_items = [
+            {"item_id": d["item_id"], "wiki_title": d["wiki_name"]}
+            for d in parsed_drops
+            if d["item_id"] != "coins"
+        ]
+    else:
+        # Fallback scaled coin drop when a wiki page has no DropsLine rows
+        min_coins = max(1, max_hp // 4)
+        max_coins = max(min_coins + 2, max_hp)
+        drops = [{"item_id": "coins", "min_qty": min_coins, "max_qty": max_coins, "chance": 0.85}]
+        drop_wiki_items = []
 
     payload: dict[str, Any] = {
         "type_id": type_id,
@@ -394,9 +582,7 @@ def map_wikitext_to_npc(
         "attack_speed_ticks": attack_speed,
         "respawn_ticks": respawn_ticks,
         "description": examine[:256],
-        "drops": [
-            {"item_id": "coins", "min_qty": min_coins, "max_qty": max_coins, "chance": 0.85}
-        ],
+        "drops": drops,
     }
     return {
         "kind": "npc",
@@ -404,6 +590,214 @@ def map_wikitext_to_npc(
         "source_url": source_url or f"https://oldschool.runescape.wiki/w/{title.replace(' ', '_')}",
         "image_file": image_file,
         "sprite_data_url": sprite_data_url,
+        "drop_wiki_items": drop_wiki_items,
+        "payload": payload,
+    }
+
+
+_KNOWN_ORE_YIELDS: dict[str, tuple[str, int, int]] = {
+    "copper": ("Copper ore", 1, 18),
+    "tin": ("Tin ore", 1, 18),
+    "iron": ("Iron ore", 15, 35),
+    "silver": ("Silver ore", 20, 40),
+    "coal": ("Coal", 30, 50),
+    "gold": ("Gold ore", 40, 65),
+    "mithril": ("Mithril ore", 55, 80),
+    "adamantite": ("Adamantite ore", 70, 95),
+    "adamant": ("Adamantite ore", 70, 95),
+    "runite": ("Runite ore", 85, 125),
+    "rune": ("Runite ore", 85, 125),
+}
+
+_KNOWN_TREE_YIELDS: dict[str, tuple[str, int, int]] = {
+    "oak": ("Oak logs", 15, 38),
+    "willow": ("Willow logs", 30, 68),
+    "teak": ("Teak logs", 35, 85),
+    "maple": ("Maple logs", 45, 100),
+    "mahogany": ("Mahogany logs", 50, 125),
+    "yew": ("Yew logs", 60, 175),
+    "magic": ("Magic logs", 75, 250),
+    "redwood": ("Redwood logs", 90, 380),
+}
+
+_KNOWN_FISH_YIELDS: dict[str, tuple[str, int, int]] = {
+    "shrimp": ("Raw shrimps", 1, 10),
+    "sardine": ("Raw sardine", 5, 20),
+    "herring": ("Raw herring", 10, 30),
+    "anchov": ("Raw anchovies", 15, 40),
+    "trout": ("Raw trout", 20, 50),
+    "pike": ("Raw pike", 25, 60),
+    "salmon": ("Raw salmon", 30, 70),
+    "tuna": ("Raw tuna", 35, 80),
+    "lobster": ("Raw lobster", 40, 90),
+    "bass": ("Raw bass", 46, 100),
+    "swordfish": ("Raw swordfish", 50, 100),
+    "monkfish": ("Raw monkfish", 62, 120),
+    "karambwan": ("Raw karambwan", 65, 50),
+    "shark": ("Raw shark", 76, 110),
+    "anglerfish": ("Raw anglerfish", 82, 120),
+}
+
+
+def map_wikitext_to_resource(
+    title: str,
+    wikitext: str,
+    sprite_data_url: str | None = None,
+    source_url: str | None = None,
+) -> dict[str, Any]:
+    """Map parsed OSRS Wiki resource wikitext (rocks, trees, fishing spots) into Agent's Escape's asset schema."""
+    boxes = parse_infoboxes(wikitext)
+    res_box = (
+        boxes.get("infobox rock")
+        or boxes.get("infobox tree")
+        or boxes.get("infobox scenery")
+        or boxes.get("infobox fishing spot")
+        or next((v for k, v in boxes.items() if any(w in k for w in ("rock", "tree", "scenery", "fish", "object"))), {})
+    )
+
+    name = clean_wikitext_value(_pick_field(res_box, "name") or title) or title
+    kind_slug = slugify_id(name)
+    examine = clean_wikitext_value(_pick_field(res_box, "examine") or "")
+    if not examine:
+        examine = f"{name} imported from the OSRS Wiki."
+
+    lower_all = f"{title} {name} {wikitext[:600]}".lower()
+
+    # Classify resource category & skill
+    if any(w in lower_all for w in ("mining", "ore", "rock", "vein", "coal", "adamantite", "runite", "mithril")):
+        asset_category = "ore"
+        skill = "mining"
+        tool_tag = "pickaxe"
+        default_color = "#64748b"
+        deplete_chance = 1.0
+        depleted_name = f"Depleted {name}"
+    elif any(w in lower_all for w in ("woodcutting", "tree", "logs", "willow", "maple", "yew", "mahogany", "teak", "redwood")):
+        asset_category = "tree"
+        skill = "woodcutting"
+        tool_tag = "axe"
+        default_color = "#2d6a4f"
+        deplete_chance = 0.25
+        depleted_name = f"{name} Stump"
+    else:
+        asset_category = "fishing"
+        skill = "fishing"
+        tool_tag = "fishing_net"
+        default_color = "#0284c7"
+        deplete_chance = 0.15
+        depleted_name = "Calm Water"
+
+    # Extract level requirement (infobox -> SCP template -> prose -> known OSRS table)
+    req_level = _extract_first_int(
+        _pick_field(res_box, "level", "mining", "woodcutting", "fishing", "req"),
+        default=0,
+    )
+    if req_level <= 0:
+        m_scp = re.search(r"\{\{scp\|(?:mining|woodcutting|fishing)\|(\d+)", wikitext, flags=re.IGNORECASE)
+        if m_scp:
+            req_level = int(m_scp.group(1))
+    if req_level <= 0:
+        m_lvl = re.search(
+            r"(?:level|lvl)\s+(\d{1,2})\s+(?:\[\[)?(?:mining|woodcutting|fishing)",
+            wikitext,
+            flags=re.IGNORECASE,
+        )
+        if m_lvl:
+            req_level = int(m_lvl.group(1))
+
+    # Extract XP
+    xp = _extract_first_int(_pick_field(res_box, "exp", "xp", "experience"), default=0)
+    if xp <= 0:
+        m_xp = re.search(
+            r"(\d+(?:\.\d+)?)\s+(?:\[\[)?(?:mining|woodcutting|fishing)\s+(?:experience|xp)",
+            wikitext,
+            flags=re.IGNORECASE,
+        )
+        if m_xp:
+            xp = max(1, int(round(float(m_xp.group(1)))))
+
+    # Determine yield wiki title + fallback level/XP from known OSRS tables
+    raw_yield = clean_wikitext_value(_pick_field(res_box, "item", "ore", "logs", "log", "fish", "yield") or "")
+    yield_wiki_title = raw_yield or ""
+    lower_name = f"{title} {name}".lower()
+
+    if asset_category == "ore":
+        for key, (ore_title, def_lvl, def_xp) in _KNOWN_ORE_YIELDS.items():
+            if key in lower_name:
+                if not yield_wiki_title:
+                    yield_wiki_title = ore_title
+                if req_level <= 0:
+                    req_level = def_lvl
+                if xp <= 0:
+                    xp = def_xp
+                break
+        if not yield_wiki_title:
+            base = re.sub(r"\b(?:rocks?|veins?|ore)\b", "", name, flags=re.IGNORECASE).strip()
+            yield_wiki_title = f"{base} ore".strip() if base else "Copper ore"
+    elif asset_category == "tree":
+        for key, (log_title, def_lvl, def_xp) in _KNOWN_TREE_YIELDS.items():
+            if key in lower_name:
+                if not yield_wiki_title:
+                    yield_wiki_title = log_title
+                if req_level <= 0:
+                    req_level = def_lvl
+                if xp <= 0:
+                    xp = def_xp
+                break
+        if not yield_wiki_title:
+            base = re.sub(r"\btree\b", "", name, flags=re.IGNORECASE).strip()
+            yield_wiki_title = f"{base} logs".strip() if base else "Logs"
+    else:
+        for key, (fish_title, def_lvl, def_xp) in _KNOWN_FISH_YIELDS.items():
+            if key in lower_name:
+                if not yield_wiki_title:
+                    yield_wiki_title = fish_title
+                if req_level <= 0:
+                    req_level = def_lvl
+                if xp <= 0:
+                    xp = def_xp
+                break
+        if not yield_wiki_title:
+            yield_wiki_title = "Raw shrimps"
+
+    req_level = max(1, min(99, req_level if req_level > 0 else 1))
+    xp = max(5, min(10000, xp if xp > 0 else max(15, req_level * 2)))
+    yield_item_id = slugify_id(yield_wiki_title)
+
+    # Respawn ticks (OSRS wiki lists seconds in respawn; convert to 0.6s ticks, clamped)
+    respawn_sec = _extract_first_int(_pick_field(res_box, "respawn"), default=0)
+    respawn_ticks = max(15, min(600, int(round(respawn_sec / 0.6)))) if respawn_sec > 0 else max(20, min(200, 20 + req_level))
+
+    image_file = _extract_image_filename(_pick_field(res_box, "image"))
+    if not image_file:
+        image_file = f"{name}.png"
+
+    payload: dict[str, Any] = {
+        "kind": kind_slug,
+        "name": name[:64],
+        "asset_category": asset_category,
+        "color": default_color,
+        "blocks_movement": asset_category != "fishing",
+        "interact_range": 1,
+        "description": examine[:200],
+        "skill": skill,
+        "req_level": req_level,
+        "tool_tag": tool_tag,
+        "yield_item": yield_item_id,
+        "xp": xp,
+        "cycle_ticks": 4 if req_level >= 30 else 3,
+        "base_success": round(max(0.15, 0.50 - (req_level * 0.003)), 3),
+        "level_bonus_per_lvl": 0.012,
+        "deplete_chance": deplete_chance,
+        "respawn_ticks": respawn_ticks,
+        "depleted_name": depleted_name[:64],
+    }
+    return {
+        "kind": "resource",
+        "wiki_title": title,
+        "source_url": source_url or f"https://oldschool.runescape.wiki/w/{title.replace(' ', '_')}",
+        "image_file": image_file,
+        "sprite_data_url": sprite_data_url,
+        "yield_wiki_title": yield_wiki_title,
         "payload": payload,
     }
 
@@ -573,17 +967,18 @@ class OSRSWikiImporter:
         return "data:image/png;base64," + base64.b64encode(raw_bytes).decode("ascii")
 
     async def preview(self, title: str, kind: str = "item", fetch_sprite: bool = True) -> dict[str, Any]:
-        """Fetch and map a single OSRS Wiki page into an Agent's Escape item or NPC preview."""
+        """Fetch and map a single OSRS Wiki page into an Agent's Escape item, NPC, or resource preview."""
         norm_kind = kind.strip().lower()
-        if norm_kind not in ("item", "npc"):
-            raise ValueError("kind must be 'item' or 'npc'.")
+        if norm_kind not in ("item", "npc", "resource"):
+            raise ValueError("kind must be 'item', 'npc', or 'resource'.")
 
         resolved_title, wikitext = await self.fetch_page_wikitext(title)
-        mapped = (
-            map_wikitext_to_item(resolved_title, wikitext)
-            if norm_kind == "item"
-            else map_wikitext_to_npc(resolved_title, wikitext)
-        )
+        if norm_kind == "item":
+            mapped = map_wikitext_to_item(resolved_title, wikitext)
+        elif norm_kind == "npc":
+            mapped = map_wikitext_to_npc(resolved_title, wikitext)
+        else:
+            mapped = map_wikitext_to_resource(resolved_title, wikitext)
         if fetch_sprite and mapped.get("image_file"):
             try:
                 mapped["sprite_data_url"] = await self.fetch_image_data_url(str(mapped["image_file"]))
