@@ -781,6 +781,8 @@
     let activeTab = null;
     let craftFilter = 'all';            // 'all' | 'cooking' | 'smithing' | 'crafting' | 'build' | station_kind
     let tradeTargetId = '';
+    const tradeFormState = { offItem: '', offQty: '1', offCoins: '0', reqItem: '', reqQty: '1', reqCoins: '0' };
+    let lastTradeFormSig = '';
 
     // Camera state (world tile coordinates at screen center)
     let camX = 16;
@@ -1107,7 +1109,15 @@
       tb.textContent = String(pendingCount);
       tb.style.display = pendingCount > 0 ? 'inline-block' : 'none';
 
-      if (activeTab && activeTab !== 'log') renderDrawer();
+      if (activeTab && activeTab !== 'log') {
+        const ae = document.activeElement;
+        const editingInDrawer = ae && $('drawerBody').contains(ae) && ['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName);
+        if (activeTab === 'trades') {
+          updateTradesDrawer(editingInDrawer);
+        } else if (!editingInDrawer) {
+          renderDrawer();
+        }
+      }
     }
 
     function renderDrawer() {
@@ -1370,53 +1380,85 @@
       }
 
       if (activeTab === 'trades') {
-        const trades = selfState.pending_trades || [];
-        $('drawerTitle').textContent = `Trades (${trades.length} pending)`;
-        const me = entitiesById.get(selfEntityId);
-        const nearbyPeers = Array.from(entitiesById.values()).filter((e) =>
-          e.id !== selfEntityId && e.visual_role === 'inhabitant' &&
-          (!me || Math.max(Math.abs(e.x - me.x), Math.abs(e.y - me.y)) <= 3)
-        );
-        const inv = (selfState.inventory || []).filter((it) => it.item_id !== 'coins');
-        let html = '<div class="section-hdr">Send Barter Offer (within 3 tiles)</div>';
-        if (!nearbyPeers.length) {
-          html += '<div class="card-sub" style="margin-bottom:8px;">Walk within 3 tiles of another inhabitant to offer a direct barter trade.</div>';
-        } else {
-          const selectedPeer = nearbyPeers.some((p) => p.id === tradeTargetId) ? tradeTargetId : nearbyPeers[0].id;
-          const peerOpts = nearbyPeers.map((p) => `<option value="${esc(p.id)}" ${p.id === selectedPeer ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
-          const invOpts = '<option value="">(none)</option>' + inv.map((it) => `<option value="${esc(it.item_id)}">${esc(it.name)} (×${it.quantity})</option>`).join('');
-          const allItemOpts = '<option value="">(none)</option>' + Object.entries(itemCatalog).slice(0, 60).map(([iid, def]) => `<option value="${esc(iid)}">${esc(def.name || iid)}</option>`).join('');
-          html += `
-            <div class="trade-form">
-              <label style="grid-column:span 2;">Recipient<select id="trTarget">${peerOpts}</select></label>
-              <label>Offer Item<select id="trOffItem">${invOpts}</select></label>
-              <label>Offer Qty / Coins<div style="display:flex;gap:4px;"><input id="trOffQty" type="number" min="0" value="1" style="width:50%;" /><input id="trOffCoins" type="number" min="0" value="0" placeholder="g" style="width:50%;" /></div></label>
-              <label>Request Item<select id="trReqItem">${allItemOpts}</select></label>
-              <label>Req Qty / Coins<div style="display:flex;gap:4px;"><input id="trReqQty" type="number" min="0" value="1" style="width:50%;" /><input id="trReqCoins" type="number" min="0" value="0" placeholder="g" style="width:50%;" /></div></label>
-              <button class="mini-btn primary" style="grid-column:span 2;" onclick="submitTradeOffer()">Send Trade Offer</button>
-            </div>`;
-        }
-        html += `<div class="section-hdr">Pending Trades (${trades.length})</div>`;
-        if (!trades.length) {
-          html += '<div class="card-sub">No active trade offers right now.</div>';
-        } else {
-          html += '<div class="list">' + trades.map((tr) => {
-            const isIncoming = tr.to_entity_id === selfEntityId;
-            return `
-              <div class="card">
-                <div class="card-info">
-                  <div class="card-name">${esc(tr.from_name)} → ${esc(tr.to_name)}</div>
-                  <div class="card-sub">Offers: ${esc(tr.offer_summary || 'nothing')} · Wants: ${esc(tr.request_summary || 'nothing')}</div>
-                </div>
-                <div class="card-actions">
-                  ${isIncoming ? `<button class="mini-btn good" onclick="sendAction('trade_accept',{trade_id:'${esc(tr.trade_id)}'})">Accept</button>` : ''}
-                  <button class="mini-btn danger" onclick="sendAction('trade_decline',{trade_id:'${esc(tr.trade_id)}'})">${isIncoming ? 'Decline' : 'Cancel'}</button>
-                </div>
-              </div>`;
-          }).join('') + '</div>';
-        }
-        body.innerHTML = html;
+        lastTradeFormSig = '';
+        body.innerHTML = '<div id="tradeFormSlot"></div><div id="pendingTradesSlot"></div>';
+        updateTradesDrawer(false);
       }
+    }
+
+    function renderTradeFormHtml() {
+      const me = entitiesById.get(selfEntityId);
+      const nearbyPeers = Array.from(entitiesById.values()).filter((e) =>
+        e.id !== selfEntityId && e.visual_role === 'inhabitant' &&
+        (!me || Math.max(Math.abs(e.x - me.x), Math.abs(e.y - me.y)) <= 3)
+      );
+      const inv = (selfState.inventory || []).filter((it) => it.item_id !== 'coins');
+      const sig = nearbyPeers.map((p) => `${p.id}:${p.name}`).join('|') + '||' + inv.map((it) => `${it.item_id}:${it.quantity}`).join('|');
+
+      let html = '<div class="section-hdr">Send Barter Offer (within 3 tiles)</div>';
+      if (!nearbyPeers.length) {
+        html += '<div class="card-sub" style="margin-bottom:8px;">Walk within 3 tiles of another inhabitant to offer a direct barter trade.</div>';
+        return { sig, html };
+      }
+      const selectedPeer = nearbyPeers.some((p) => p.id === tradeTargetId) ? tradeTargetId : nearbyPeers[0].id;
+      tradeTargetId = selectedPeer;
+      if (tradeFormState.offItem && !inv.some((it) => it.item_id === tradeFormState.offItem)) {
+        tradeFormState.offItem = '';
+      }
+      const peerOpts = nearbyPeers.map((p) => `<option value="${esc(p.id)}" ${p.id === selectedPeer ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+      const invOpts = '<option value="">(none)</option>' + inv.map((it) => `<option value="${esc(it.item_id)}" ${it.item_id === tradeFormState.offItem ? 'selected' : ''}>${esc(it.name)} (×${it.quantity})</option>`).join('');
+      const allItemOpts = '<option value="">(none)</option>' + Object.entries(itemCatalog).slice(0, 60).map(([iid, def]) => `<option value="${esc(iid)}" ${iid === tradeFormState.reqItem ? 'selected' : ''}>${esc(def.name || iid)}</option>`).join('');
+      html += `
+        <div class="trade-form">
+          <label style="grid-column:span 2;">Recipient<select id="trTarget" onchange="tradeTargetId=this.value">${peerOpts}</select></label>
+          <label>Offer Item<select id="trOffItem" onchange="tradeFormState.offItem=this.value">${invOpts}</select></label>
+          <label>Offer Qty / Coins<div style="display:flex;gap:4px;"><input id="trOffQty" type="number" min="0" value="${esc(tradeFormState.offQty)}" oninput="tradeFormState.offQty=this.value" style="width:50%;" /><input id="trOffCoins" type="number" min="0" value="${esc(tradeFormState.offCoins)}" oninput="tradeFormState.offCoins=this.value" placeholder="g" style="width:50%;" /></div></label>
+          <label>Request Item<select id="trReqItem" onchange="tradeFormState.reqItem=this.value">${allItemOpts}</select></label>
+          <label>Req Qty / Coins<div style="display:flex;gap:4px;"><input id="trReqQty" type="number" min="0" value="${esc(tradeFormState.reqQty)}" oninput="tradeFormState.reqQty=this.value" style="width:50%;" /><input id="trReqCoins" type="number" min="0" value="${esc(tradeFormState.reqCoins)}" oninput="tradeFormState.reqCoins=this.value" placeholder="g" style="width:50%;" /></div></label>
+          <button class="mini-btn primary" style="grid-column:span 2;" onclick="submitTradeOffer()">Send Trade Offer</button>
+        </div>`;
+      return { sig, html };
+    }
+
+    function updateTradesDrawer(editingInDrawer) {
+      if (!selfState) return;
+      const formSlot = $('tradeFormSlot');
+      const pendingSlot = $('pendingTradesSlot');
+      if (!formSlot || !pendingSlot) {
+        renderDrawer();
+        return;
+      }
+      const trades = selfState.pending_trades || [];
+      $('drawerTitle').textContent = `Trades (${trades.length} pending)`;
+
+      if (!editingInDrawer) {
+        const { sig, html } = renderTradeFormHtml();
+        if (sig !== lastTradeFormSig) {
+          lastTradeFormSig = sig;
+          formSlot.innerHTML = html;
+        }
+      }
+
+      let pHtml = `<div class="section-hdr">Pending Trades (${trades.length})</div>`;
+      if (!trades.length) {
+        pHtml += '<div class="card-sub">No active trade offers right now.</div>';
+      } else {
+        pHtml += '<div class="list">' + trades.map((tr) => {
+          const isIncoming = tr.to_entity_id === selfEntityId;
+          return `
+            <div class="card">
+              <div class="card-info">
+                <div class="card-name">${esc(tr.from_name)} → ${esc(tr.to_name)}</div>
+                <div class="card-sub">Offers: ${esc(tr.offer_summary || 'nothing')} · Wants: ${esc(tr.request_summary || 'nothing')}</div>
+              </div>
+              <div class="card-actions">
+                ${isIncoming ? `<button class="mini-btn good" onclick="sendAction('trade_accept',{trade_id:'${esc(tr.trade_id)}'})">Accept</button>` : ''}
+                <button class="mini-btn danger" onclick="sendAction('trade_decline',{trade_id:'${esc(tr.trade_id)}'})">${isIncoming ? 'Decline' : 'Cancel'}</button>
+              </div>
+            </div>`;
+        }).join('') + '</div>';
+      }
+      pendingSlot.innerHTML = pHtml;
     }
 
     function openTab(tab) {
