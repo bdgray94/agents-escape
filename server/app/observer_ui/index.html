@@ -1568,14 +1568,16 @@
             </div>
             <div class="form-row" style="gap:6px; margin-bottom:6px;">
               <select id="shopSelectDropdown" onchange="onShopDropdownChange()" style="flex:1;">
-                <option value="barnaby_general">Barnaby's General Store (barnaby_general)</option>
+                <option value="">-- New Shop --</option>
+                <option value="barnaby_general" selected>Barnaby's General Store (barnaby_general)</option>
               </select>
+              <button class="small" onclick="onShopDropdownChange()">Load</button>
               <button class="small" onclick="startNewShopForm()">+ New Shop</button>
             </div>
             <div class="form-grid" style="margin-bottom:6px;">
               <div class="form-field">
                 <label>Shop ID</label>
-                <input id="shopIdInput" type="text" value="barnaby_general" placeholder="e.g. fishing_supplies" />
+                <input id="shopIdInput" type="text" value="barnaby_general" placeholder="e.g. fishing_supplies" oninput="syncStage4b5Panels()" />
               </div>
               <div class="form-field">
                 <label>Shop Name</label>
@@ -4246,14 +4248,26 @@
     };
 
     window.onShopDropdownChange = () => {
-      const sid = $('shopSelectDropdown')?.value;
-      if (!sid || !state || !state.shops || !state.shops[sid]) return;
+      const sid = $('shopSelectDropdown')?.value || '';
+      if (!sid) {
+        startNewShopForm();
+        return;
+      }
+      const shop = state && state.shops && state.shops[sid];
+      if (!shop) return;
       $('shopIdInput').value = sid;
-      $('shopNameInput').value = state.shops[sid].name || sid;
-      renderAdminDynamicPanels();
+      $('shopNameInput').value = shop.name || sid;
+      const st = $('shopStatus');
+      if (st) {
+        const cnt = shop.stock ? Object.keys(shop.stock).length : 0;
+        st.textContent = `Loaded "${shop.name || sid}" (${cnt} item${cnt === 1 ? '' : 's'} stocked).`;
+        st.className = 'status-msg ok';
+      }
+      syncStage4b5Panels();
     };
 
     window.startNewShopForm = () => {
+      if ($('shopSelectDropdown')) $('shopSelectDropdown').value = '';
       $('shopIdInput').value = '';
       $('shopNameInput').value = '';
       if ($('shopKeeperNameInput')) $('shopKeeperNameInput').value = '';
@@ -4263,6 +4277,7 @@
         st.textContent = 'Enter a new Shop ID (e.g. fishing_supplies) and Shop Name, then add stock or spawn a keeper.';
         st.className = 'status-msg';
       }
+      syncStage4b5Panels();
     };
 
     window.spawnShopkeeperAtTile = async () => {
@@ -4334,19 +4349,19 @@
 
       // 2. Shopkeeper Stock list & Shop Selector dropdown
       const shopsMap = state.shops || {};
+      const curShopId = ($('shopIdInput')?.value || '').trim().toLowerCase();
       const shopDrop = $('shopSelectDropdown');
       if (shopDrop) {
-        const curShopId = ($('shopIdInput')?.value || 'barnaby_general').trim().toLowerCase();
         const shopIds = Object.keys(shopsMap).sort();
         const sig = shopIds.map(id => `${id}:${shopsMap[id]?.name || ''}`).join('|');
         if (shopDrop.dataset.sig !== sig) {
           shopDrop.dataset.sig = sig;
-          shopDrop.innerHTML = shopIds.map(id => `<option value="${esc(id)}">${esc(shopsMap[id]?.name || id)} (${esc(id)})</option>`).join('');
+          shopDrop.innerHTML = '<option value="">-- New Shop --</option>' + shopIds.map(id => `<option value="${esc(id)}">${esc(shopsMap[id]?.name || id)} (${esc(id)})</option>`).join('');
         }
-        if (shopsMap[curShopId]) shopDrop.value = curShopId;
+        shopDrop.value = (curShopId && shopsMap[curShopId]) ? curShopId : '';
       }
-      const shopId = ($('shopIdInput')?.value || 'barnaby_general').trim().toLowerCase();
-      const shop = shopsMap[shopId];
+      const shopId = curShopId;
+      const shop = shopId ? shopsMap[shopId] : null;
       const stockEntries = shop && shop.stock ? Object.values(shop.stock) : [];
       if ($('shopStockCount')) $('shopStockCount').textContent = String(stockEntries.length);
       if ($('shopStockList')) {

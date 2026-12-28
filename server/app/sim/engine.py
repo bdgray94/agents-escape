@@ -622,6 +622,15 @@ class SimEntity:
             return 0
         return max(0, (self.last_ava_combat_tick + cooldown_ticks) - current_tick)
 
+    def resolved_shop_id(self) -> str | None:
+        if self.visual_role != "shopkeeper":
+            return None
+        desc = (self.npc_def.description if self.npc_def is not None else "") or ""
+        m = re.search(r"\(([a-z0-9_]{2,48})\)\s*\.?\s*$", desc.strip().lower())
+        if m:
+            return m.group(1)
+        return "barnaby_general"
+
     def to_public_view(self, current_tick: int = 0) -> EntityPublicView:
         npc_color = (
             self.npc_def.color
@@ -645,6 +654,7 @@ class SimEntity:
             is_outlaw=self.is_outlaw_at(current_tick),
             activity=self.activity,
             path_remaining=[[px, py] for px, py in self.path],
+            shop_id=self.resolved_shop_id(),
         )
 
     def to_observer_view(
@@ -668,6 +678,7 @@ class SimEntity:
             is_outlaw=self.is_outlaw_at(current_tick),
             activity=self.activity,
             path_remaining=[[px, py] for px, py in self.path],
+            shop_id=self.resolved_shop_id(),
             kind=self.kind,
             mortality_mode=self.mortality_mode,
             processing_tier=self.processing_tier,

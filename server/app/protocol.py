@@ -222,6 +222,7 @@ class EntityPublicView(BaseModel):
     is_outlaw: bool = False
     activity: str = "idle"
     path_remaining: list[list[int]] = Field(default_factory=list)
+    shop_id: str | None = None
 
 
 class EntityObserverView(EntityPublicView):
