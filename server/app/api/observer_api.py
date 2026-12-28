@@ -202,6 +202,9 @@ class AdminUpsertAssetPayload(BaseModel):
     depleted_name: str = Field(default="", max_length=64)
     seed_item_id: str = Field(default="", max_length=64)
     seed_drop_chance: float = Field(default=0.0, ge=0.0, le=1.0)
+    yields: list[dict[str, Any]] = Field(default_factory=list)
+    consume_item: str = Field(default="", max_length=64)
+    consume_qty: int = Field(default=1, ge=1, le=100)
 
 
 class AdminUpsertBlueprintPayload(BaseModel):

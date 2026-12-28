@@ -1156,15 +1156,21 @@
             </div>
             <div class="form-grid-3">
               <div class="form-field">
-                <label>Tool Tag</label>
-                <select id="forgeItemToolTag">
-                  <option value="">none</option>
-                  <option value="axe">axe</option>
-                  <option value="pickaxe">pickaxe</option>
-                  <option value="fishing_net">fishing_net</option>
+                <label>Tool Tag (preset or custom)</label>
+                <input id="forgeItemToolTag" type="text" list="toolTagPresets" placeholder="none or e.g. fly_fishing_rod" />
+                <datalist id="toolTagPresets">
+                  <option value="axe">axe (Woodcutting)</option>
+                  <option value="pickaxe">pickaxe (Mining)</option>
+                  <option value="fishing_net">fishing_net (Small Net)</option>
+                  <option value="fly_fishing_rod">fly_fishing_rod (Fly Fishing)</option>
+                  <option value="fishing_rod">fishing_rod (Bait Rod)</option>
+                  <option value="lobster_pot">lobster_pot (Cage)</option>
+                  <option value="harpoon">harpoon (Harpoon)</option>
+                  <option value="big_fishing_net">big_fishing_net (Big Net)</option>
+                  <option value="hammer">hammer (Smithing / Construction)</option>
                   <option value="saw">saw (Construction)</option>
-                  <option value="hammer">hammer (Construction/Smithing)</option>
-                </select>
+                  <option value="tinderbox">tinderbox</option>
+                </datalist>
               </div>
               <div class="form-field">
                 <label>Req Skill</label>
@@ -1309,24 +1315,58 @@
                   <input id="assetForgeReqLvl" type="number" min="1" max="99" value="1" />
                 </div>
                 <div class="form-field">
-                  <label>Tool Tag</label>
-                  <select id="assetForgeTool">
-                    <option value="axe">axe</option>
-                    <option value="pickaxe">pickaxe</option>
-                    <option value="fishing_net">fishing_net</option>
-                    <option value="">none</option>
-                  </select>
+                  <label>Tool Tag (preset or custom)</label>
+                  <input id="assetForgeTool" type="text" list="toolTagPresets" value="axe" placeholder="e.g. fly_fishing_rod or blank" />
                 </div>
               </div>
               <div class="form-grid">
                 <div class="form-field">
-                  <label>Yield Item (from Item Forge)</label>
+                  <label>Primary Yield Item (from Item Forge)</label>
                   <select id="assetForgeYield"></select>
                 </div>
                 <div class="form-field">
                   <label>Depleted Name</label>
                   <input id="assetForgeDepletedName" type="text" placeholder="e.g. Willow Stump" />
                 </div>
+              </div>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label>Consumable Bait / Item (Optional)</label>
+                  <select id="assetForgeConsumeItem"><option value="">(None — no bait required)</option></select>
+                </div>
+                <div class="form-field">
+                  <label>Consume Qty (per catch)</label>
+                  <input id="assetForgeConsumeQty" type="number" min="1" max="100" value="1" />
+                </div>
+              </div>
+              <div style="border:1px solid var(--border); border-radius:6px; padding:6px; margin-bottom:6px; background:rgba(15,23,42,0.35);">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                  <span style="font-size:11px; font-weight:600; color:var(--text);">Multi-Yield Table <span id="assetYieldsCount" class="badge">0</span></span>
+                  <span style="font-size:10px; color:var(--muted);">Optional: e.g. Raw Trout (L20) + Raw Salmon (L30)</span>
+                </div>
+                <div class="form-grid" style="margin-bottom:4px;">
+                  <div class="form-field span-2">
+                    <select id="assetYieldItemSelect"></select>
+                  </div>
+                </div>
+                <div class="form-grid-3" style="margin-bottom:4px;">
+                  <div class="form-field">
+                    <label>Req Lvl</label>
+                    <input id="assetYieldReqLvl" type="number" min="1" max="99" value="1" />
+                  </div>
+                  <div class="form-field">
+                    <label>XP</label>
+                    <input id="assetYieldXp" type="number" min="0" value="50" />
+                  </div>
+                  <div class="form-field">
+                    <label>Weight</label>
+                    <input id="assetYieldWeight" type="number" min="0.1" max="100" step="0.1" value="1.0" />
+                  </div>
+                </div>
+                <div class="form-row" style="justify-content:flex-end; margin-bottom:4px;">
+                  <button type="button" class="small" onclick="addAssetYieldRow()">+ Add Yield</button>
+                </div>
+                <div id="assetYieldsList" class="list" style="max-height:110px;"></div>
               </div>
               <div class="form-grid-3">
                 <div class="form-field">
@@ -2805,6 +2845,12 @@
         )
         .join('');
       populateSelectPreservingValue($('assetForgeSeedItem'), seedOpts);
+      if ($('assetForgeConsumeItem')) {
+        populateSelectPreservingValue($('assetForgeConsumeItem'), '<option value="">(None — no bait required)</option>' + simpleItemOptionsHtml);
+      }
+      if ($('assetYieldItemSelect')) {
+        populateSelectPreservingValue($('assetYieldItemSelect'), simpleItemOptionsHtml);
+      }
       populateSelectPreservingValue($('npcTypeDropItem'), simpleItemOptionsHtml);
       populateSelectPreservingValue($('liveNpcDropItem'), simpleItemOptionsHtml);
       if ($('shopItemSelect')) populateSelectPreservingValue($('shopItemSelect'), simpleItemOptionsHtml);
@@ -3411,6 +3457,42 @@
     // ------------------------------------------------------------------
     // Asset Forge Handlers
     // ------------------------------------------------------------------
+    let assetForgeYields = [];
+
+    function renderAssetYieldsList() {
+      if ($('assetYieldsCount')) $('assetYieldsCount').textContent = String(assetForgeYields.length);
+      const list = $('assetYieldsList');
+      if (!list) return;
+      if (assetForgeYields.length === 0) {
+        list.innerHTML = '<div class="card-sub" style="opacity:0.7;">Single-yield mode (uses Primary Yield Item above). Add 2+ entries here for multi-catch spawns.</div>';
+        return;
+      }
+      list.innerHTML = assetForgeYields.map((y, idx) => `
+        <div class="card" style="padding:4px 6px;">
+          <div class="card-top">
+            <span class="card-name">${esc(itemDisplayName(y.item_id))} <span class="badge">L${y.req_level} • +${y.xp} XP • w${y.weight}</span></span>
+            <button type="button" class="small danger" onclick="removeAssetYieldRow(${idx})">×</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    window.addAssetYieldRow = () => {
+      const item_id = $('assetYieldItemSelect')?.value || '';
+      if (!item_id) return;
+      const req_level = Math.max(1, Math.min(99, Number($('assetYieldReqLvl')?.value) || 1));
+      const xp = Math.max(0, Number($('assetYieldXp')?.value) || 15);
+      const weight = Math.max(0.1, Math.min(100, Number($('assetYieldWeight')?.value) || 1.0));
+      assetForgeYields.push({ item_id, req_level, xp, weight });
+      renderAssetYieldsList();
+    };
+
+    window.removeAssetYieldRow = (idx) => {
+      assetForgeYields.splice(idx, 1);
+      renderAssetYieldsList();
+    };
+    renderAssetYieldsList();
+
     function toggleAssetGatherVisibility() {
       const cat = $('assetForgeCategory').value;
       $('assetGatherFields').style.display = cat === 'structure' ? 'none' : 'flex';
@@ -3461,6 +3543,10 @@
       $('assetForgeBlocks').checked = defaults.blocks;
       $('assetForgeDepletedName').value = defaults.depName;
       $('assetForgeDesc').value = '';
+      if ($('assetForgeConsumeItem')) $('assetForgeConsumeItem').value = '';
+      if ($('assetForgeConsumeQty')) $('assetForgeConsumeQty').value = '1';
+      assetForgeYields = [];
+      renderAssetYieldsList();
       toggleAssetGatherVisibility();
       $('assetForgeKind').focus();
     };
@@ -3485,6 +3571,10 @@
       $('assetForgeRange').value = info.interact_range || 1;
       $('assetForgeSeedItem').value = info.seed_item_id || '';
       $('assetForgeSeedChance').value = Number(((info.seed_drop_chance ?? 0) * 100).toFixed(2));
+      if ($('assetForgeConsumeItem')) $('assetForgeConsumeItem').value = info.consume_item || '';
+      if ($('assetForgeConsumeQty')) $('assetForgeConsumeQty').value = String(info.consume_qty || 1);
+      assetForgeYields = Array.isArray(info.yields) ? info.yields.map(y => ({ ...y })) : [];
+      renderAssetYieldsList();
       $('assetForgeBlocks').checked = info.blocks_movement !== false;
       $('assetForgeDesc').value = info.description || '';
       toggleAssetGatherVisibility();
@@ -3520,8 +3610,8 @@
         description: $('assetForgeDesc').value.trim(),
         skill,
         req_level: Number($('assetForgeReqLvl').value) || 1,
-        tool_tag: skill ? $('assetForgeTool').value : '',
-        yield_item: skill ? $('assetForgeYield').value : '',
+        tool_tag: skill ? ($('assetForgeTool').value || '').trim().toLowerCase().replace(/\s+/g, '_') : '',
+        yield_item: skill ? ($('assetForgeYield').value || (assetForgeYields[0]?.item_id || '')) : '',
         xp: skill ? (Number($('assetForgeXp').value) || 0) : 0,
         cycle_ticks: Number($('assetForgeCycle').value) || 3,
         base_success: Math.max(0.05, Math.min(1, (Number($('assetForgeSuccess').value) || 45) / 100)),
@@ -3530,6 +3620,9 @@
         depleted_name: $('assetForgeDepletedName').value.trim(),
         seed_item_id: skill ? ($('assetForgeSeedItem').value || '') : '',
         seed_drop_chance: skill ? Math.max(0, Math.min(1, (Number($('assetForgeSeedChance').value) || 0) / 100)) : 0,
+        yields: skill ? assetForgeYields : [],
+        consume_item: skill ? ($('assetForgeConsumeItem')?.value || '') : '',
+        consume_qty: skill ? Math.max(1, Number($('assetForgeConsumeQty')?.value) || 1) : 1,
       };
       const res = await fetch('/observer/api/admin/assets', {
         method: 'POST',
@@ -3681,7 +3774,7 @@
 
     $('forgeSaveBtn').addEventListener('click', async () => {
       const st = $('forgeStatus');
-      const toolTag = $('forgeItemToolTag').value;
+      const toolTag = ($('forgeItemToolTag').value || '').trim().toLowerCase().replace(/\s+/g, '_');
       const cat = $('forgeItemCategory').value;
       const isSeed = cat === 'seed';
       const body = {
