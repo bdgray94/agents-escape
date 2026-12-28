@@ -506,5 +506,67 @@ async def test_tool_less_agent_recovery_nudges(tmp_path: Path) -> None:
         await engine.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_agent_equip_upgrades_in_pack_and_fallback_params(tmp_path: Path) -> None:
+    from app.agents.context_builder import FORBIDDEN_META_TERMS
+    from app.llm.provider import HeuristicMockLLMProvider
+
+    cfg = ServerConfig(
+        map_path=DEFAULT_MAP_PATH,
+        db_path=tmp_path / "equip_upgrades.db",
+        llm_provider="mock",
+        initial_agent_count=0,
+    )
+    engine = WorldEngine(cfg, WorldMap.from_json_file(cfg.map_path), WorldDatabase(cfg.db_path), rng_seed=42)
+    await engine.initialize()
+    try:
+        manager = AgentManager(engine, llm_provider=HeuristicMockLLMProvider(rng_seed=42), rng_seed=42)
+        await manager.initialize(spawn_initial_if_empty=False)
+        await manager.spawn_arrival_batch(count=1, names=["Kael"])
+        aid = next(iter(manager.profiles.keys()))
+        agent = engine.entities[aid]
+
+        # Give Kael leather_armor in pack while body slot is empty
+        agent.inv.add_item(engine.items, "leather_armor", 1)
+
+        ctx, sys_p, usr_p = await manager.context_builder.build_decision_context(
+            agent=agent,
+            profile=manager.profiles[aid],
+            recent_heard_speech=[],
+            wake_reason="test_pack_upgrade",
+        )
+        # 1. Inventory entry includes equip_slot and defense_bonus
+        armor_view = next(i for i in ctx["self"]["inventory"] if i["item_id"] == "leather_armor")
+        assert armor_view["equip_slot"] == "body"
+        assert armor_view["defense_bonus"] > 0
+
+        # 2. progression_horizon surfaces equippable_upgrades_in_pack and nudges equip
+        upgrades = ctx["progression_horizon"]["equippable_upgrades_in_pack"]
+        assert any(u["item_id"] == "leather_armor" and u["slot"] == "body" for u in upgrades)
+        assert "equip" in ctx["progression_horizon"]["suggested_next_step"].lower()
+        assert "use equip (item_id)" in sys_p.lower()
+
+        # Zero forbidden meta-terms
+        combined = (sys_p + "\n" + usr_p).lower()
+        for term in FORBIDDEN_META_TERMS:
+            assert term not in combined, f"Leaked forbidden term: {term}"
+
+        # 3. Fallback param keys work for both equip ({item: ...}) and unequip ({equip_slot: ...})
+        res_eq = engine.submit_action(
+            aid, ActionRequest(request_id="eq_fb", action="equip", params={"item": "leather_armor"})
+        )
+        assert res_eq.status == "completed"
+        assert agent.inv.equipment["body"] == "leather_armor"
+
+        res_un = engine.submit_action(
+            aid, ActionRequest(request_id="un_fb", action="unequip", params={"equip_slot": "body"})
+        )
+        assert res_un.status == "completed"
+        assert agent.inv.equipment["body"] is None
+    finally:
+        await engine.shutdown()
+
+
+
 
 

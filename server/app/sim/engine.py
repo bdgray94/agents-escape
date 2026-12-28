@@ -2545,7 +2545,7 @@ class WorldEngine:
         )
 
     def _handle_equip(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
-        item_id = str(req.params.get("item_id", ""))
+        item_id = str(req.params.get("item_id") or req.params.get("item") or "").strip().lower()
         idef = self.items.get(item_id)
         if idef is None or idef.equip_slot not in EQUIP_SLOTS:
             return ActionResult(
@@ -2593,7 +2593,7 @@ class WorldEngine:
         )
 
     def _handle_unequip(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
-        raw_slot = str(req.params.get("slot", ""))
+        raw_slot = str(req.params.get("slot") or req.params.get("equip_slot") or "").strip().lower()
         slot = normalize_equip_slot(raw_slot)
         if slot not in EQUIP_SLOTS:
             return ActionResult(
