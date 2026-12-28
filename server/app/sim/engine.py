@@ -7696,6 +7696,85 @@ class WorldEngine:
         )
         return {"removed": True, "object_id": object_id, "name": obj.name}
 
+    async def admin_replace_world_objects(
+        self,
+        old_kind: str,
+        new_kind: str,
+    ) -> dict[str, Any]:
+        """Replace every placed world object of `old_kind` in-place with `new_kind` and persist."""
+        src = old_kind.strip().lower()
+        dst = new_kind.strip().lower()
+        if not src or not dst:
+            raise ValueError("Both old_kind and new_kind are required.")
+        if src == dst:
+            raise ValueError("Source and replacement asset kinds must be different.")
+        new_def = self.asset_types.get(dst)
+        if new_def is None:
+            raise ValueError(f"Unknown replacement asset kind '{dst}'. Create or import it first.")
+
+        targets = [obj for obj in list(self.world_map.objects.values()) if obj.kind == src]
+        if not targets:
+            return {
+                "replaced_count": 0,
+                "old_kind": src,
+                "new_kind": dst,
+                "new_name": new_def.name,
+            }
+
+        replaced_ids: set[str] = set()
+        for obj in targets:
+            self.world_map.remove_object(obj.id)
+            updated = WorldObject(
+                id=obj.id,
+                kind=dst,
+                name=new_def.name,
+                x=obj.x,
+                y=obj.y,
+                blocks_movement=bool(new_def.blocks_movement),
+                interact_range=max(1, int(new_def.interact_range)),
+                tags=list(obj.tags) if obj.tags else ["custom", "permanent"],
+                description=new_def.description,
+                interact_message=new_def.interact_message,
+            )
+            self.world_map.add_object(updated)
+            self._dirty_object_ids.add(updated.id)
+            replaced_ids.add(updated.id)
+            if dst in self.resource_types:
+                self.resource_states[updated.id] = ResourceNodeState(object_id=updated.id)
+            else:
+                self.resource_states.pop(updated.id, None)
+            await self.db.upsert_custom_world_object(
+                obj_id=updated.id,
+                kind=updated.kind,
+                name=updated.name,
+                x=updated.x,
+                y=updated.y,
+                blocks_movement=updated.blocks_movement,
+                interact_range=updated.interact_range,
+                tags=list(updated.tags),
+                description=updated.description,
+                interact_message=updated.interact_message,
+                removed=False,
+            )
+
+        for ent in self.entities.values():
+            if ent.gathering_target_id in replaced_ids or ent.pending_interact_target in replaced_ids:
+                self._clear_active_tasks(ent)
+                ent.activity = "idle"
+
+        self._record_event(
+            event_type="admin_replace_objects",
+            actor_id=None,
+            summary=f"[Admin] Replaced {len(replaced_ids)}× '{src}' with '{new_def.name}' ({dst}) across the world.",
+            payload={"old_kind": src, "new_kind": dst, "replaced_count": len(replaced_ids), "observer_only": True},
+        )
+        return {
+            "replaced_count": len(replaced_ids),
+            "old_kind": src,
+            "new_kind": dst,
+            "new_name": new_def.name,
+        }
+
     async def admin_upsert_item(self, item_id: str, info: dict[str, Any]) -> dict[str, Any]:
         """Create or update an item definition (weapons, tools, armor, food) with live stats."""
         slug = re.sub(r"[^a-z0-9_]+", "_", item_id.strip().lower()).strip("_")

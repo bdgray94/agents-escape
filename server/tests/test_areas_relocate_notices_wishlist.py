@@ -187,3 +187,66 @@ async def test_named_areas_relocate_urgent_notices_and_wishlist(tmp_path: Path) 
         assert not any(w["id"] == "resource_shortage:oak_tree" for w in r_res.json()["world_wishlist"])
     finally:
         await engine.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_bulk_replace_world_objects_persists_across_restart(tmp_path: Path) -> None:
+    db_path = tmp_path / "bulk_replace.db"
+    cfg = ServerConfig(
+        map_path=DEFAULT_MAP_PATH,
+        db_path=db_path,
+        llm_provider="mock",
+        initial_agent_count=0,
+    )
+    engine = WorldEngine(cfg, WorldMap.from_json_file(cfg.map_path), WorldDatabase(db_path), rng_seed=42)
+    await engine.initialize()
+    try:
+        gm = GameConnectionManager(engine)
+        app = create_observer_app(engine, gm)
+        client = TestClient(app)
+
+        # Register an OSRS-style replacement asset 'tin_rocks'
+        await engine.admin_upsert_asset_type(
+            "tin_rocks",
+            {
+                "name": "Tin rocks",
+                "asset_category": "ore",
+                "is_gatherable": True,
+                "skill": "mining",
+                "req_level": 1,
+                "yield_item": "tin_ore",
+                "xp": 18,
+                "tool_tag": "pickaxe",
+                "blocks_movement": True,
+            },
+        )
+
+        orig_tin = [o for o in engine.world_map.objects.values() if o.kind == "tin_rock"]
+        assert len(orig_tin) > 0
+        orig_coords = {(o.x, o.y) for o in orig_tin}
+
+        r_rep = client.post(
+            "/observer/api/admin/objects/replace",
+            json={"old_kind": "tin_rock", "new_kind": "tin_rocks"},
+        )
+        assert r_rep.status_code == 200
+        rdata = r_rep.json()
+        assert rdata["replaced_count"] == len(orig_tin)
+        assert not any(o.kind == "tin_rock" for o in engine.world_map.objects.values())
+        new_tin = [o for o in engine.world_map.objects.values() if o.kind == "tin_rocks"]
+        assert {(o.x, o.y) for o in new_tin} == orig_coords
+        for o in new_tin:
+            assert o.id in engine.resource_states
+    finally:
+        await engine.shutdown()
+
+    # Reboot against the same DB and verify all replaced nodes persisted
+    engine2 = WorldEngine(cfg, WorldMap.from_json_file(cfg.map_path), WorldDatabase(db_path), rng_seed=42)
+    await engine2.initialize()
+    try:
+        assert not any(o.kind == "tin_rock" for o in engine2.world_map.objects.values())
+        reloaded = [o for o in engine2.world_map.objects.values() if o.kind == "tin_rocks"]
+        assert {(o.x, o.y) for o in reloaded} == orig_coords
+    finally:
+        await engine2.shutdown()
+
