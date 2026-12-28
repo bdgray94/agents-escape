@@ -52,7 +52,7 @@ from app.protocol import (
     WorldTimeView,
 )
 from app.sim.combat import calculate_max_hit, resolve_melee_swing
-from app.sim.inventory import EQUIP_SLOTS, INVENTORY_CAPACITY, InventorySlot, InventoryState, ItemRegistry
+from app.sim.inventory import EQUIP_SLOTS, INVENTORY_CAPACITY, InventorySlot, InventoryState, ItemRegistry, normalize_equip_slot
 from app.sim.pathfinding import find_path, find_path_to_any
 from app.sim.skills import STARTER_SKILLS, SkillBook
 from app.sim.world_data import (
@@ -2470,7 +2470,8 @@ class WorldEngine:
         )
 
     def _handle_unequip(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
-        slot = str(req.params.get("slot", ""))
+        raw_slot = str(req.params.get("slot", ""))
+        slot = normalize_equip_slot(raw_slot)
         if slot not in EQUIP_SLOTS:
             return ActionResult(
                 request_id=req.request_id,
@@ -2478,7 +2479,7 @@ class WorldEngine:
                 tick_resolved=self.current_tick,
                 status="rejected",
                 reason_code="INVALID_SLOT",
-                message=f"Unknown equipment slot '{slot}'.",
+                message=f"Unknown equipment slot '{raw_slot}'.",
             )
         item_id = actor.inv.equipment.get(slot)
         if not item_id:

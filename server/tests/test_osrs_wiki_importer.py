@@ -442,3 +442,286 @@ async def test_resource_and_monster_auto_dependency_import_and_progression_horiz
     finally:
         await engine.shutdown()
 
+
+IRON_FULL_HELM_WIKI = """
+{{Infobox Item
+|name = Iron full helm
+|image = [[File:Iron full helm.png]]
+|value = 154
+|examine = A full face helmet.
+}}
+{{Infobox Bonuses
+|slot = head
+|dstab = 6
+|dslash = 7
+|dcrush = 5
+}}
+"""
+
+IRON_PLATEBODY_WIKI = """
+{{Infobox Item
+|name = Iron platebody
+|image = [[File:Iron platebody.png]]
+|value = 560
+|examine = Provides excellent protection.
+}}
+{{Infobox Bonuses
+|slot = body
+|dstab = 21
+|dslash = 20
+|dcrush = 14
+}}
+{{Recipe
+|name = Iron platebody
+|skill1 = Smithing
+|skill1lvl = 33
+|skill1exp = 125
+|tools = Hammer
+|facilities = Anvil
+|mat1 = Iron bar
+|qty1 = 5
+|output1 = Iron platebody
+|output1qty = 1
+}}
+"""
+
+IRON_PLATELEGS_WIKI = """
+{{Infobox Item
+|name = Iron platelegs
+|image = [[File:Iron platelegs.png]]
+|value = 280
+|examine = These look pretty heavy.
+}}
+{{Infobox Bonuses
+|slot = legs
+|dstab = 11
+|dslash = 10
+|dcrush = 8
+}}
+"""
+
+RUNE_SCIMITAR_WIKI = """
+{{Infobox Item
+|name = Rune scimitar
+|image = [[File:Rune scimitar.png]]
+|value = 25600
+|examine = A vicious, curved sword.
+}}
+{{Infobox Bonuses
+|slot = weapon
+|aslash = 45
+|str = 44
+|aspeed = 4
+}}
+{{Recipe
+|name = Rune scimitar
+|skill1 = Smithing
+|skill1lvl = 90
+|skill1exp = 150
+|tools = Hammer
+|facilities = Anvil
+|mat1 = Runite bar
+|qty1 = 2
+|output1 = Rune scimitar
+|output1qty = 1
+}}
+{{Recipe
+|name = Some other item
+|skill1 = Smithing
+|skill1lvl = 99
+|mat1 = Rune scimitar
+|qty1 = 1
+|output1 = Unrelated item
+|output1qty = 1
+}}
+"""
+
+RUNITE_BAR_WIKI = """
+{{Infobox Item
+|name = Runite bar
+|image = [[File:Runite bar.png]]
+|value = 5000
+|examine = It's a bar of runite.
+}}
+"""
+
+
+@pytest.mark.asyncio
+async def test_osrs_11_gear_slots_and_legacy_armor_alias(tmp_path: Path) -> None:
+    from app.agents.manager import AgentManager
+    from app.llm.provider import HeuristicMockLLMProvider
+    from app.persistence.db import PersistedItem
+    from app.protocol import ActionRequest
+    from app.sim.inventory import EQUIP_SLOTS, InventoryState
+
+    helm = map_wikitext_to_item("Iron full helm", IRON_FULL_HELM_WIKI)
+    body = map_wikitext_to_item("Iron platebody", IRON_PLATEBODY_WIKI)
+    legs = map_wikitext_to_item("Iron platelegs", IRON_PLATELEGS_WIKI)
+    scim = map_wikitext_to_item("Rune scimitar", RUNE_SCIMITAR_WIKI)
+
+    assert helm["payload"]["equip_slot"] == "head"
+    assert body["payload"]["equip_slot"] == "body"
+    assert legs["payload"]["equip_slot"] == "legs"
+    assert scim["payload"]["equip_slot"] == "weapon"
+    assert len(EQUIP_SLOTS) == 11
+
+    # Legacy persisted 'armor' slot loads cleanly into 'body'
+    inv = InventoryState.from_persisted(
+        [PersistedItem(entity_id="p_gear", location="equipped", slot_key="armor", item_id="leather_armor", quantity=1)]
+    )
+    assert inv.equipment["body"] == "leather_armor"
+
+    cfg = ServerConfig(
+        map_path=DEFAULT_MAP_PATH,
+        db_path=tmp_path / "osrs_gear.db",
+        llm_provider="mock",
+        initial_agent_count=0,
+    )
+    world_map = WorldMap.from_json_file(cfg.map_path)
+    db = WorldDatabase(cfg.db_path)
+    engine = WorldEngine(cfg, world_map, db, rng_seed=42)
+    await engine.initialize()
+    try:
+        for entry in (helm, body, legs):
+            p = dict(entry["payload"])
+            iid = p.pop("item_id")
+            await engine.admin_upsert_item(iid, p)
+
+        # Spawn an agent entity and equip helm + platebody + platelegs simultaneously
+        manager = AgentManager(engine, llm_provider=HeuristicMockLLMProvider(rng_seed=42), rng_seed=42)
+        await manager.initialize(spawn_initial_if_empty=False)
+        await manager.spawn_arrival_batch(count=1, names=["Galahad"])
+        aid = next(iter(manager.profiles.keys()))
+        player = engine.entities[aid]
+        player.inv.add_item(engine.items, "iron_full_helm", 1)
+        player.inv.add_item(engine.items, "iron_platebody", 1)
+        player.inv.add_item(engine.items, "iron_platelegs", 1)
+
+        for iid, expected_slot in (
+            ("iron_full_helm", "head"),
+            ("iron_platebody", "body"),
+            ("iron_platelegs", "legs"),
+        ):
+            res = engine._handle_equip(
+                player,
+                ActionRequest(request_id=f"eq_{iid}", action="equip", params={"item_id": iid}),
+            )
+            assert res.status == "completed"
+            assert player.inv.equipment[expected_slot] == iid
+
+        # Defense bonus sums across head (7) + body (21) + legs (11) = 39
+        _atk_b, _str_b, def_b, _spd = player.inv.combat_bonuses(engine.items)
+        assert def_b >= 39
+
+        # Legacy unequip with slot="armor" unequips "body"
+        un_res = engine._handle_unequip(
+            player,
+            ActionRequest(request_id="uneq_legacy", action="unequip", params={"slot": "armor"}),
+        )
+        assert un_res.status == "completed"
+        assert player.inv.equipment["body"] is None
+    finally:
+        await engine.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_osrs_import_auto_creates_recipes_and_missing_ingredients(tmp_path: Path) -> None:
+    pages = {
+        "Iron platebody": IRON_PLATEBODY_WIKI,
+        "Rune scimitar": RUNE_SCIMITAR_WIKI,
+        "Runite bar": RUNITE_BAR_WIKI,
+    }
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(".png"):
+            return httpx.Response(200, content=_TINY_PNG, headers={"content-type": "image/png"})
+        action = request.url.params.get("action")
+        if action == "query" and request.url.params.get("prop") == "revisions":
+            title = request.url.params.get("titles", "")
+            if title not in pages:
+                return httpx.Response(200, json={"query": {"pages": [{"title": title, "missing": True}]}})
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": [
+                            {
+                                "title": title,
+                                "revisions": [{"slots": {"main": {"content": pages[title]}}}],
+                            }
+                        ]
+                    }
+                },
+            )
+        if action == "query" and request.url.params.get("prop") == "imageinfo":
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": [
+                            {
+                                "title": request.url.params.get("titles", ""),
+                                "imageinfo": [{"thumburl": "https://oldschool.runescape.wiki/images/mock.png"}],
+                            }
+                        ]
+                    }
+                },
+            )
+        return httpx.Response(404)
+
+    importer = OSRSWikiImporter(cache_dir=tmp_path / "osrs_cache", transport=httpx.MockTransport(_handler))
+    cfg = ServerConfig(
+        map_path=DEFAULT_MAP_PATH,
+        db_path=tmp_path / "osrs_recipes.db",
+        llm_provider="mock",
+        initial_agent_count=0,
+    )
+    world_map = WorldMap.from_json_file(cfg.map_path)
+    db = WorldDatabase(cfg.db_path)
+    engine = WorldEngine(cfg, world_map, db, rng_seed=42)
+    await engine.initialize()
+    try:
+        gm = GameConnectionManager(engine)
+        app = create_observer_app(engine, gm, osrs_importer=importer)
+        client = TestClient(app)
+
+        # 1. Iron platebody -> registers Smithing L33 recipe using existing iron_bar
+        r1 = client.post(
+            "/observer/api/admin/osrs/import",
+            json={"kind": "item", "title": "Iron platebody", "assign_sprite": True, "auto_import_deps": True},
+        )
+        assert r1.status_code == 200
+        d1 = r1.json()
+        assert d1["imported_count"] == 1
+        assert d1["auto_created_recipes_count"] == 1
+        rec_pb = engine.recipes.get("iron_platebody")
+        assert rec_pb is not None
+        assert rec_pb.skill == "smithing"
+        assert rec_pb.req_level == 33
+        assert rec_pb.inputs_dict() == {"iron_bar": 5}
+        assert rec_pb.station_kinds == ("anvil",)
+        assert rec_pb.requires_tool_tag == "hammer"
+
+        # 2. Rune scimitar -> auto-creates missing runite_bar + registers Smithing L90 recipe (ignoring unrelated recipe)
+        assert engine.items.get("runite_bar") is None
+        r2 = client.post(
+            "/observer/api/admin/osrs/import",
+            json={"kind": "item", "title": "Rune scimitar", "assign_sprite": True, "auto_import_deps": True},
+        )
+        assert r2.status_code == 200
+        d2 = r2.json()
+        assert d2["imported_count"] == 1
+        assert d2["auto_created_items_count"] == 1
+        assert d2["auto_created_recipes_count"] == 1
+        assert engine.items.get("runite_bar") is not None
+        assert "runite_bar" in engine.sprite_catalog["items"]
+        rec_scim = engine.recipes.get("rune_scimitar")
+        assert rec_scim is not None
+        assert rec_scim.skill == "smithing"
+        assert rec_scim.req_level == 90
+        assert rec_scim.inputs_dict() == {"runite_bar": 2}
+        assert engine.recipes.get("unrelated_item") is None
+    finally:
+        await engine.shutdown()
+
+

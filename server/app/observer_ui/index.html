@@ -1076,9 +1076,17 @@
                 <label>Equip Slot</label>
                 <select id="forgeItemSlot">
                   <option value="">none (not equippable)</option>
+                  <option value="head">head (helm / hat)</option>
+                  <option value="cape">cape</option>
+                  <option value="neck">neck (amulet)</option>
+                  <option value="ammo">ammo</option>
                   <option value="weapon">weapon</option>
+                  <option value="body">body (platebody / chest)</option>
                   <option value="shield">shield</option>
-                  <option value="armor">armor</option>
+                  <option value="legs">legs (platelegs / skirt)</option>
+                  <option value="hands">hands (gloves)</option>
+                  <option value="feet">feet (boots)</option>
+                  <option value="ring">ring</option>
                 </select>
               </div>
             </div>
@@ -4676,12 +4684,18 @@
           ? `<img src="${data.sprite_data_url}" alt="${esc(p.name || title)}" style="width:40px;height:40px;image-rendering:pixelated;object-fit:contain;background:#1e293b;border:1px solid #334155;border-radius:6px;padding:3px;" />`
           : `<div style="width:40px;height:40px;display:flex;align-items:center;justify-content:center;background:#1e293b;border:1px solid #334155;border-radius:6px;font-size:10px;color:#94a3b8;">No PNG</div>`;
         const statsLine = kind === 'item'
-          ? `ID: <code>${esc(p.item_id)}</code> • Cat: <strong>${esc(p.category)}</strong> • Val: ${p.value}g • Atk +${p.attack_bonus} / Str +${p.strength_bonus} / Def +${p.defense_bonus}${p.heal_amount ? ` • Heal +${p.heal_amount}` : ''}`
+          ? `ID: <code>${esc(p.item_id)}</code> • Cat: <strong>${esc(p.category)}</strong>${p.equip_slot ? ` (${esc(p.equip_slot)})` : ''} • Val: ${p.value}g • Atk +${p.attack_bonus} / Str +${p.strength_bonus} / Def +${p.defense_bonus}${p.heal_amount ? ` • Heal +${p.heal_amount}` : ''}`
           : (kind === 'resource'
               ? `ID: <code>${esc(p.kind)}</code> • Skill: <strong>${esc(p.skill)} L${p.req_level}</strong> • Yields: <code>${esc(p.yield_item)}</code> (+${p.xp} XP)`
               : `ID: <code>${esc(p.type_id)}</code> • HP ${p.max_hp} • Atk ${p.attack_lvl} / Def ${p.defense_lvl} • Max Hit ${p.max_hit} • ${p.aggressive ? 'Aggressive' : 'Passive'}`);
         let extraLine = '';
-        if (kind === 'npc' && Array.isArray(p.drops) && p.drops.length) {
+        if (kind === 'item' && Array.isArray(data.recipes) && data.recipes.length) {
+          const recSummary = data.recipes.map(r => {
+            const mats = Object.entries(r.inputs || {}).map(([k, v]) => `${v}× ${k}`).join(' + ');
+            return `${esc(r.skill)} L${r.req_level}: ${esc(mats)}`;
+          }).join(' | ');
+          extraLine = `<div class="card-sub" style="margin-top:2px;color:#86efac;"><strong>Recipe (${data.recipes.length}):</strong> ${recSummary} (auto-registered on import)</div>`;
+        } else if (kind === 'npc' && Array.isArray(p.drops) && p.drops.length) {
           const dropList = p.drops.map(d => `${esc(d.item_id)} (${Math.round((d.chance || 0) * 100)}%)`).join(', ');
           extraLine = `<div class="card-sub" style="margin-top:2px;color:#fcd34d;"><strong>Drops (${p.drops.length}):</strong> ${dropList}</div>`;
         } else if (kind === 'resource' && data.yield_wiki_title) {
@@ -4731,7 +4745,9 @@
           const item = data.imported[0];
           const autoList = (data.auto_created_items || []).map(x => x.name).join(', ');
           const autoPart = autoList ? ` • Auto-created items: ${autoList}` : '';
-          if (statusEl) statusEl.textContent = `Imported ${item.kind} "${item.name}" (${item.id})${item.sprite_assigned ? ' + PNG sprite' : ''}${autoPart}!`;
+          const recCount = data.auto_created_recipes_count || 0;
+          const recPart = recCount ? ` • Auto-registered ${recCount} recipe(s)` : '';
+          if (statusEl) statusEl.textContent = `Imported ${item.kind} "${item.name}" (${item.id})${item.sprite_assigned ? ' + PNG sprite' : ''}${autoPart}${recPart}!`;
         } else {
           const errMsg = (data.errors && data.errors[0] && data.errors[0].error) || 'Nothing imported';
           if (statusEl) statusEl.textContent = `Import error: ${errMsg}`;
@@ -4763,9 +4779,11 @@
         if (!res.ok) throw new Error(data.detail || 'Batch import failed');
         const names = (data.imported || []).map(x => x.name).join(', ');
         const autoCount = data.auto_created_items_count || 0;
+        const recCount = data.auto_created_recipes_count || 0;
         const autoPart = autoCount ? ` + auto-created ${autoCount} missing item(s)` : '';
+        const recPart = recCount ? ` + ${recCount} recipe(s)` : '';
         const errPart = data.error_count ? ` (${data.error_count} failed)` : '';
-        if (statusEl) statusEl.textContent = `Imported ${data.imported_count} ${kind}(s)${autoPart}${errPart}: ${names || 'none'}`;
+        if (statusEl) statusEl.textContent = `Imported ${data.imported_count} ${kind}(s)${autoPart}${recPart}${errPart}: ${names || 'none'}`;
       } catch (err) {
         if (statusEl) statusEl.textContent = `Batch import error: ${err.message}`;
       }
@@ -4874,7 +4892,8 @@
         `;
       } else if (activeMindTab === 'gear') {
         const eq = ss.equipment || {};
-        const gearHtml = ['weapon', 'shield', 'armor'].map(slot => {
+        const osrsSlots = ['head', 'cape', 'neck', 'ammo', 'weapon', 'body', 'shield', 'legs', 'hands', 'feet', 'ring'];
+        const gearHtml = osrsSlots.map(slot => {
           const iid = eq[slot];
           if (!iid) return `<div class="card-sub">• ${slot}: <span style="opacity:0.55;">Empty</span></div>`;
           const info = catalog[iid] || {};

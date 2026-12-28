@@ -1192,20 +1192,37 @@
       if (activeTab === 'gear') {
         $('drawerTitle').textContent = `Equipment (Atk +${selfState.attack_bonus} · Str +${selfState.strength_bonus} · Def +${selfState.defense_bonus})`;
         const eq = selfState.equipment || {};
-        const slots = Object.keys(eq);
-        body.innerHTML = '<div class="list">' + slots.map((slot) => {
+        const paperdoll = [
+          [null, 'head', null],
+          ['cape', 'neck', 'ammo'],
+          ['weapon', 'body', 'shield'],
+          [null, 'legs', null],
+          ['hands', 'feet', 'ring'],
+        ];
+        const slotLabels = {
+          head: 'Head', cape: 'Cape', neck: 'Neck', ammo: 'Ammo',
+          weapon: 'Weapon', body: 'Body', shield: 'Shield',
+          legs: 'Legs', hands: 'Hands', feet: 'Feet', ring: 'Ring',
+        };
+        const renderCell = (slot) => {
+          if (!slot) return '<div></div>';
           const itemId = eq[slot];
-          const itemName = itemId ? (itemCatalog[itemId]?.name || itemId) : 'Empty';
+          const meta = itemId ? itemCatalog[itemId] : null;
+          const itemName = itemId ? (meta?.name || itemId) : 'Empty';
+          const statBits = [];
+          if (meta?.attack_bonus) statBits.push(`Atk+${meta.attack_bonus}`);
+          if (meta?.strength_bonus) statBits.push(`Str+${meta.strength_bonus}`);
+          if (meta?.defense_bonus) statBits.push(`Def+${meta.defense_bonus}`);
           return `
-            <div class="card">
-              <div class="card-info">
-                <div class="card-name">${esc(slot.toUpperCase())}: ${esc(itemName)}</div>
-              </div>
-              <div class="card-actions">
-                ${itemId ? `<button class="mini-btn" onclick="doUnequip('${esc(slot)}')">Unequip</button>` : ''}
-              </div>
+            <div class="card" style="flex-direction:column;align-items:stretch;gap:4px;padding:7px;${itemId ? 'border-color:rgba(245,158,11,0.55);' : 'opacity:0.7;'}">
+              <div style="font-size:10px;text-transform:uppercase;letter-spacing:0.05em;color:#94a3b8;">${esc(slotLabels[slot] || slot)}</div>
+              <div class="card-name" style="font-size:12px;line-height:1.2;">${esc(itemName)}</div>
+              ${statBits.length ? `<div class="card-sub" style="font-size:10px;color:#93c5fd;">${esc(statBits.join(' '))}</div>` : ''}
+              ${itemId ? `<button class="mini-btn" style="margin-top:2px;width:100%;" onclick="doUnequip('${esc(slot)}')">Unequip</button>` : ''}
             </div>`;
-        }).join('') + '</div>';
+        };
+        body.innerHTML = '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;">' +
+          paperdoll.flat().map(renderCell).join('') + '</div>';
         return;
       }
 

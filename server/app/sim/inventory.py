@@ -10,7 +10,45 @@ from app.protocol import ItemStackView
 
 
 INVENTORY_CAPACITY = 28
-EQUIP_SLOTS: tuple[str, ...] = ("weapon", "shield", "armor")
+EQUIP_SLOTS: tuple[str, ...] = (
+    "head",
+    "cape",
+    "neck",
+    "ammo",
+    "weapon",
+    "body",
+    "shield",
+    "legs",
+    "hands",
+    "feet",
+    "ring",
+)
+
+_EQUIP_SLOT_ALIASES: dict[str, str] = {
+    "armor": "body",
+    "armour": "body",
+    "chest": "body",
+    "torso": "body",
+    "2h": "weapon",
+    "two-handed": "weapon",
+    "helm": "head",
+    "helmet": "head",
+    "hat": "head",
+    "amulet": "neck",
+    "necklace": "neck",
+    "gloves": "hands",
+    "boots": "feet",
+}
+
+
+def normalize_equip_slot(raw: str | None) -> str | None:
+    """Normalize legacy ('armor', '2h') or OSRS slot names into canonical EQUIP_SLOTS."""
+    if not raw:
+        return None
+    s = str(raw).strip().lower()
+    if s in EQUIP_SLOTS:
+        return s
+    return _EQUIP_SLOT_ALIASES.get(s)
 
 
 @dataclass(frozen=True)
@@ -69,7 +107,7 @@ class ItemRegistry:
             name=str(info["name"]),
             category=str(info.get("category", "misc")),
             stackable=bool(info.get("stackable", False)),
-            equip_slot=info.get("equip_slot") or None,
+            equip_slot=normalize_equip_slot(info.get("equip_slot")),
             tool_tags=tuple(info.get("tool_tags", [])),
             tool_tier=int(info.get("tool_tier", 0)),
             attack_bonus=int(info.get("attack_bonus", 0)),
@@ -179,8 +217,9 @@ class InventoryState:
         for item_id, qty in registry.starter_inventory:
             state.add_item(registry, item_id, qty)
         for slot, item_id in registry.starter_equipment.items():
-            if slot in state.equipment and registry.get(item_id) is not None:
-                state.equipment[slot] = item_id
+            norm_slot = normalize_equip_slot(slot)
+            if norm_slot in state.equipment and registry.get(item_id) is not None:
+                state.equipment[norm_slot] = item_id
         return state
 
     @classmethod
@@ -197,8 +236,9 @@ class InventoryState:
                     slot_idx = len(inv_pairs)
                 inv_pairs.append((slot_idx, InventorySlot(item_id=row.item_id, quantity=row.quantity)))
             elif row.location == "equipped":
-                if row.slot_key in state.equipment:
-                    state.equipment[row.slot_key] = row.item_id
+                norm_slot = normalize_equip_slot(row.slot_key)
+                if norm_slot in state.equipment:
+                    state.equipment[norm_slot] = row.item_id
             elif row.location == "bank":
                 state.bank[row.item_id] = state.bank.get(row.item_id, 0) + row.quantity
         inv_pairs.sort(key=lambda pair: pair[0])

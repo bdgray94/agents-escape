@@ -1118,7 +1118,7 @@ class HeuristicMockLLMProvider(BaseLLMProvider):
                         memory_note="Equipped a wooden shield.",
                     )
                 )
-            if iid == "leather_vest" and not equipped.get("armor"):
+            if iid == "leather_vest" and not (equipped.get("body") or equipped.get("armor")):
                 return _attach_speech(
                     AgentDecisionOutput(
                         thought="This leather vest should turn aside stray blows.",

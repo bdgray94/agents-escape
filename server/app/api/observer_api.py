@@ -984,6 +984,7 @@ def create_observer_app(
 
         imported: list[dict[str, Any]] = []
         auto_created_items: list[dict[str, Any]] = []
+        auto_created_recipes: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
         any_item_changed = False
 
@@ -1004,6 +1005,59 @@ def create_observer_app(
                     if body.assign_sprite and sprite_url:
                         await engine.admin_assign_sprite("item", item_id, sprite_url, archetype="osrs_wiki")
                         sprite_assigned = True
+
+                    item_recipes_created: list[dict[str, Any]] = []
+                    if body.auto_import_deps and entry.get("recipes"):
+                        recipe_wiki_map = {
+                            str(d["item_id"]): str(d["wiki_title"])
+                            for d in (entry.get("recipe_wiki_items") or [])
+                        }
+                        for rec in entry.get("recipes") or []:
+                            rec_inputs = dict(rec.get("inputs") or {})
+                            if not rec_inputs:
+                                continue
+                            resolved_inputs: dict[str, int] = {}
+                            for mat_id, qty in rec_inputs.items():
+                                mid = str(mat_id).strip().lower()
+                                if not mid:
+                                    continue
+                                if engine.items.get(mid) is None:
+                                    wtitle = recipe_wiki_map.get(mid, mid.replace("_", " ").title())
+                                    mid = await _ensure_osrs_item_exists(
+                                        mid,
+                                        wtitle,
+                                        assign_sprite=body.assign_sprite,
+                                        fallback_category="resource",
+                                        auto_created_items=auto_created_items,
+                                    )
+                                    any_item_changed = True
+                                resolved_inputs[mid] = resolved_inputs.get(mid, 0) + max(1, int(qty))
+                            if not resolved_inputs:
+                                continue
+                            rec_id = str(rec.get("id") or item_id)
+                            rec_payload = {
+                                "name": rec.get("name") or payload.get("name", item_id),
+                                "skill": rec.get("skill", "crafting"),
+                                "req_level": int(rec.get("req_level", 1)),
+                                "station_kinds": list(rec.get("station_kinds") or []),
+                                "requires_tool_tag": str(rec.get("requires_tool_tag") or ""),
+                                "inputs": resolved_inputs,
+                                "output_item": item_id,
+                                "output_qty": int(rec.get("output_qty", 1)),
+                                "xp": int(rec.get("xp", 20)),
+                            }
+                            saved = await engine.admin_upsert_recipe(rec_id, rec_payload)
+                            rec_summary = {
+                                "id": saved["id"],
+                                "name": rec_payload["name"],
+                                "skill": rec_payload["skill"],
+                                "req_level": rec_payload["req_level"],
+                                "inputs": resolved_inputs,
+                                "output_item": item_id,
+                            }
+                            item_recipes_created.append(rec_summary)
+                            auto_created_recipes.append(rec_summary)
+
                     imported.append(
                         {
                             "kind": "item",
@@ -1012,6 +1066,7 @@ def create_observer_app(
                             "wiki_title": entry.get("wiki_title"),
                             "sprite_assigned": sprite_assigned,
                             "sprite_data_url": sprite_url,
+                            "recipes_created": len(item_recipes_created),
                         }
                     )
                 elif body.kind == "npc":
@@ -1108,15 +1163,17 @@ def create_observer_app(
 
         if any_item_changed:
             await game_manager.resync_all_clients()
-        if imported or auto_created_items:
+        if imported or auto_created_items or auto_created_recipes:
             await hub.broadcast_now()
 
         return {
             "imported_count": len(imported),
             "auto_created_items_count": len(auto_created_items),
+            "auto_created_recipes_count": len(auto_created_recipes),
             "error_count": len(errors),
             "imported": imported,
             "auto_created_items": auto_created_items,
+            "auto_created_recipes": auto_created_recipes,
             "errors": errors,
         }
 

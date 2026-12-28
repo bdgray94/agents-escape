@@ -461,8 +461,10 @@ class EpistemicContextBuilder:
         )[:3]
 
         # 3. Nearest gear & tool upgrades above what the inhabitant currently owns
-        cur_slot_power: dict[str, int] = {"weapon": 0, "shield": 0, "armor": 0}
-        for slot in ("weapon", "shield", "armor"):
+        from app.sim.inventory import EQUIP_SLOTS
+
+        cur_slot_power: dict[str, int] = {slot: 0 for slot in EQUIP_SLOTS}
+        for slot in EQUIP_SLOTS:
             eq_id = agent.inv.equipment.get(slot)
             if eq_id:
                 idef = self.engine.items.get(eq_id)
@@ -523,9 +525,7 @@ class EpistemicContextBuilder:
             agent.max_hp
             + int(skills.get("attack", 1))
             + int(skills.get("defense", 1))
-            + cur_slot_power["weapon"]
-            + cur_slot_power["shield"]
-            + cur_slot_power["armor"]
+            + sum(cur_slot_power.values())
         )
         has_food = any(
             (self.engine.items.get(s.item_id) is not None and int(getattr(self.engine.items.get(s.item_id), "heal_hp", 0)) > 0)
