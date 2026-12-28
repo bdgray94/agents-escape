@@ -1201,6 +1201,30 @@ class AgentManager:
             }
             return None
 
+        # Helpful feedback nudge when buying fails due to not enough coins
+        if code == "INSUFFICIENT_COINS" and action in ("buy", "market_buy"):
+            banked_top = sorted(
+                ((k, v) for k, v in agent.inv.bank.items() if v > 0 and k != "coins"),
+                key=lambda kv: kv[1],
+                reverse=True,
+            )[:3]
+            bank_hint = (
+                f" You also have banked supplies ({', '.join(f'{k} x{v}' for k, v in banked_top)}) you can bank_withdraw and sell."
+                if banked_top
+                else ""
+            )
+            self._last_action_feedback[agent.id] = {
+                "action": action,
+                "status": "rejected",
+                "reason_code": code,
+                "message": (
+                    f"Not enough coins (you have {agent.coins}g)—sell surplus resources from your pack at the shop "
+                    f"using sell (shop_id, item_id, quantity) to earn coins first.{bank_hint}"
+                ),
+                "tick": self.engine.current_tick,
+            }
+            return None
+
         # Trade partner auto-walk when OUT_OF_RANGE
         if code == "OUT_OF_RANGE" and action in ("trade_accept", "trade_offer"):
             partner: SimEntity | None = None

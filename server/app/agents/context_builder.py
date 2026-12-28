@@ -271,6 +271,13 @@ class EpistemicContextBuilder:
             "inventory": inv_views,
             "equipment": dict(agent.inv.equipment),
             "bank_item_count": sum(agent.inv.bank.values()),
+            "bank_items": dict(
+                sorted(
+                    ((k, v) for k, v in agent.inv.bank.items() if v > 0),
+                    key=lambda kv: kv[1],
+                    reverse=True,
+                )[:12]
+            ),
             "skills": skill_levels,
             "my_planted_trees": my_planted,
             "my_structures": my_structures,
@@ -643,6 +650,7 @@ class EpistemicContextBuilder:
             "Barter and conversation are ONLY for fellow residents (visual_role 'inhabitant', can_barter: true) via trade_offer (target_id, offer_item_id, offer_quantity, offer_coins, request_item_id, request_quantity, request_coins) and trade_accept/trade_decline (trade_id). "
             "Whenever pending_trades contains an offer with direction 'incoming', respond promptly unless in immediate combat danger: choose trade_accept (with its trade_id) if you can afford it and want the deal, or trade_decline (with its trade_id) if you cannot afford it or are not interested, and briefly tell them why in speech. "
             "Shopkeepers (visual_role 'shopkeeper') and guards do not speak or accept trade_offer—near a shopkeeper or shop_counter, check nearby_shops and use buy or sell directly (shop_id, item_id, quantity). "
+            "If you want better gear from a shop but lack coins, sell surplus resources (logs, ores, hides, fish) from your pack—or check self.bank_items, withdraw extra stock with bank_withdraw, and sell it at the shop. "
             "To deposit or withdraw at the town bank_chest, use bank_deposit or bank_withdraw (item_id, quantity)—no target_id needed. "
             "Check craftable_now to cook (campfire/furnace), smith (furnace/anvil), or craft (hand/workbench/sawmill_bench) with {recipe, quantity}; saw_plank (sawmill_bench: item_id, quantity); plant (item_id, x, y); check_tree (target_id); place_blueprint (blueprint_id, x, y); build/repair/claim_structure/attack_structure (target_id); store/retrieve (target_id, item_id, quantity — for built storage structures); market_list/market_buy/market_cancel; write_note/read_note. "
             "If you wanted to do something but felt stuck, lacked a tool/item, or could not complete it, briefly note why in blocked_reason (otherwise null). "

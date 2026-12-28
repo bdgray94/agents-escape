@@ -99,6 +99,26 @@ def test_parse_and_map_osrs_item_and_npc() -> None:
     assert np["max_hit"] == 4
     assert np["aggressive"] is True
 
+    # Regression: 'forest' / 'more' in Oak tree intro must NOT trigger 'ore' / mining!
+    from app.sim.osrs_wiki import map_wikitext_to_resource
+
+    oak_wikitext = """
+    {{Infobox Scenery
+    |name = Oak
+    |image = [[File:Oak.png]]
+    |examine = A beautiful old oak.
+    }}
+    An '''Oak tree''' is found in many forests and gives more logs than a regular tree.
+    Cutting it requires level 15 [[Woodcutting]] and grants 37.5 Woodcutting experience.
+    """
+    mapped_oak = map_wikitext_to_resource("Oak tree", oak_wikitext)
+    op = mapped_oak["payload"]
+    assert op["asset_category"] == "tree"
+    assert op["skill"] == "woodcutting"
+    assert op["tool_tag"] == "axe"
+    assert op["req_level"] == 15
+    assert op["yield_item"] == "oak_logs"
+
 
 @pytest.mark.asyncio
 async def test_osrs_wiki_importer_caching_and_observer_api(tmp_path: Path) -> None:
