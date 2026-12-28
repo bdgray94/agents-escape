@@ -375,3 +375,55 @@ async def test_multi_yield_fly_fishing_spot_with_custom_tool_and_bait(tmp_path: 
         await engine.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_observer_hiscores_endpoint_ranks_and_peaks(tmp_path: Path) -> None:
+    from app.sim.skills import xp_for_level
+
+    cfg = ServerConfig(
+        map_path=DEFAULT_MAP_PATH,
+        db_path=tmp_path / "hiscores.db",
+        llm_provider="mock",
+        initial_agent_count=0,
+    )
+    engine = WorldEngine(cfg, WorldMap.from_json_file(cfg.map_path), WorldDatabase(cfg.db_path), rng_seed=42)
+    await engine.initialize()
+    try:
+        manager = AgentManager(engine, llm_provider=HeuristicMockLLMProvider(rng_seed=42), rng_seed=42)
+        await manager.initialize(spawn_initial_if_empty=False)
+        await manager.spawn_arrival_batch(count=2, names=["Maren", "Faye"])
+        by_name = {engine.entities[aid].name: engine.entities[aid] for aid in manager.profiles}
+
+        # Give Maren high Woodcutting (L28) and Faye high Mining (L32)
+        by_name["Maren"].skills.skills["woodcutting"].xp = xp_for_level(28)
+        by_name["Maren"].skills.skills["woodcutting"].level = 28
+        by_name["Faye"].skills.skills["mining"].xp = xp_for_level(32)
+        by_name["Faye"].skills.skills["mining"].level = 32
+
+        gm = GameConnectionManager(engine)
+        app = create_observer_app(engine, gm, agent_manager=manager)
+        client = TestClient(app)
+
+        r_all = client.get("/observer/api/hiscores")
+        assert r_all.status_code == 200
+        d_all = r_all.json()
+        assert d_all["skill"] == "overall"
+        assert len(d_all["entries"]) == 2
+        assert d_all["entries"][0]["name"] == "Faye"
+        assert d_all["entries"][0]["rank"] == 1
+        peaks_by_sk = {p["skill"]: p for p in d_all["skill_peaks"]}
+        assert peaks_by_sk["woodcutting"]["max_level"] == 28
+        assert peaks_by_sk["woodcutting"]["leader"] == "Maren"
+        assert peaks_by_sk["mining"]["max_level"] == 32
+        assert peaks_by_sk["mining"]["leader"] == "Faye"
+
+        r_wc = client.get("/observer/api/hiscores?skill=woodcutting")
+        assert r_wc.status_code == 200
+        d_wc = r_wc.json()
+        assert d_wc["skill"] == "woodcutting"
+        assert d_wc["entries"][0]["name"] == "Maren"
+        assert d_wc["entries"][0]["skills"]["woodcutting"]["level"] == 28
+    finally:
+        await engine.shutdown()
+
+
+

@@ -685,6 +685,77 @@ def create_observer_app(
     async def observer_chronicle() -> dict[str, Any]:
         return {"entries": [c.model_dump() for c in engine.build_chronicle()]}
 
+    @app.get("/observer/api/hiscores")
+    async def observer_hiscores(skill: str = "overall") -> dict[str, Any]:
+        from app.sim.skills import STARTER_SKILLS
+
+        selected = (skill or "overall").strip().lower()
+        skill_names = list(STARTER_SKILLS)
+        if selected != "overall" and selected not in skill_names:
+            selected = "overall"
+
+        rows: list[dict[str, Any]] = []
+        peaks: dict[str, dict[str, Any]] = {
+            sk: {"skill": sk, "max_level": 0, "xp": 0, "leader": "—", "leader_id": None}
+            for sk in skill_names
+        }
+
+        for ent in engine.entities.values():
+            if not ent.is_inhabitant:
+                continue
+            sk_map: dict[str, dict[str, int]] = {}
+            total_lvl = 0
+            total_xp = 0
+            for sk in skill_names:
+                s_obj = ent.skills.skills.get(sk)
+                lvl = int(s_obj.level) if s_obj else 1
+                xp = int(s_obj.xp) if s_obj else 0
+                sk_map[sk] = {"level": lvl, "xp": xp}
+                total_lvl += lvl
+                total_xp += xp
+                p = peaks[sk]
+                if (lvl, xp) > (p["max_level"], p["xp"]):
+                    p["max_level"] = lvl
+                    p["xp"] = xp
+                    p["leader"] = ent.name
+                    p["leader_id"] = ent.id
+
+            rows.append(
+                {
+                    "id": ent.id,
+                    "name": ent.name,
+                    "kind": ent.kind,
+                    "x": ent.x,
+                    "y": ent.y,
+                    "activity": ent.activity,
+                    "coins": ent.coins,
+                    "total_level": total_lvl,
+                    "total_xp": total_xp,
+                    "skills": sk_map,
+                }
+            )
+
+        if selected == "overall":
+            rows.sort(key=lambda r: (-r["total_level"], -r["total_xp"], r["name"].lower()))
+        else:
+            rows.sort(
+                key=lambda r: (
+                    -r["skills"][selected]["level"],
+                    -r["skills"][selected]["xp"],
+                    r["name"].lower(),
+                )
+            )
+        for idx, r in enumerate(rows, start=1):
+            r["rank"] = idx
+
+        return {
+            "skill": selected,
+            "skills": skill_names,
+            "skill_peaks": [peaks[sk] for sk in skill_names],
+            "entries": rows,
+            "tick": engine.current_tick,
+        }
+
     @app.post("/observer/api/pause")
     async def pause_sim() -> dict[str, Any]:
         engine.set_paused(True)
