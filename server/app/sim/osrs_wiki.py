@@ -231,15 +231,36 @@ def map_wikitext_to_item(
 
     value = max(1, min(1_000_000, _extract_first_int(_pick_field(item_box, "value", "high"), default=10)))
 
-    # Equipment slot & combat bonuses
+    # Equipment slot & combat bonuses (full 11-slot OSRS paperdoll)
     raw_slot = clean_wikitext_value(_pick_field(bonus_box, "slot") or "").lower()
-    equip_slot: str | None = None
-    if raw_slot in ("weapon", "2h"):
-        equip_slot = "weapon"
-    elif raw_slot == "shield":
-        equip_slot = "shield"
-    elif raw_slot in ("body", "legs", "head", "cape", "neck", "hands", "feet", "ring", "ammo"):
-        equip_slot = "armor"
+    _OSRS_SLOT_MAP = {
+        "head": "head",
+        "helm": "head",
+        "helmet": "head",
+        "hat": "head",
+        "cape": "cape",
+        "neck": "neck",
+        "amulet": "neck",
+        "necklace": "neck",
+        "ammo": "ammo",
+        "ammunition": "ammo",
+        "weapon": "weapon",
+        "2h": "weapon",
+        "body": "body",
+        "chest": "body",
+        "torso": "body",
+        "armor": "body",
+        "armour": "body",
+        "shield": "shield",
+        "legs": "legs",
+        "hands": "hands",
+        "gloves": "hands",
+        "bracelet": "hands",
+        "feet": "feet",
+        "boots": "feet",
+        "ring": "ring",
+    }
+    equip_slot: str | None = _OSRS_SLOT_MAP.get(raw_slot)
 
     atk_candidates = [
         _extract_first_int(_pick_field(bonus_box, k), 0)
@@ -295,9 +316,9 @@ def map_wikitext_to_item(
     # Category classification
     if tool_tags:
         category = "tool"
-    elif equip_slot == "weapon":
+    elif equip_slot in ("weapon", "ammo"):
         category = "weapon"
-    elif equip_slot in ("shield", "armor"):
+    elif equip_slot in ("head", "cape", "neck", "body", "shield", "legs", "hands", "feet", "ring"):
         category = "armor"
     elif heal_amount > 0:
         category = "food"
@@ -311,6 +332,8 @@ def map_wikitext_to_item(
     image_file = _extract_image_filename(_pick_field(item_box, "image"))
     if not image_file:
         image_file = f"{name}.png"
+
+    recipes, recipe_wiki_items = parse_recipes(wikitext, item_id, name)
 
     payload: dict[str, Any] = {
         "item_id": item_id,
@@ -336,7 +359,265 @@ def map_wikitext_to_item(
         "image_file": image_file,
         "sprite_data_url": sprite_data_url,
         "payload": payload,
+        "recipes": recipes,
+        "recipe_wiki_items": recipe_wiki_items,
     }
+
+
+def _extract_recipe_templates(wikitext: str) -> list[dict[str, str]]:
+    """Extract all {{Recipe|...}} template blocks from MediaWiki wikitext."""
+    templates: list[dict[str, str]] = []
+    idx = 0
+    n = len(wikitext)
+    while idx < n:
+        start = wikitext.find("{{", idx)
+        if start == -1:
+            break
+        depth = 0
+        pos = start
+        end = -1
+        while pos < n - 1:
+            two = wikitext[pos : pos + 2]
+            if two == "{{":
+                depth += 1
+                pos += 2
+            elif two == "}}":
+                depth -= 1
+                pos += 2
+                if depth == 0:
+                    end = pos
+                    break
+            else:
+                pos += 1
+        if end == -1:
+            break
+
+        block = wikitext[start + 2 : end - 2]
+        parts: list[str] = []
+        buf: list[str] = []
+        b_depth = 0
+        sq_depth = 0
+        i = 0
+        blen = len(block)
+        while i < blen:
+            two = block[i : i + 2]
+            if two == "{{":
+                b_depth += 1
+                buf.append(two)
+                i += 2
+            elif two == "}}" and b_depth > 0:
+                b_depth -= 1
+                buf.append(two)
+                i += 2
+            elif two == "[[":
+                sq_depth += 1
+                buf.append(two)
+                i += 2
+            elif two == "]]" and sq_depth > 0:
+                sq_depth -= 1
+                buf.append(two)
+                i += 2
+            elif block[i] == "|" and b_depth == 0 and sq_depth == 0:
+                parts.append("".join(buf))
+                buf = []
+                i += 1
+            else:
+                buf.append(block[i])
+                i += 1
+        parts.append("".join(buf))
+
+        if parts:
+            tpl_name = re.sub(r"\s+", " ", parts[0].strip().lower())
+            if tpl_name == "recipe":
+                fields: dict[str, str] = {}
+                for part in parts[1:]:
+                    if "=" in part:
+                        k, v = part.split("=", 1)
+                        key = k.strip().lower()
+                        if key and key not in fields:
+                            fields[key] = v.strip()
+                if fields:
+                    templates.append(fields)
+        idx = end
+    return templates
+
+
+def parse_recipes(
+    wikitext: str,
+    output_item_id: str,
+    output_name: str,
+    max_recipes: int = 3,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """
+    Parse OSRS Wiki {{Recipe|...}} templates that produce `output_item_id`.
+
+    Returns (recipes, recipe_wiki_items) where each recipe matches RecipeRegistry's
+    schema (id, name, skill, req_level, station_kinds, requires_tool_tag, inputs,
+    output_item, output_qty, xp) and recipe_wiki_items maps each input item_id to
+    its OSRS Wiki page title for auto-importing missing ingredients.
+    """
+    templates = _extract_recipe_templates(wikitext)
+    if not templates:
+        return ([], [])
+
+    recipes: list[dict[str, Any]] = []
+    wiki_items_by_id: dict[str, str] = {}
+    seen_signatures: set[tuple[str, tuple[tuple[str, int], ...]]] = set()
+
+    for fields in templates:
+        if len(recipes) >= max_recipes:
+            break
+
+        # Ensure this recipe actually produces the target item (not a "Used in" recipe)
+        out_raw = clean_wikitext_value(
+            fields.get("output1") or fields.get("output") or fields.get("name") or ""
+        )
+        if not out_raw:
+            continue
+        out_slug = slugify_id(out_raw)
+        if out_slug != output_item_id:
+            continue
+
+        # Parse input materials (mat1/qty1 .. mat8/qty8)
+        inputs: dict[str, int] = {}
+        local_wiki_items: dict[str, str] = {}
+        self_referential = False
+        for i in range(1, 9):
+            mat_raw = fields.get(f"mat{i}")
+            if not mat_raw:
+                continue
+            mat_clean = clean_wikitext_value(mat_raw).strip()
+            if not mat_clean or mat_clean.lower() in ("none", "n/a"):
+                continue
+            mat_id = slugify_id(mat_clean)
+            if not mat_id:
+                continue
+            if mat_id == output_item_id:
+                self_referential = True
+                break
+            qty_raw = fields.get(f"qty{i}") or "1"
+            qty = max(1, min(1000, _extract_first_int(qty_raw, default=1)))
+            inputs[mat_id] = inputs.get(mat_id, 0) + qty
+            local_wiki_items[mat_id] = mat_clean
+
+        if self_referential or not inputs:
+            continue
+
+        # Parse skill, level, XP
+        raw_skill = clean_wikitext_value(
+            fields.get("skill1") or fields.get("skill") or ""
+        ).lower()
+        fac_raw = clean_wikitext_value(
+            fields.get("facilities") or fields.get("facility") or ""
+        ).lower()
+        tools_raw = clean_wikitext_value(
+            fields.get("tools") or fields.get("tool") or ""
+        ).lower()
+
+        if "smith" in raw_skill:
+            skill = "smithing"
+        elif "cook" in raw_skill:
+            skill = "cooking"
+        elif raw_skill:
+            # Crafting, Fletching, Construction, Herblore, Runecraft, etc. -> crafting
+            skill = "crafting"
+        elif "anvil" in fac_raw or "furnace" in fac_raw:
+            skill = "smithing"
+        elif "range" in fac_raw or "fire" in fac_raw:
+            skill = "cooking"
+        else:
+            skill = "crafting"
+
+        req_level = max(
+            1,
+            min(
+                99,
+                _extract_first_int(
+                    fields.get("skill1lvl") or fields.get("level") or fields.get("lvl"),
+                    default=1,
+                ),
+            ),
+        )
+        xp = max(
+            5,
+            min(
+                50000,
+                _extract_first_int(
+                    fields.get("skill1exp") or fields.get("xp") or fields.get("exp"),
+                    default=max(15, req_level * 3),
+                ),
+            ),
+        )
+
+        # Map facilities -> station_kinds
+        station_kinds: list[str] = []
+        if "anvil" in fac_raw:
+            station_kinds.append("anvil")
+        if "furnace" in fac_raw:
+            station_kinds.append("furnace")
+        if "range" in fac_raw or "fire" in fac_raw or "campfire" in fac_raw:
+            if "campfire" not in station_kinds:
+                station_kinds.append("campfire")
+            if "furnace" not in station_kinds:
+                station_kinds.append("furnace")
+        if any(w in fac_raw for w in ("workbench", "sawmill", "loom", "spinning", "pottery")):
+            station_kinds.extend(["workbench", "sawmill_bench"])
+
+        if not station_kinds:
+            if skill == "cooking":
+                station_kinds = ["campfire", "furnace"]
+            elif skill == "smithing":
+                station_kinds = ["furnace"] if output_item_id.endswith("_bar") else ["anvil"]
+
+        # Map tools -> supported tool_tags only
+        requires_tool_tag = ""
+        if "hammer" in tools_raw:
+            requires_tool_tag = "hammer"
+        elif "saw" in tools_raw:
+            requires_tool_tag = "saw"
+        elif skill == "smithing" and "anvil" in station_kinds:
+            requires_tool_tag = "hammer"
+
+        output_qty = max(
+            1,
+            min(
+                100,
+                _extract_first_int(
+                    fields.get("output1qty") or fields.get("outputqty") or "1",
+                    default=1,
+                ),
+            ),
+        )
+
+        sig = (skill, tuple(sorted(inputs.items())))
+        if sig in seen_signatures:
+            continue
+        seen_signatures.add(sig)
+
+        recipe_id = output_item_id if not recipes else f"{output_item_id}_{len(recipes) + 1}"
+        recipe_id = recipe_id[:48].strip("_")
+        recipes.append(
+            {
+                "id": recipe_id,
+                "name": output_name[:64],
+                "skill": skill,
+                "req_level": req_level,
+                "station_kinds": station_kinds,
+                "requires_tool_tag": requires_tool_tag,
+                "inputs": inputs,
+                "output_item": output_item_id,
+                "output_qty": output_qty,
+                "xp": xp,
+            }
+        )
+        for mid, wtitle in local_wiki_items.items():
+            wiki_items_by_id.setdefault(mid, wtitle)
+
+    recipe_wiki_items = [
+        {"item_id": mid, "wiki_title": wtitle}
+        for mid, wtitle in wiki_items_by_id.items()
+    ]
+    return (recipes, recipe_wiki_items)
 
 
 _IGNORED_DROP_PREFIXES: tuple[str, ...] = (
