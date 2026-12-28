@@ -179,7 +179,8 @@ async def test_diagnostics_records_rejections_ignored_trades_blocked_and_autowal
         r_all = client.get("/observer/api/diagnostics?only_issues=true")
         assert r_all.status_code == 200
         payload = r_all.json()
-        assert payload["total_matching"] == 4
+        assert payload["total_matching"] == 3
+        assert payload["total_buffered"] == 4
         assert payload["counts"]["trade_ignored"] == 1
         assert payload["counts"]["auto_walk"] == 1
         assert payload["counts"]["rejected"] == 1

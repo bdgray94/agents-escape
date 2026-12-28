@@ -1088,6 +1088,8 @@ class AgentManager:
         if act_res is not None and act_res.status == "rejected":
             if walk_res is not None:
                 outcome = "auto_walk"
+                fb = self._last_action_feedback.get(agent_id) or {}
+                error_message = str(fb.get("message") or walk_res.message or act_res.message)
             else:
                 outcome = "rejected"
                 self._rejected_action_count += 1
@@ -1115,7 +1117,7 @@ class AgentManager:
             "agent_name": agent.name,
             "wake_reason": reason,
             "outcome": outcome,
-            "is_issue": outcome != "ok",
+            "is_issue": outcome not in ("ok", "auto_walk"),
             "thought": decision.thought,
             "speech": decision.speech,
             "action": decision.action,
@@ -1383,10 +1385,16 @@ class AgentManager:
         for obj in wm.objects_in_range(agent.x, agent.y, INSPECT_MAX_RANGE):
             if obj.kind not in notable_kinds:
                 continue
+            sx, sy = obj.x, obj.y
+            if not wm.is_walkable(sx, sy, entity_id=agent.id):
+                adj = wm.walkable_tiles_in_range(sx, sy, 1)
+                if adj:
+                    best = min(adj, key=lambda pt: wm.chebyshev_distance(agent.x, agent.y, pt[0], pt[1]))
+                    sx, sy = int(best[0]), int(best[1])
             await self.memory.record_discovered_knowledge(
                 agent_id=agent.id,
                 subject_key=f"loc_{obj.kind}",
-                statement=f"Spotted {obj.name} near ({obj.x}, {obj.y}).",
+                statement=f"Spotted {obj.name} near ({sx}, {sy}).",
                 tick=self.engine.current_tick,
             )
 
