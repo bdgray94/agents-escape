@@ -1256,7 +1256,9 @@ class AgentManager:
                     target_kinds = {"workbench", "sawmill_bench"}
         elif code == "NOT_NEAR_SHOP":
             target_kinds = {"shop_counter"}
-        elif code in ("NOT_NEAR_BANK", "OUT_OF_RANGE") and action in ("bank_deposit", "bank_withdraw"):
+        elif code == "NOT_NEAR_BANK" or (
+            code == "OUT_OF_RANGE" and action in ("bank_deposit", "bank_withdraw")
+        ):
             target_kinds = {"bank_chest"}
         else:
             return None
