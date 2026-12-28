@@ -266,6 +266,29 @@ async def test_move_to_blocked_bank_chest_auto_walks_adjacent_and_landmarks_are_
         )
         assert ret_res.status == "completed"
         assert agent.inv.bank.get("logs") == 1
+
+        # 4. Shop stock is visible at sight range (4-12 tiles away) with in_range=False and sell_price
+        shop_objs = [o for o in world_map.objects.values() if o.kind == "shop_counter"]
+        if shop_objs:
+            shop_obj = shop_objs[0]
+            mid_tiles = [
+                pt
+                for pt in world_map.walkable_tiles_in_range(shop_obj.x, shop_obj.y, 8)
+                if 4 <= world_map.chebyshev_distance(shop_obj.x, shop_obj.y, pt[0], pt[1]) <= 8
+            ]
+            if mid_tiles:
+                agent.x, agent.y = mid_tiles[0]
+                ctx_shop, _, _ = await manager.context_builder.build_decision_context(
+                    agent=agent,
+                    profile=manager.profiles[aid],
+                    recent_heard_speech=[],
+                    wake_reason="test_shop_sight",
+                )
+                assert ctx_shop["nearby_shops"], "Shop stock should be visible within sight range"
+                assert ctx_shop["nearby_shops"][0]["in_range"] is False
+                assert ctx_shop["nearby_shops"][0]["buys_any_surplus_item"] is True
+                if ctx_shop["nearby_shops"][0]["stock"]:
+                    assert "sell_price" in ctx_shop["nearby_shops"][0]["stock"][0]
     finally:
         await engine.shutdown()
 
