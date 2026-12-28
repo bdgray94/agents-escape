@@ -763,6 +763,7 @@
     const loadedChunks = new Map();     // "cx,cy" -> { cx, cy, size, terrain_rows }
     const requestedChunks = new Set();  // "cx,cy"
     let securityZones = [];
+    let namedAreas = [];
     let itemCatalog = {};
     let structureCatalog = {};
     let recipeCatalog = {};
@@ -963,6 +964,7 @@
         tileLegend = msg.tile_legend || {};
         terrainRows = msg.terrain_rows || [];
         securityZones = msg.security_zones || [];
+        namedAreas = msg.named_areas || [];
         itemCatalog = msg.item_catalog || {};
         structureCatalog = msg.structure_catalog || {};
         recipeCatalog = msg.recipe_catalog || {};
@@ -1977,6 +1979,22 @@
           : (z.level === 'guarded' ? 'rgba(74,222,128,0.28)' : 'rgba(251,146,60,0.24)');
         ctx.lineWidth = 1.5;
         ctx.strokeRect(x1, y1, zw, zh);
+      }
+
+      // 2.5 Named Map Areas
+      for (const area of namedAreas) {
+        const ax = toSX(area.x + 0.5);
+        const ay = toSY(area.y + 0.5);
+        const r = (area.radius || 14) * tilePx;
+        ctx.save();
+        ctx.font = 'bold 11px ui-sans-serif, system-ui, sans-serif';
+        const label = area.name || area.id;
+        const tw = ctx.measureText(label).width;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.68)';
+        ctx.fillRect(ax - tw / 2 - 5, ay - r + 4, tw + 10, 16);
+        ctx.fillStyle = '#bae6fd';
+        ctx.fillText(label, ax - tw / 2, ay - r + 16);
+        ctx.restore();
       }
 
       // 3. Player planned path

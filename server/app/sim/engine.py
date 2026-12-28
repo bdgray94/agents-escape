@@ -5,7 +5,7 @@ import random
 import re
 import uuid
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
@@ -963,7 +963,16 @@ class WorldEngine:
         self._watchtower_cooldowns: dict[str, int] = {}
         self.sprite_catalog: dict[str, Any] = {"assets": {}, "npcs": {}, "items": {}, "agent_skins": []}
         self.shops: dict[str, dict[str, Any]] = {}
-        self.notice_motd: dict[str, Any] = {"message": "", "author": "Town Crier", "updated_tick": 0}
+        self.notice_motd: dict[str, Any] = {
+            "message": "",
+            "author": "Town Crier",
+            "updated_tick": 0,
+            "urgent": False,
+            "notice_id": 0,
+        }
+        self.named_areas: dict[str, dict[str, Any]] = {}
+        self.world_wishlist: dict[str, dict[str, Any]] = {}
+        self._dirty_wishlist_ids: set[str] = set()
         self.ground_loot: dict[str, GroundLootItem] = {}
         self.inhabitant_stats: dict[str, dict[str, int]] = {}
         self.qc_tracked_items: dict[str, dict[str, Any]] = {}
@@ -1148,6 +1157,31 @@ class WorldEngine:
             self.shops["barnaby_general"] = barnaby
 
         self.notice_motd = await self.db.load_notice_motd()
+
+        loaded_areas = await self.db.load_named_areas()
+        if not loaded_areas:
+            sx, sy = self.world_map.spawn_tile
+            default_area = {
+                "id": "ashbrook_village",
+                "name": "Ashbrook Village",
+                "x": int(sx),
+                "y": int(sy),
+                "radius": 16,
+                "description": "The starting village square, bank sanctuary, and market.",
+            }
+            await self.db.upsert_named_area(
+                default_area["id"],
+                default_area["name"],
+                default_area["x"],
+                default_area["y"],
+                default_area["radius"],
+                default_area["description"],
+            )
+            loaded_areas = [default_area]
+        self.named_areas = {a["id"]: a for a in loaded_areas}
+
+        loaded_wishlist = await self.db.load_wishlist()
+        self.world_wishlist = {w["id"]: w for w in loaded_wishlist}
 
         self.meta, existed = await self.db.load_or_init_meta(
             self.config.time_scale,
@@ -1626,7 +1660,9 @@ class WorldEngine:
                 reason_code="UNSUPPORTED_ACTION",
                 message=f"Unsupported action '{req.action}'.",
             )
-        return handler(actor, req)
+        res = handler(actor, req)
+        self._record_wishlist_from_action_result(actor, req, res)
+        return res
 
     def _handle_stop(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
         self._clear_active_tasks(actor)
@@ -5774,21 +5810,323 @@ class WorldEngine:
             self.shops[sid]["stock"].pop(iid, None)
         return {"deleted": True, "shop_id": sid, "item_id": iid}
 
-    async def admin_set_notice_motd(self, message: str, author: str = "Town Crier") -> dict[str, Any]:
+    async def admin_set_notice_motd(
+        self,
+        message: str,
+        author: str = "Town Crier",
+        urgent: bool = False,
+    ) -> dict[str, Any]:
         clean_msg = message.strip()[:280]
         clean_author = author.strip()[:48] or "Town Crier"
+        prev_id = int(self.notice_motd.get("notice_id", 0) or 0)
+        next_id = (prev_id + 1) if clean_msg else prev_id
+        is_urgent = bool(urgent) and bool(clean_msg)
         self.notice_motd = {
             "message": clean_msg,
             "author": clean_author,
             "updated_tick": self.current_tick,
+            "urgent": is_urgent,
+            "notice_id": next_id,
         }
-        await self.db.upsert_notice_motd(clean_msg, clean_author, self.current_tick)
+        await self.db.upsert_notice_motd(
+            clean_msg,
+            clean_author,
+            self.current_tick,
+            urgent=is_urgent,
+            notice_id=next_id,
+        )
         self._record_event(
             event_type="admin_notice_motd_updated",
-            summary=f"[Admin] Updated Village Notice Board bulletin ({clean_author}): {clean_msg or '(cleared)'}",
+            summary=(
+                f"[Admin] Updated Village Notice Board bulletin ({clean_author}"
+                + (", URGENT" if is_urgent else "")
+                + f"): {clean_msg or '(cleared)'}"
+            ),
             payload={"notice_motd": self.notice_motd, "observer_only": True},
         )
         return {"updated": True, "notice_motd": self.notice_motd}
+
+    # ------------------------------------------------------------------
+    # Named Map Areas (Towns / Regions / Landmarks)
+    # ------------------------------------------------------------------
+    def named_areas_list(self) -> list[dict[str, Any]]:
+        return sorted(self.named_areas.values(), key=lambda a: str(a.get("name", "")).lower())
+
+    def area_at(self, x: int, y: int) -> dict[str, Any] | None:
+        best: dict[str, Any] | None = None
+        best_dist = 10**9
+        for area in self.named_areas.values():
+            dx = abs(int(area["x"]) - x)
+            dy = abs(int(area["y"]) - y)
+            dist = max(dx, dy)
+            if dist <= int(area.get("radius", 14)) and dist < best_dist:
+                best = area
+                best_dist = dist
+        return best
+
+    async def admin_upsert_area(
+        self,
+        area_id: str,
+        name: str,
+        x: int,
+        y: int,
+        radius: int = 14,
+        description: str = "",
+    ) -> dict[str, Any]:
+        slug = re.sub(r"[^a-z0-9_]+", "_", area_id.strip().lower()).strip("_")
+        if len(slug) < 2 or len(slug) > 48:
+            raise ValueError("Area ID must be 2–48 lowercase letters, digits, or underscores.")
+        clean_name = name.strip()[:64]
+        if not clean_name:
+            raise ValueError("Area name is required.")
+        if not self.world_map.in_bounds(x, y):
+            raise ValueError(f"Tile ({x}, {y}) is out of map bounds.")
+        clamped_radius = max(3, min(80, int(radius)))
+        clean_desc = (description or "").strip()[:240]
+        area = {
+            "id": slug,
+            "name": clean_name,
+            "x": int(x),
+            "y": int(y),
+            "radius": clamped_radius,
+            "description": clean_desc,
+        }
+        self.named_areas[slug] = area
+        await self.db.upsert_named_area(slug, clean_name, int(x), int(y), clamped_radius, clean_desc)
+        self._record_event(
+            event_type="admin_upsert_area",
+            x=int(x),
+            y=int(y),
+            summary=f"[Admin] Saved named area '{clean_name}' ({slug}) at ({x}, {y}) r={clamped_radius}.",
+            payload={"area": area, "observer_only": True},
+        )
+        return {"saved": True, "area": area, "named_areas": self.named_areas_list()}
+
+    async def admin_delete_area(self, area_id: str) -> dict[str, Any]:
+        slug = area_id.strip().lower()
+        if slug not in self.named_areas:
+            raise KeyError(f"Named area '{slug}' not found.")
+        removed = self.named_areas.pop(slug)
+        await self.db.delete_named_area(slug)
+        self._record_event(
+            event_type="admin_delete_area",
+            summary=f"[Admin] Removed named area '{removed['name']}' ({slug}).",
+            payload={"area_id": slug, "observer_only": True},
+        )
+        return {"removed": True, "id": slug, "named_areas": self.named_areas_list()}
+
+    # ------------------------------------------------------------------
+    # Relocate Existing World Objects & NPCs
+    # ------------------------------------------------------------------
+    async def admin_relocate_object(self, object_id: str, x: int, y: int) -> dict[str, Any]:
+        """Move an already-placed world object (tree, ore, station, chest, etc.) to a new tile."""
+        obj = self.world_map.get_object(object_id)
+        if obj is None:
+            raise KeyError(f"World object '{object_id}' not found.")
+        if not self.world_map.in_bounds(x, y):
+            raise ValueError(f"Tile ({x}, {y}) is out of map bounds.")
+        old_x, old_y = obj.x, obj.y
+        self.world_map.remove_object(object_id)
+        moved = WorldObject(
+            id=obj.id,
+            kind=obj.kind,
+            name=obj.name,
+            x=int(x),
+            y=int(y),
+            blocks_movement=obj.blocks_movement,
+            interact_range=obj.interact_range,
+            tags=list(obj.tags),
+            description=obj.description,
+            interact_message=obj.interact_message,
+        )
+        self.world_map.add_object(moved)
+        self._dirty_object_ids.add(moved.id)
+        for ent in self.entities.values():
+            if ent.gathering_target_id == object_id or ent.pending_interact_target == object_id:
+                self._clear_active_tasks(ent)
+                ent.activity = "idle"
+        await self.db.upsert_custom_world_object(
+            obj_id=moved.id,
+            kind=moved.kind,
+            name=moved.name,
+            x=moved.x,
+            y=moved.y,
+            blocks_movement=moved.blocks_movement,
+            interact_range=moved.interact_range,
+            tags=list(moved.tags),
+            description=moved.description,
+            interact_message=moved.interact_message,
+            removed=False,
+        )
+        self._record_event(
+            event_type="admin_relocate_object",
+            x=int(x),
+            y=int(y),
+            summary=f"[Admin] Relocated '{moved.name}' ({moved.id}) from ({old_x}, {old_y}) to ({x}, {y}).",
+            payload={"object_id": moved.id, "from": [old_x, old_y], "to": [int(x), int(y)], "observer_only": True},
+        )
+        return {"relocated": True, "object": self._object_view(moved.id).model_dump()}
+
+    async def admin_relocate_entity(self, entity_id: str, x: int, y: int) -> dict[str, Any]:
+        """Move an already-placed NPC/shopkeeper (or entity) to a new tile and update its home anchor."""
+        ent = self.entities.get(entity_id)
+        if ent is None or not ent.is_alive:
+            raise KeyError(f"Entity '{entity_id}' not found.")
+        if not self.world_map.in_bounds(x, y):
+            raise ValueError(f"Tile ({x}, {y}) is out of map bounds.")
+        if not self.world_map.is_walkable(x, y):
+            raise ValueError(f"Tile ({x}, {y}) is not walkable.")
+        old_x, old_y = ent.x, ent.y
+        self._clear_active_tasks(ent)
+        ent.path.clear()
+        ent.x = int(x)
+        ent.y = int(y)
+        ent.prev_x = int(x)
+        ent.prev_y = int(y)
+        ent.activity = "idle"
+        if ent.kind == "npc" and ent.npc_def is not None:
+            ent.npc_def = replace(ent.npc_def, x=int(x), y=int(y))
+            ent.npc_def_customized = True
+        await self.save_checkpoint()
+        self._record_event(
+            event_type="admin_relocate_entity",
+            actor_id=ent.id,
+            x=int(x),
+            y=int(y),
+            summary=f"[Admin] Relocated '{ent.name}' ({ent.id}) from ({old_x}, {old_y}) to ({x}, {y}).",
+            payload={"entity_id": ent.id, "from": [old_x, old_y], "to": [int(x), int(y)], "observer_only": True},
+        )
+        return {
+            "relocated": True,
+            "entity_id": ent.id,
+            "name": ent.name,
+            "x": int(x),
+            "y": int(y),
+        }
+
+    # ------------------------------------------------------------------
+    # Smart World Wish List / Ecosystem Bottleneck Detector
+    # ------------------------------------------------------------------
+    def _record_wishlist_from_action_result(
+        self, actor: SimEntity, req: ActionRequest, res: ActionResult
+    ) -> None:
+        if not actor.is_inhabitant or res.status != "rejected":
+            return
+        code = (res.reason_code or "").upper()
+        category = ""
+        target_key = ""
+        title = ""
+        detail = ""
+
+        if code == "RESOURCE_DEPLETED":
+            oid = str(req.params.get("target_id", ""))
+            obj = self.world_map.get_object(oid)
+            kind = obj.kind if obj else "resource"
+            label = obj.name if obj else kind.replace("_", " ").title()
+            category = "resource_shortage"
+            target_key = kind
+            title = f"More {label} nodes needed"
+            detail = f"Residents keep finding {label} depleted (stumps/empty rocks). Consider placing more {kind} nodes."
+        elif code == "OUT_OF_STOCK":
+            sid = str(req.params.get("shop_id", "barnaby_general")).strip().lower() or "barnaby_general"
+            iid = str(req.params.get("item_id", "")).strip().lower()
+            if not iid:
+                return
+            shop_name = (self.shops.get(sid) or {}).get("name") or sid
+            idef = self.items.get(iid)
+            item_name = idef.name if idef else iid.replace("_", " ").title()
+            category = "shop_stockout"
+            target_key = f"{sid}:{iid}"
+            title = f"Restock {item_name} in {shop_name}"
+            detail = f"Residents tried to buy {item_name} from {shop_name} but it was out of stock."
+        elif code in ("MISSING_STATION", "NO_STATION_NEARBY", "NOT_NEAR_STATION"):
+            recipe_id = str(req.params.get("recipe", req.params.get("recipe_id", ""))).strip().lower()
+            rdef = self.recipes.get(recipe_id) if recipe_id else None
+            st_label = (
+                "/".join(rdef.station_kinds)
+                if (rdef and rdef.station_kinds)
+                else req.action
+            )
+            category = "missing_station"
+            target_key = st_label
+            title = f"Add or make accessible: {st_label}"
+            detail = f"Residents tried '{req.action}' but couldn't reach a required {st_label} station."
+        elif code in ("MISSING_TOOL", "NO_TOOL", "TOOL_REQUIRED"):
+            msg_lower = (res.message or "").lower()
+            tool_key = "tool"
+            for cand in ("pickaxe", "axe", "fishing_net", "hammer", "saw", "tinderbox"):
+                if cand.replace("_", " ") in msg_lower or cand in msg_lower:
+                    tool_key = cand
+                    break
+            category = "missing_tool"
+            target_key = tool_key
+            title = f"Ensure {tool_key.replace('_', ' ')} is available"
+            detail = f"Residents lacked a {tool_key.replace('_', ' ')} needed for gathering or crafting."
+        else:
+            return
+
+        entry_id = f"{category}:{target_key}"
+        existing = self.world_wishlist.get(entry_id)
+        if existing is None:
+            self.world_wishlist[entry_id] = {
+                "id": entry_id,
+                "category": category,
+                "target_key": target_key,
+                "title": title,
+                "detail": detail,
+                "count": 1,
+                "agents": [actor.name],
+                "first_tick": self.current_tick,
+                "last_tick": self.current_tick,
+                "status": "open",
+            }
+        else:
+            existing["count"] = int(existing.get("count", 0)) + 1
+            existing["last_tick"] = self.current_tick
+            existing["status"] = "open"
+            agents = list(existing.get("agents") or [])
+            if actor.name not in agents and len(agents) < 12:
+                agents.append(actor.name)
+            existing["agents"] = agents
+        self._dirty_wishlist_ids.add(entry_id)
+
+    def wishlist_view(self, *, include_single_hits: bool = False) -> list[dict[str, Any]]:
+        """Return deduplicated, high-signal world imbalance & inhabitant wish list items."""
+        entries: list[dict[str, Any]] = []
+        for w in self.world_wishlist.values():
+            if w.get("status") != "open":
+                continue
+            # Always show shop stockouts immediately; show other bottlenecks once hit 2+ times
+            # (or when include_single_hits=True for admin inspection/testing)
+            if include_single_hits or w.get("category") == "shop_stockout" or int(w.get("count", 0)) >= 2:
+                entries.append(dict(w))
+        entries.sort(key=lambda e: (-int(e.get("count", 0)), -int(e.get("last_tick", 0))))
+        return entries[:30]
+
+    async def flush_dirty_wishlist(self) -> None:
+        if not self._dirty_wishlist_ids:
+            return
+        ids = list(self._dirty_wishlist_ids)
+        self._dirty_wishlist_ids.clear()
+        for eid in ids:
+            entry = self.world_wishlist.get(eid)
+            if entry is not None:
+                await self.db.upsert_wishlist_entry(entry)
+
+    async def admin_resolve_wishlist_item(self, entry_id: str) -> dict[str, Any]:
+        entry = self.world_wishlist.get(entry_id)
+        if entry is None:
+            raise KeyError(f"Wish list entry '{entry_id}' not found.")
+        entry["status"] = "resolved"
+        self._dirty_wishlist_ids.discard(entry_id)
+        await self.db.upsert_wishlist_entry(entry)
+        return {"resolved": True, "id": entry_id, "world_wishlist": self.wishlist_view()}
+
+    async def admin_clear_wishlist(self) -> dict[str, Any]:
+        self.world_wishlist.clear()
+        self._dirty_wishlist_ids.clear()
+        await self.db.clear_wishlist()
+        return {"cleared": True, "world_wishlist": []}
 
     # ------------------------------------------------------------------
     # Authoritative 0.6s Tick Loop
@@ -7611,6 +7949,7 @@ class WorldEngine:
                 next_tick_at = loop.time() + tick_seconds
 
     async def save_checkpoint(self) -> None:
+        await self.flush_dirty_wishlist()
         all_skills: list[PersistedSkill] = []
         all_items: list[PersistedItem] = []
         all_stats: list[PersistedStat] = []
@@ -7841,6 +8180,7 @@ class WorldEngine:
             terrain_rows=terrain_rows,
             initial_chunks=initial_chunks,
             security_zones=self.world_map.security_zone_views(),
+            named_areas=self.named_areas_list(),
             item_catalog=self.items.raw_items,
             sprite_catalog=self.sprite_catalog,
             structure_catalog=self.blueprint_registry.raw_blueprints,
@@ -7952,6 +8292,7 @@ class WorldEngine:
             terrain_version=self._terrain_version,
             terrain_rows=self.world_map.terrain_rows if send_terrain else [],
             security_zones=self.world_map.security_zone_views(),
+            named_areas=self.named_areas_list(),
             item_catalog=self.items.raw_items,
             asset_catalog=self.asset_types.raw_assets,
             npc_catalog=self.npc_types.raw_npc_types,
@@ -7959,6 +8300,7 @@ class WorldEngine:
             sprite_catalog=self.sprite_catalog,
             shops=self.shops,
             notice_motd=self.notice_motd,
+            world_wishlist=self.wishlist_view(),
             settlements=[sm.to_view_dict() for sm in self.settlements.values()],
             structure_catalog=self.blueprint_registry.raw_blueprints,
             recipe_catalog=self.recipes.raw_recipes,

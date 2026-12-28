@@ -353,6 +353,7 @@ class WorldInitPayload(BaseModel):
     terrain_rows: list[str] = Field(default_factory=list)
     initial_chunks: list[ChunkPayload] = Field(default_factory=list)
     security_zones: list[SecurityZoneView] = Field(default_factory=list)
+    named_areas: list[dict[str, Any]] = Field(default_factory=list)
     item_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
     sprite_catalog: dict[str, Any] = Field(default_factory=dict)
     structure_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
@@ -397,6 +398,7 @@ class ObserverSnapshotPayload(BaseModel):
     terrain_version: int = 1
     terrain_rows: list[str] = Field(default_factory=list)
     security_zones: list[SecurityZoneView] = Field(default_factory=list)
+    named_areas: list[dict[str, Any]] = Field(default_factory=list)
     item_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
     asset_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
     npc_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
@@ -406,6 +408,7 @@ class ObserverSnapshotPayload(BaseModel):
     recipe_catalog: dict[str, dict[str, Any]] = Field(default_factory=dict)
     shops: dict[str, Any] = Field(default_factory=dict)
     notice_motd: dict[str, Any] = Field(default_factory=dict)
+    world_wishlist: list[dict[str, Any]] = Field(default_factory=list)
     settlements: list[dict[str, Any]] = Field(default_factory=list)
     market_orders: list[dict[str, Any]] = Field(default_factory=list)
     world_notes: list[dict[str, Any]] = Field(default_factory=list)

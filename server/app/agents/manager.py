@@ -503,6 +503,14 @@ class AgentManager:
                         statement=f"Village Notice Board ({author}): {str(motd['message']).strip()}",
                         tick=self.engine.current_tick,
                     )
+                    nid = int(motd.get("notice_id", 0) or 0)
+                    if nid > 0:
+                        await self.memory.record_discovered_knowledge(
+                            agent_id=agent.id,
+                            subject_key=f"read_notice_{nid}",
+                            statement=f"Read notice #{nid} ({author}): {str(motd['message']).strip()[:120]}",
+                            tick=self.engine.current_tick,
+                        )
 
     def _record_pair_utterance(
         self, speaker_id: str, listener_id: str, current_tick: int, message: str
@@ -958,6 +966,32 @@ class AgentManager:
             wake_reason=reason,
             last_action_feedback=self._last_action_feedback.get(agent_id),
         )
+
+        # Mark an urgent village notice as read once delivered so the agent remembers it and isn't pinged again
+        urgent_notice = context.get("unread_urgent_notice")
+        if isinstance(urgent_notice, dict) and int(urgent_notice.get("notice_id", 0) or 0) > 0:
+            nid = int(urgent_notice["notice_id"])
+            n_author = str(urgent_notice.get("author", "Town Crier"))
+            n_msg = str(urgent_notice.get("message", "")).strip()
+            await self.memory.record_discovered_knowledge(
+                agent_id=agent_id,
+                subject_key=f"read_notice_{nid}",
+                statement=f"Read urgent notice #{nid} ({n_author}): {n_msg[:140]}",
+                tick=self.engine.current_tick,
+            )
+            await self.memory.record_discovered_knowledge(
+                agent_id=agent_id,
+                subject_key="village_bulletin",
+                statement=f"Village Notice Board ({n_author}): {n_msg}",
+                tick=self.engine.current_tick,
+            )
+            await self.memory.add_memory(
+                agent_id=agent_id,
+                sim_tick=self.engine.current_tick,
+                summary=f"Heard urgent village notice from {n_author}: {n_msg[:160]}",
+                importance=0.65,
+                valence=0.1,
+            )
 
         t0 = time.perf_counter()
         decision = await self.llm.decide(context, sys_prompt, user_prompt)
@@ -1520,3 +1554,22 @@ class AgentManager:
             "profile": prof,
             **epistemic,
         }
+
+    async def ping_agents_for_urgent_notice(self) -> int:
+        """Wake alive autonomous residents who haven't yet read the active urgent notice."""
+        motd = self.engine.notice_motd or {}
+        notice_id = int(motd.get("notice_id", 0) or 0)
+        if not motd.get("urgent") or notice_id <= 0 or not str(motd.get("message", "")).strip():
+            return 0
+        read_key = f"read_notice_{notice_id}"
+        pinged = 0
+        for aid in list(self.profiles.keys()):
+            ent = self.engine.entities.get(aid)
+            if ent is None or not ent.is_alive:
+                continue
+            knowledge = await self.engine.db.load_agent_knowledge(aid)
+            if any(str(k.get("subject_key", "")) == read_key for k in knowledge):
+                continue
+            self.schedule_wake(aid, P1_TASK_BOUNDARY, f"urgent_village_notice:{notice_id}")
+            pinged += 1
+        return pinged

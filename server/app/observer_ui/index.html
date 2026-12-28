@@ -877,11 +877,25 @@
           <div class="form-row" style="margin-bottom:6px;">
             <input id="motdMessageInput" type="text" maxlength="280" placeholder="e.g. Travelers report rich tin veins east of the river..." style="flex:1;" />
           </div>
-          <div class="form-row" style="justify-content:space-between;">
-            <button id="motdClearBtn" class="small">Clear Bulletin</button>
-            <button id="motdSaveBtn" class="primary">Post to Notice Board</button>
+          <div class="form-row" style="justify-content:space-between; align-items:center; gap:8px;">
+            <label class="check-label" style="margin:0;" title="Pings all residents who have not read this notice yet (once per notice)">
+              <input id="motdUrgentCheck" type="checkbox" />
+              <span>Urgent (Ping Residents)</span>
+            </label>
+            <div style="display:flex; gap:6px;">
+              <button id="motdClearBtn" class="small">Clear</button>
+              <button id="motdSaveBtn" class="primary">Post to Notice Board</button>
+            </div>
           </div>
-          <div id="motdStatus" class="status-msg">Inhabitants only learn this bulletin when they walk up and read the Village Notice Board.</div>
+          <div id="motdStatus" class="status-msg">Normal notices are read when residents visit the board. Urgent notices ring the town bell once per resident.</div>
+        </div>
+        <div class="panel-box" style="margin:8px 8px 0 8px;">
+          <div class="panel-box-header">
+            <span class="panel-box-title">World Wish List &amp; Bottlenecks <span id="wishlistCount" class="badge">0</span></span>
+            <button class="small" onclick="clearWishlist()">Clear All</button>
+          </div>
+          <div class="card-sub" style="margin-bottom:6px;">Auto-detected recurring shortages (depleted resources, shop stockouts, missing stations/tools) reported by residents.</div>
+          <div id="wishlistList" class="list" style="max-height:180px;"></div>
         </div>
         <div class="section grow">
           <h2>Ashbrook Village Notice Board <span id="chronicleCount" class="badge">0</span></h2>
@@ -905,6 +919,8 @@
           <div class="tile-strip-meta">
             <span id="stealthIndicator" class="badge">pick tile</span>
             <span id="selectedObjBadge" class="badge">empty</span>
+            <button id="stripMoveBtn" class="small" style="display:none;" title="Pick up selected asset/NPC and relocate it to another tile">Move</button>
+            <button id="stripCancelMoveBtn" class="small" style="display:none;" title="Cancel relocation">Cancel</button>
             <button id="stripRemoveObjBtn" class="small danger" style="display:none;" title="Remove world object at this tile">Remove</button>
           </div>
         </div>
@@ -1900,6 +1916,46 @@
             </div>
             <div id="terrainPaintStatus" class="status-msg">Pick a tile type and click on the map canvas to paint paths, towns, rivers, or bridges. Changes persist across reboots and snapshots.</div>
           </div>
+
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Named Map Areas &amp; Towns <span id="namedAreasCount" class="badge">0</span></span>
+              <button class="small" onclick="startNewAreaForm()">+ New Area</button>
+            </div>
+            <div class="form-grid" style="margin-bottom:6px;">
+              <div class="form-field">
+                <label>Area ID</label>
+                <input id="areaIdInput" type="text" placeholder="e.g. port_gerrant" />
+              </div>
+              <div class="form-field">
+                <label>Display Name</label>
+                <input id="areaNameInput" type="text" placeholder="e.g. Port Gerrant" />
+              </div>
+            </div>
+            <div class="form-grid-3" style="margin-bottom:6px;">
+              <div class="form-field">
+                <label>Center X</label>
+                <input id="areaXInput" type="number" min="0" value="15" />
+              </div>
+              <div class="form-field">
+                <label>Center Y</label>
+                <input id="areaYInput" type="number" min="0" value="15" />
+              </div>
+              <div class="form-field">
+                <label>Radius (tiles)</label>
+                <input id="areaRadiusInput" type="number" min="3" max="80" value="14" />
+              </div>
+            </div>
+            <div class="form-row" style="margin-bottom:6px;">
+              <input id="areaDescInput" type="text" maxlength="240" placeholder="Short description for residents (e.g. Fishing docks and supply shop)" style="flex:1;" />
+            </div>
+            <div class="form-row" style="justify-content:space-between; gap:6px; margin-bottom:6px;">
+              <button class="small" onclick="fillAreaFromTargetTile()">Use Target Tile</button>
+              <button class="primary small" onclick="saveNamedArea()">Save Area</button>
+            </div>
+            <div id="areaStatus" class="status-msg">Rename Ashbrook Village or define new towns/regions so residents know where they can travel.</div>
+            <div id="namedAreasList" class="list" style="max-height:170px; margin-top:6px;"></div>
+          </div>
         </div>
 
         <!-- ADMIN SUB-TAB 6: SNAPSHOTS & WORLD RESET -->
@@ -2423,6 +2479,29 @@
         ctx.restore();
       }
 
+      // 2.6 Named Map Areas (Towns / Regions)
+      for (const area of (state.named_areas || [])) {
+        const ax = (area.x - camX + 0.5) * tilePx;
+        const ay = (area.y - camY + 0.5) * tilePx;
+        const r = (area.radius || 14) * tilePx;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(125, 211, 252, 0.36)';
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([4, 4]);
+        ctx.strokeRect(ax - r, ay - r, r * 2, r * 2);
+        ctx.setLineDash([]);
+        if (tilePx >= 3) {
+          ctx.font = 'bold 11px ui-sans-serif, system-ui, sans-serif';
+          const label = area.name || area.id;
+          const tw = ctx.measureText(label).width;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+          ctx.fillRect(ax - tw / 2 - 5, ay - r + 4, tw + 10, 16);
+          ctx.fillStyle = '#bae6fd';
+          ctx.fillText(label, ax - tw / 2, ay - r + 16);
+        }
+        ctx.restore();
+      }
+
       // 3. World objects (viewport-culled, supports multi-tile footprints)
       for (const obj of state.objects) {
         if (obj.x < vx0 || obj.x > vx1 || obj.y < vy0 || obj.y > vy1) continue;
@@ -2910,15 +2989,20 @@
     }
 
     // ------------------------------------------------------------------
-    // Target Tile Bar & Object Inspector
+    // Target Tile Bar, Object Inspector & Relocate Workflow
     // ------------------------------------------------------------------
+    let relocatePending = null; // { kind: 'object' | 'entity', id, name }
+
     function updateSelectedTileObjectUI() {
       if (!state) return;
       const x = Number(qcTileX.value);
       const y = Number(qcTileY.value);
       const obj = (state.objects || []).find(o => o.x === x && o.y === y);
+      const ent = (state.entities || []).find(e => e.x === x && e.y === y);
       const badge = $('selectedObjBadge');
       const stripRm = $('stripRemoveObjBtn');
+      const stripMove = $('stripMoveBtn');
+      const stripCancel = $('stripCancelMoveBtn');
       const placeRm = $('removeObjAtTileBtn');
 
       if (obj) {
@@ -2929,6 +3013,13 @@
         stripRm.dataset.objId = obj.id;
         placeRm.disabled = false;
         placeRm.dataset.objId = obj.id;
+      } else if (ent) {
+        badge.textContent = `${ent.name} (${ent.visual_role || ent.kind})`;
+        badge.className = 'badge info';
+        stripRm.style.display = 'none';
+        delete stripRm.dataset.objId;
+        placeRm.disabled = true;
+        delete placeRm.dataset.objId;
       } else {
         badge.textContent = `(${x}, ${y}) empty`;
         badge.className = 'badge';
@@ -2937,7 +3028,77 @@
         placeRm.disabled = true;
         delete placeRm.dataset.objId;
       }
+
+      if (stripMove && stripCancel) {
+        if (relocatePending) {
+          stripMove.style.display = 'inline-flex';
+          stripMove.className = 'small primary';
+          stripMove.textContent = `Move "${relocatePending.name}" Here`;
+          stripCancel.style.display = 'inline-flex';
+        } else if (ent) {
+          stripMove.style.display = 'inline-flex';
+          stripMove.className = 'small';
+          stripMove.textContent = 'Pick Up NPC';
+          stripCancel.style.display = 'none';
+        } else if (obj) {
+          stripMove.style.display = 'inline-flex';
+          stripMove.className = 'small';
+          stripMove.textContent = 'Pick Up';
+          stripCancel.style.display = 'none';
+        } else {
+          stripMove.style.display = 'none';
+          stripCancel.style.display = 'none';
+        }
+      }
     }
+
+    $('stripCancelMoveBtn').addEventListener('click', () => {
+      relocatePending = null;
+      updateSelectedTileObjectUI();
+    });
+
+    $('stripMoveBtn').addEventListener('click', async () => {
+      if (!state) return;
+      const x = Number(qcTileX.value);
+      const y = Number(qcTileY.value);
+      const statusEl = $('objAdminStatus');
+      if (!relocatePending) {
+        const ent = (state.entities || []).find(e => e.x === x && e.y === y);
+        const obj = (state.objects || []).find(o => o.x === x && o.y === y);
+        if (ent) {
+          relocatePending = { kind: 'entity', id: ent.id, name: ent.name };
+        } else if (obj) {
+          relocatePending = { kind: 'object', id: obj.id, name: obj.name };
+        }
+        updateSelectedTileObjectUI();
+        if (statusEl && relocatePending) {
+          statusEl.textContent = `Picked up "${relocatePending.name}". Click a destination tile on the map, then click "Move Here".`;
+          statusEl.className = 'status-msg';
+        }
+        return;
+      }
+      const target = relocatePending;
+      const url = target.kind === 'entity'
+        ? '/observer/api/admin/relocate_entity'
+        : '/observer/api/admin/relocate_object';
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target_id: target.id, x, y }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        relocatePending = null;
+        updateSelectedTileObjectUI();
+        if (statusEl) {
+          statusEl.textContent = `Relocated "${target.name}" to (${x}, ${y})!`;
+          statusEl.className = 'status-msg ok';
+        }
+      } else if (statusEl) {
+        statusEl.textContent = data.detail || 'Could not relocate target.';
+        statusEl.className = 'status-msg err';
+      }
+    });
 
     async function removeObjectById(objId) {
       if (!objId) return;
@@ -4313,30 +4474,110 @@
 
     $('motdSaveBtn').addEventListener('click', async () => {
       const st = $('motdStatus');
+      const urgent = !!($('motdUrgentCheck') && $('motdUrgentCheck').checked);
       const res = await fetch('/observer/api/admin/notice_board', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           author: $('motdAuthorInput').value.trim() || 'Town Crier',
           message: $('motdMessageInput').value.trim(),
+          urgent,
         }),
       });
+      const data = await res.json();
       if (res.ok) {
-        st.textContent = 'Posted bulletin to the Village Notice Board!';
+        const pingNote = urgent ? ` Pinged ${data.pinged_agents || 0} resident(s)!` : '';
+        st.textContent = `Posted bulletin to the Village Notice Board!${pingNote}`;
         st.className = 'status-msg ok';
       }
     });
 
     $('motdClearBtn').addEventListener('click', async () => {
       $('motdMessageInput').value = '';
+      if ($('motdUrgentCheck')) $('motdUrgentCheck').checked = false;
       await fetch('/observer/api/admin/notice_board', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ author: $('motdAuthorInput').value.trim() || 'Town Crier', message: '' }),
+        body: JSON.stringify({ author: $('motdAuthorInput').value.trim() || 'Town Crier', message: '', urgent: false }),
       });
       $('motdStatus').textContent = 'Cleared Village Notice Board bulletin.';
       $('motdStatus').className = 'status-msg';
     });
+
+    window.startNewAreaForm = () => {
+      $('areaIdInput').value = '';
+      $('areaNameInput').value = '';
+      $('areaDescInput').value = '';
+      fillAreaFromTargetTile();
+      $('areaNameInput').focus();
+    };
+
+    window.fillAreaFromTargetTile = () => {
+      $('areaXInput').value = String(parseInt(qcTileX.value, 10) || 0);
+      $('areaYInput').value = String(parseInt(qcTileY.value, 10) || 0);
+    };
+
+    window.editNamedArea = (areaId) => {
+      const area = (state && state.named_areas || []).find(a => a.id === areaId);
+      if (!area) return;
+      $('areaIdInput').value = area.id;
+      $('areaNameInput').value = area.name;
+      $('areaXInput').value = String(area.x);
+      $('areaYInput').value = String(area.y);
+      $('areaRadiusInput').value = String(area.radius || 14);
+      $('areaDescInput').value = area.description || '';
+    };
+
+    window.saveNamedArea = async () => {
+      const st = $('areaStatus');
+      const name = ($('areaNameInput').value || '').trim();
+      let areaId = ($('areaIdInput').value || '').trim().toLowerCase();
+      if (!areaId && name) {
+        areaId = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+        $('areaIdInput').value = areaId;
+      }
+      if (!areaId || !name) {
+        if (st) { st.textContent = 'Enter an Area Name (and ID) first.'; st.className = 'status-msg err'; }
+        return;
+      }
+      const res = await fetch('/observer/api/admin/areas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          area_id: areaId,
+          name,
+          x: parseInt($('areaXInput').value, 10) || 0,
+          y: parseInt($('areaYInput').value, 10) || 0,
+          radius: parseInt($('areaRadiusInput').value, 10) || 14,
+          description: ($('areaDescInput').value || '').trim(),
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && st) {
+        st.textContent = `Saved area "${data.area.name}" (${data.area.id}) at (${data.area.x}, ${data.area.y})!`;
+        st.className = 'status-msg ok';
+      } else if (st) {
+        st.textContent = data.detail || 'Could not save area.';
+        st.className = 'status-msg err';
+      }
+    };
+
+    window.deleteNamedArea = async (areaId) => {
+      const st = $('areaStatus');
+      const res = await fetch(`/observer/api/admin/areas/${encodeURIComponent(areaId)}`, { method: 'DELETE' });
+      if (res.ok && st) {
+        st.textContent = `Removed area "${areaId}".`;
+        st.className = 'status-msg';
+      }
+    };
+
+    window.resolveWishlistItem = async (entryId) => {
+      await fetch(`/observer/api/admin/wishlist/${encodeURIComponent(entryId)}/resolve`, { method: 'POST' });
+    };
+
+    window.clearWishlist = async () => {
+      await fetch('/observer/api/admin/wishlist', { method: 'DELETE' });
+    };
 
     function syncStage4b5Panels() {
       if (!state) return;
@@ -4344,7 +4585,49 @@
       const motd = state.notice_motd || {};
       const previewEl = $('motdCurrentPreview');
       if (previewEl) {
-        previewEl.textContent = motd.message ? `${motd.author || 'Town Crier'}: "${motd.message}"` : '(No active bulletin)';
+        const urgentBadge = motd.urgent ? '[URGENT] ' : '';
+        previewEl.textContent = motd.message ? `${urgentBadge}${motd.author || 'Town Crier'}: "${motd.message}"` : '(No active bulletin)';
+      }
+
+      // 1b. World Wish List & Bottlenecks
+      const wishlist = state.world_wishlist || [];
+      if ($('wishlistCount')) $('wishlistCount').textContent = String(wishlist.length);
+      if ($('wishlistList')) {
+        $('wishlistList').innerHTML = wishlist.length === 0
+          ? '<div class="card"><div class="card-sub">No recurring shortages or bottlenecks reported yet.</div></div>'
+          : wishlist.map(w => {
+              const who = (w.agents || []).slice(0, 4).join(', ');
+              return `
+                <div class="card">
+                  <div class="card-top">
+                    <span class="card-name">${esc(w.title)} <span class="badge">${w.count}×</span></span>
+                    <button class="small" onclick="resolveWishlistItem('${esc(w.id)}')">Resolve</button>
+                  </div>
+                  <div class="card-sub">${esc(w.detail)}</div>
+                  ${who ? `<div class="card-sub" style="color:#93c5fd;">Reported by: ${esc(who)}</div>` : ''}
+                </div>
+              `;
+            }).join('');
+      }
+
+      // 1c. Named Map Areas list
+      const areas = state.named_areas || [];
+      if ($('namedAreasCount')) $('namedAreasCount').textContent = String(areas.length);
+      if ($('namedAreasList')) {
+        $('namedAreasList').innerHTML = areas.length === 0
+          ? '<div class="card"><div class="card-sub">No named areas defined yet.</div></div>'
+          : areas.map(a => `
+              <div class="card">
+                <div class="card-top">
+                  <span class="card-name">${esc(a.name)} <span class="badge">(${a.x}, ${a.y}) r${a.radius}</span></span>
+                  <div class="card-actions">
+                    <button class="small" onclick="editNamedArea('${esc(a.id)}')">Edit</button>
+                    <button class="small danger" onclick="deleteNamedArea('${esc(a.id)}')">Del</button>
+                  </div>
+                </div>
+                ${a.description ? `<div class="card-sub">${esc(a.description)}</div>` : ''}
+              </div>
+            `).join('');
       }
 
       // 2. Shopkeeper Stock list & Shop Selector dropdown

@@ -308,6 +308,22 @@ class UpsertShopStockPayload(BaseModel):
 class SetNoticeMotdPayload(BaseModel):
     message: str = Field(default="", max_length=280)
     author: str = Field(default="Town Crier", max_length=48)
+    urgent: bool = False
+
+
+class UpsertAreaPayload(BaseModel):
+    area_id: str = Field(min_length=2, max_length=48)
+    name: str = Field(min_length=1, max_length=64)
+    x: int
+    y: int
+    radius: int = Field(default=14, ge=3, le=80)
+    description: str = Field(default="", max_length=240)
+
+
+class RelocateTargetPayload(BaseModel):
+    target_id: str = Field(min_length=1, max_length=64)
+    x: int
+    y: int
 
 
 class ObserverHub:
@@ -570,7 +586,90 @@ def create_observer_app(
 
     @app.post("/observer/api/admin/notice_board")
     async def admin_set_notice_board(body: SetNoticeMotdPayload) -> dict[str, Any]:
-        res = await engine.admin_set_notice_motd(message=body.message, author=body.author)
+        res = await engine.admin_set_notice_motd(
+            message=body.message,
+            author=body.author,
+            urgent=body.urgent,
+        )
+        pinged = 0
+        if body.urgent and agent_manager is not None:
+            pinged = await agent_manager.ping_agents_for_urgent_notice()
+        res["pinged_agents"] = pinged
+        await hub.broadcast_now()
+        return res
+
+    @app.get("/observer/api/admin/areas")
+    async def admin_list_areas() -> dict[str, Any]:
+        return {"named_areas": engine.named_areas_list()}
+
+    @app.post("/observer/api/admin/areas")
+    async def admin_upsert_area(body: UpsertAreaPayload) -> dict[str, Any]:
+        try:
+            res = await engine.admin_upsert_area(
+                area_id=body.area_id,
+                name=body.name,
+                x=body.x,
+                y=body.y,
+                radius=body.radius,
+                description=body.description,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await game_manager.resync_all_clients()
+        await hub.broadcast_now()
+        return res
+
+    @app.delete("/observer/api/admin/areas/{area_id}")
+    async def admin_delete_area(area_id: str) -> dict[str, Any]:
+        try:
+            res = await engine.admin_delete_area(area_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        await game_manager.resync_all_clients()
+        await hub.broadcast_now()
+        return res
+
+    @app.post("/observer/api/admin/relocate_object")
+    async def admin_relocate_object(body: RelocateTargetPayload) -> dict[str, Any]:
+        try:
+            res = await engine.admin_relocate_object(body.target_id, body.x, body.y)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await game_manager.resync_all_clients()
+        await hub.broadcast_now()
+        return res
+
+    @app.post("/observer/api/admin/relocate_entity")
+    async def admin_relocate_entity(body: RelocateTargetPayload) -> dict[str, Any]:
+        try:
+            res = await engine.admin_relocate_entity(body.target_id, body.x, body.y)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await game_manager.resync_all_clients()
+        await hub.broadcast_now()
+        return res
+
+    @app.get("/observer/api/admin/wishlist")
+    async def admin_list_wishlist(include_single: bool = False) -> dict[str, Any]:
+        await engine.flush_dirty_wishlist()
+        return {"world_wishlist": engine.wishlist_view(include_single_hits=include_single)}
+
+    @app.post("/observer/api/admin/wishlist/{entry_id:path}/resolve")
+    async def admin_resolve_wishlist(entry_id: str) -> dict[str, Any]:
+        try:
+            res = await engine.admin_resolve_wishlist_item(entry_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        await hub.broadcast_now()
+        return res
+
+    @app.delete("/observer/api/admin/wishlist")
+    async def admin_clear_wishlist() -> dict[str, Any]:
+        res = await engine.admin_clear_wishlist()
         await hub.broadcast_now()
         return res
 
