@@ -369,3 +369,71 @@ async def test_clamped_sell_and_crafting_and_banked_item_auto_walk(tmp_path: Pat
         await engine.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_gather_smart_target_resolution_and_full_bag_nudge(tmp_path: Path) -> None:
+    from app.llm.provider import HeuristicMockLLMProvider
+
+    cfg = ServerConfig(
+        map_path=DEFAULT_MAP_PATH,
+        db_path=tmp_path / "gather_smart.db",
+        llm_provider="mock",
+        initial_agent_count=0,
+    )
+    world_map = WorldMap.from_json_file(cfg.map_path)
+    db = WorldDatabase(cfg.db_path)
+    engine = WorldEngine(cfg, world_map, db, rng_seed=42)
+    await engine.initialize()
+    try:
+        manager = AgentManager(engine, llm_provider=HeuristicMockLLMProvider(rng_seed=42), rng_seed=42)
+        await manager.initialize(spawn_initial_if_empty=False)
+        await manager.spawn_arrival_batch(count=1, names=["Faye"])
+        aid = next(iter(manager.profiles.keys()))
+        agent = engine.entities[aid]
+
+        # Ensure Faye has a bronze_pickaxe and stand next to a copper_rock
+        if not agent.inv.has_tool_tag(engine.items, "pickaxe"):
+            agent.inv.add_item(engine.items, "bronze_pickaxe", 1)
+        copper_obj = next(o for o in engine.world_map.objects.values() if o.kind == "copper_rock")
+        adj = engine.world_map.walkable_tiles_in_range(copper_obj.x, copper_obj.y, 1)
+        assert adj
+        agent.x, agent.y = adj[0]
+
+        # 1. Passing item_id="copper_rocks" (no target_id) smart-resolves to the visible copper_rock
+        res1 = engine.submit_action(
+            aid,
+            ActionRequest(
+                request_id="g_item_id",
+                action="gather",
+                params={"item_id": "copper_rocks", "quantity": 1, "auto_approach": True},
+            ),
+        )
+        assert res1.status in ("accepted", "completed")
+
+        # 2. Passing generic target_id="rock" smart-resolves to a visible mineable rock
+        engine._clear_active_tasks(agent)
+        res2 = engine.submit_action(
+            aid,
+            ActionRequest(
+                request_id="g_generic_rock",
+                action="gather",
+                params={"target_id": "rock", "auto_approach": True},
+            ),
+        )
+        assert res2.status in ("accepted", "completed")
+
+        # 3. When inventory is completely full (28/28), progression_horizon nudges to bank/sell/craft
+        while agent.inv.free_slots() > 0:
+            agent.inv.add_item(engine.items, "logs", 1)
+        ctx, _, _ = await manager.context_builder.build_decision_context(
+            agent=agent,
+            profile=manager.profiles[aid],
+            recent_heard_speech=[],
+            wake_reason="test_full_bag",
+        )
+        nudge = ctx["progression_horizon"]["suggested_next_step"].lower()
+        assert "full" in nudge and ("bank" in nudge or "sell" in nudge)
+    finally:
+        await engine.shutdown()
+
+
+

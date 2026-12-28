@@ -2138,17 +2138,82 @@ class WorldEngine:
             return None, "INVENTORY_FULL", "Your inventory is full."
         return res_def, None, ""
 
+    def _resolve_visible_gather_target(
+        self, actor: SimEntity, raw_target: str, max_range: int = 14
+    ) -> str | None:
+        """Resolve a resource kind, yield item, or generic keyword (e.g. 'copper_rocks', 'rock') to the nearest visible gatherable node."""
+        needle = raw_target.strip().lower().replace(" ", "_")
+        needle_plain = raw_target.strip().lower().replace("_", " ")
+        needle_sing = needle.rstrip("s") if len(needle) > 3 else needle
+        if not needle:
+            return None
+
+        best: tuple[int, int, str] | None = None
+        for obj in self.world_map.objects.values():
+            res_def = self.resource_types.get(obj.kind)
+            if res_def is None:
+                continue
+            dist = self.world_map.chebyshev_distance(actor.x, actor.y, obj.x, obj.y)
+            if dist > max_range:
+                continue
+            rstate = self.resource_states.get(obj.id)
+            if rstate is not None and rstate.depleted:
+                continue
+            if actor.skills.level(res_def.skill) < res_def.req_level:
+                continue
+
+            kind_l = obj.kind.lower()
+            kind_sing = kind_l.rstrip("s") if len(kind_l) > 3 else kind_l
+            name_l = obj.name.lower()
+            yield_l = (res_def.yield_item or "").lower()
+
+            if kind_l == needle or kind_sing == needle_sing or yield_l == needle:
+                priority = 0
+            elif needle in kind_l or needle_plain in name_l or (needle_sing and needle_sing in kind_l):
+                priority = 1
+            else:
+                continue
+
+            cand = (priority, dist, obj.id)
+            if best is None or cand < best:
+                best = cand
+        return best[2] if best is not None else None
+
     def _handle_gather(self, actor: SimEntity, req: ActionRequest) -> ActionResult:
-        target_id = str(req.params.get("target_id", ""))
-        if not target_id:
+        raw_target = str(
+            req.params.get("target_id")
+            or req.params.get("object_id")
+            or req.params.get("resource")
+            or req.params.get("item_id")
+            or ""
+        ).strip()
+        if not raw_target:
             return ActionResult(
                 request_id=req.request_id,
                 actor_id=actor.id,
                 tick_resolved=self.current_tick,
                 status="rejected",
                 reason_code="INVALID_PARAMS",
-                message="gather requires 'target_id'.",
+                message="gather requires 'target_id' (pass an exact 'id' from visible_objects).",
             )
+
+        target_id = raw_target
+        if self.world_map.get_object(target_id) is None:
+            resolved = self._resolve_visible_gather_target(actor, raw_target)
+            if resolved is not None:
+                target_id = resolved
+            else:
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="TARGET_NOT_FOUND",
+                    message=(
+                        f"No gatherable '{raw_target}' found nearby — use move_to to explore, "
+                        "or pass an exact 'id' from visible_objects."
+                    ),
+                )
 
         res_def, err_code, err_msg = self._validate_gather_requirements(actor, target_id)
         if err_code is not None or res_def is None:

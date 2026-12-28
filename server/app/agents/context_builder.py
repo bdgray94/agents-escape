@@ -593,7 +593,12 @@ class EpistemicContextBuilder:
                 aspirational_foes.append(fname)
 
         # 5. Concrete 1-sentence progression nudge
-        if not has_food and suitable_foes:
+        if agent.inv.free_slots() == 0:
+            suggested = (
+                "Your inventory is completely full (28/28) — deposit items at the Bank Chest, "
+                "sell surplus items at a shop, or craft/cook materials to free bag space before gathering more."
+            )
+        elif not has_food and suitable_foes:
             suggested = (
                 f"Gather and cook food before pushing combat, then train against {suitable_foes[0]} "
                 "or gather resources toward your next skill unlock."
