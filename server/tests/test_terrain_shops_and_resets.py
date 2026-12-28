@@ -72,6 +72,11 @@ async def test_terrain_painter_shopkeeper_snapshot_cap_and_world_resets(tmp_path
         assert keeper_ent.visual_role == "shopkeeper"
         assert keeper_ent.npc_def is not None
         assert "fishing_supplies" in keeper_ent.npc_def.description
+        assert keeper_ent.to_public_view().shop_id == "fishing_supplies"
+        assert keeper_ent.to_observer_view().shop_id == "fishing_supplies"
+        barnaby_ents = [e for e in engine.entities.values() if e.visual_role == "shopkeeper" and e.id != keeper_ent.id]
+        if barnaby_ents:
+            assert barnaby_ents[0].to_public_view().shop_id == "barnaby_general"
 
         # Add stock to the new shop so it persists in shop_stock
         r_stock = client.post(

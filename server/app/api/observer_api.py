@@ -520,12 +520,14 @@ def create_observer_app(
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await game_manager.resync_all_clients()
         await hub.broadcast_now()
         return res
 
     @app.delete("/observer/api/admin/shops/{shop_id}/stock/{item_id}")
     async def admin_delete_shop_stock(shop_id: str, item_id: str) -> dict[str, Any]:
         res = await engine.admin_delete_shop_stock(shop_id, item_id)
+        await game_manager.resync_all_clients()
         await hub.broadcast_now()
         return res
 
@@ -541,6 +543,7 @@ def create_observer_app(
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await game_manager.resync_all_clients()
         await hub.broadcast_now()
         return res
 

@@ -780,6 +780,7 @@
     const logEntries = [];
     let activeTab = null;
     let craftFilter = 'all';            // 'all' | 'cooking' | 'smithing' | 'crafting' | 'build' | station_kind
+    let activeShopId = null;            // currently opened shop_id in Shop drawer
     let tradeTargetId = '';
     const tradeFormState = { offItem: '', offQty: '1', offCoins: '0', reqItem: '', reqQty: '1', reqCoins: '0' };
     let lastTradeFormSig = '';
@@ -1249,15 +1250,39 @@
 
       if (activeTab === 'shop') {
         const shopIds = Object.keys(shopsCatalog);
-        const shopId = shopIds[0] || 'barnaby_general';
+        let nearestSid = null;
+        if (selfState) {
+          let bestDist = 7;
+          for (const ent of entitiesById.values()) {
+            if (ent.visual_role !== 'shopkeeper') continue;
+            const d = Math.max(Math.abs(ent.x - selfState.x), Math.abs(ent.y - selfState.y));
+            if (d < bestDist && ent.shop_id && shopsCatalog[ent.shop_id]) {
+              bestDist = d;
+              nearestSid = ent.shop_id;
+            }
+          }
+        }
+        const shopId = (activeShopId && shopsCatalog[activeShopId])
+          ? activeShopId
+          : (nearestSid || (shopsCatalog['barnaby_general'] ? 'barnaby_general' : shopIds[0]) || 'barnaby_general');
+        activeShopId = shopId;
         const shop = shopsCatalog[shopId] || { name: "Barnaby's General Store", stock: {} };
         $('drawerTitle').textContent = `${shop.name || 'Village Shop'} (${selfState.coins}g)`;
         const stockEntries = Object.entries(shop.stock || {});
         const inv = (selfState.inventory || []).filter((it) => it.item_id !== 'coins');
-        let html = '<div class="card-sub" style="margin-bottom:6px;">Stand near Barnaby or the Shop Counter (within 3 tiles) to buy or sell.</div>';
+        let html = '';
+        if (shopIds.length > 1) {
+          html += '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px;">' +
+            shopIds.map((sid) => {
+              const sname = shopsCatalog[sid]?.name || sid;
+              const isAct = sid === shopId;
+              return `<button class="mini-btn ${isAct ? 'primary' : ''}" onclick="selectActiveShop('${esc(sid)}')">${esc(sname)}</button>`;
+            }).join('') + '</div>';
+        }
+        html += '<div class="card-sub" style="margin-bottom:6px;">Stand near a shopkeeper or shop counter (within 3 tiles) to buy or sell.</div>';
         html += '<div class="section-hdr">Shop Stock (Buy)</div>';
         if (!stockEntries.length) {
-          html += '<div class="card-sub">Shop stock unavailable. Tap the Shop Counter to check stock.</div>';
+          html += '<div class="card-sub">No items are currently stocked in this shop.</div>';
         } else {
           html += '<div class="list">' + stockEntries.map(([iid, entry]) => {
             const name = itemCatalog[iid]?.name || iid;
@@ -1479,6 +1504,7 @@
     }
 
     function openTab(tab) {
+      if (tab !== 'shop') activeShopId = null;
       activeTab = tab;
       $('drawer').classList.add('open');
       document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
@@ -1497,6 +1523,10 @@
     window.doUnequip = (slot) => sendAction('unequip', { slot });
     window.doBankDeposit = (itemId, qty) => sendAction('bank_deposit', { item_id: itemId, quantity: qty });
     window.doBankWithdraw = (itemId, qty) => sendAction('bank_withdraw', { item_id: itemId, quantity: qty });
+    window.selectActiveShop = (shopId) => {
+      activeShopId = shopId;
+      renderDrawer();
+    };
     window.doShopBuy = (shopId, itemId, qty) => sendAction('buy', { shop_id: shopId, item_id: itemId, quantity: qty });
     window.doShopSell = (shopId, itemId, qty) => sendAction('sell', { shop_id: shopId, item_id: itemId, quantity: qty });
     window.doCraftRecipe = (act, recipeId, qty) => sendAction(act, { recipe: recipeId, quantity: qty });
@@ -1724,6 +1754,7 @@
           actions.push({
             label: 'Open Shop',
             onClick: () => {
+              activeShopId = entity.shop_id || 'barnaby_general';
               sendAction('move_to', { x: tx, y: ty });
               openTab('shop');
             },
