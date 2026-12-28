@@ -970,6 +970,28 @@
             <div id="objAdminStatus" class="status-msg">Click any map tile to place a permanent ore/tree/structure or remove an existing object.</div>
           </div>
 
+          <!-- Bulk Replace World Assets (swap legacy assets like tin_rock -> tin_rocks across the whole map) -->
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Bulk Replace World Assets</span>
+              <span class="badge info">Map-Wide</span>
+            </div>
+            <div class="form-grid" style="margin-bottom:6px;">
+              <div class="form-field span-2">
+                <label>Replace All Placed (Currently on Map)</label>
+                <select id="replaceOldKindSelect"></select>
+              </div>
+              <div class="form-field span-2">
+                <label>With New Asset (From Library / OSRS Wiki)</label>
+                <select id="replaceNewKindSelect"></select>
+              </div>
+            </div>
+            <div class="form-row" style="justify-content:flex-end;">
+              <button class="primary" onclick="bulkReplaceWorldAssets()">Replace All on Map</button>
+            </div>
+            <div id="replaceAssetsStatus" class="status-msg">Swap every placed instance of an old asset (e.g. tin_rock, pine_tree) with a newer asset in-place without deleting.</div>
+          </div>
+
           <!-- Place Unclaimed Construction Structure (Claimable by any inhabitant) -->
           <div class="panel-box">
             <div class="panel-box-header">
@@ -2848,6 +2870,9 @@
         `).join('');
 
       populateSelectPreservingValue($('addObjKind'), groupedHtml);
+      if ($('replaceNewKindSelect')) {
+        populateSelectPreservingValue($('replaceNewKindSelect'), groupedHtml);
+      }
       renderAssetCatalogList();
     }
 
@@ -4579,8 +4604,59 @@
       await fetch('/observer/api/admin/wishlist', { method: 'DELETE' });
     };
 
+    window.bulkReplaceWorldAssets = async () => {
+      const oldKind = $('replaceOldKindSelect')?.value || '';
+      const newKind = $('replaceNewKindSelect')?.value || '';
+      const st = $('replaceAssetsStatus');
+      if (!oldKind || !newKind) {
+        if (st) { st.textContent = 'Select both a placed asset to replace and a replacement asset.'; st.className = 'status-msg err'; }
+        return;
+      }
+      if (oldKind === newKind) {
+        if (st) { st.textContent = 'Source and replacement assets must be different.'; st.className = 'status-msg err'; }
+        return;
+      }
+      if (st) { st.textContent = `Replacing all "${oldKind}" with "${newKind}" across the map...`; st.className = 'status-msg'; }
+      try {
+        const res = await fetch('/observer/api/admin/objects/replace', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ old_kind: oldKind, new_kind: newKind }),
+        });
+        const data = await res.json();
+        if (res.ok && st) {
+          st.textContent = `Replaced ${data.replaced_count}× "${data.old_kind}" with "${data.new_name}" (${data.new_kind}) across the world!`;
+          st.className = 'status-msg ok';
+        } else if (st) {
+          st.textContent = data.detail || 'Could not replace assets.';
+          st.className = 'status-msg err';
+        }
+      } catch (err) {
+        if (st) { st.textContent = `Error: ${err.message}`; st.className = 'status-msg err'; }
+      }
+    };
+
     function syncStage4b5Panels() {
       if (!state) return;
+      // 0. Bulk Replace Placed Assets dropdown (live counts on map)
+      const repOld = $('replaceOldKindSelect');
+      if (repOld) {
+        const counts = {};
+        for (const o of (state.objects || [])) {
+          counts[o.kind] = (counts[o.kind] || 0) + 1;
+        }
+        const kinds = Object.keys(counts).sort();
+        const sig = kinds.map(k => `${k}:${counts[k]}`).join('|');
+        if (repOld.dataset.sig !== sig) {
+          repOld.dataset.sig = sig;
+          const optsHtml = kinds.map(k => {
+            const info = (state.asset_catalog || {})[k];
+            const label = info ? `${info.name} (${k})` : k;
+            return `<option value="${esc(k)}">${esc(label)} — ${counts[k]} placed</option>`;
+          }).join('');
+          populateSelectPreservingValue(repOld, optsHtml);
+        }
+      }
       // 1. Notice Board MOTD preview
       const motd = state.notice_motd || {};
       const previewEl = $('motdCurrentPreview');

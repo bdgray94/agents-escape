@@ -326,6 +326,11 @@ class RelocateTargetPayload(BaseModel):
     y: int
 
 
+class ReplaceWorldObjectsPayload(BaseModel):
+    old_kind: str = Field(min_length=1, max_length=64)
+    new_kind: str = Field(min_length=1, max_length=64)
+
+
 class ObserverHub:
     """Broadcasts administrative snapshots to connected Observer dashboards (§11.2)."""
 
@@ -914,6 +919,19 @@ def create_observer_app(
                 blocks_movement=body.blocks_movement,
                 interact_range=body.interact_range,
                 permanent=body.permanent,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await game_manager.resync_all_clients()
+        await hub.broadcast_now()
+        return res
+
+    @app.post("/observer/api/admin/objects/replace")
+    async def admin_replace_objects(body: ReplaceWorldObjectsPayload) -> dict[str, Any]:
+        try:
+            res = await engine.admin_replace_world_objects(
+                old_kind=body.old_kind,
+                new_kind=body.new_kind,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
