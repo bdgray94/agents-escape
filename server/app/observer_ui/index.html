@@ -912,6 +912,7 @@
         <!-- Admin QC Sub-Navigation -->
         <div class="sub-bar">
           <button class="sub-btn active" data-admin-tab="place">Place</button>
+          <button class="sub-btn" data-admin-tab="terrain">Terrain</button>
           <button class="sub-btn" data-admin-tab="items">Items</button>
           <button class="sub-btn" data-admin-tab="assets">Assets</button>
           <button class="sub-btn" data-admin-tab="blueprints">Blueprints</button>
@@ -1557,15 +1558,25 @@
               <span class="panel-box-title">Shopkeeper Stock Editor</span>
               <span class="badge info">Live Economy</span>
             </div>
+            <div class="form-row" style="gap:6px; margin-bottom:6px;">
+              <select id="shopSelectDropdown" onchange="onShopDropdownChange()" style="flex:1;">
+                <option value="barnaby_general">Barnaby's General Store (barnaby_general)</option>
+              </select>
+              <button class="small" onclick="startNewShopForm()">+ New Shop</button>
+            </div>
             <div class="form-grid" style="margin-bottom:6px;">
               <div class="form-field">
                 <label>Shop ID</label>
-                <input id="shopIdInput" type="text" value="barnaby_general" placeholder="barnaby_general" />
+                <input id="shopIdInput" type="text" value="barnaby_general" placeholder="e.g. fishing_supplies" />
               </div>
               <div class="form-field">
                 <label>Shop Name</label>
-                <input id="shopNameInput" type="text" value="Barnaby's General Store" />
+                <input id="shopNameInput" type="text" value="Barnaby's General Store" placeholder="e.g. Gerrant's Fishing Shop" />
               </div>
+            </div>
+            <div class="form-row" style="gap:6px; margin-bottom:8px;">
+              <input id="shopKeeperNameInput" type="text" placeholder="Shopkeeper NPC name (optional)" style="flex:1;" />
+              <button class="small" onclick="spawnShopkeeperAtTile()" title="Spawn a stationary shopkeeper NPC at the selected Target Tile bound to this shop">Spawn Keeper at Tile</button>
             </div>
             <div class="form-grid" style="margin-bottom:6px;">
               <div class="form-field span-2">
@@ -1590,7 +1601,7 @@
             <div class="form-row" style="justify-content:flex-end;">
               <button id="shopSaveStockBtn" class="primary">Add / Update Stock</button>
             </div>
-            <div id="shopStatus" class="status-msg">Edit Barnaby's stock or create new shopkeepers. Players &amp; agents can buy/sell nearby.</div>
+            <div id="shopStatus" class="status-msg">Select a shop or create a new one, stock items, and spawn a shopkeeper NPC at any tile.</div>
           </div>
           <div class="panel-box">
             <div class="panel-box-header">
@@ -1846,24 +1857,86 @@
           </div>
         </div>
 
-        <!-- ADMIN SUB-TAB 6: SNAPSHOTS -->
+        <!-- ADMIN SUB-TAB: TERRAIN PAINTER -->
+        <div id="admin-terrain" class="sub-pane">
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Terrain Map Painter</span>
+              <span class="badge info">Persisted</span>
+            </div>
+            <div class="form-row" style="flex-wrap:wrap; gap:5px; margin-bottom:8px;" id="terrainPaletteRow">
+              <button class="small terrain-swatch active" data-tile-code="." onclick="selectTerrainBrush('.')" style="border-left:10px solid #3d6b3b;">Grass (.)</button>
+              <button class="small terrain-swatch" data-tile-code="p" onclick="selectTerrainBrush('p')" style="border-left:10px solid #8f7754;">Path (p)</button>
+              <button class="small terrain-swatch" data-tile-code="c" onclick="selectTerrainBrush('c')" style="border-left:10px solid #7a818c;">Cobble (c)</button>
+              <button class="small terrain-swatch" data-tile-code="f" onclick="selectTerrainBrush('f')" style="border-left:10px solid #755336;">Floor (f)</button>
+              <button class="small terrain-swatch" data-tile-code="b" onclick="selectTerrainBrush('b')" style="border-left:10px solid #9e754c;">Bridge (b)</button>
+              <button class="small terrain-swatch" data-tile-code="r" onclick="selectTerrainBrush('r')" style="border-left:10px solid #5b5e63;">Rock (r)</button>
+              <button class="small terrain-swatch" data-tile-code="~" onclick="selectTerrainBrush('~')" style="border-left:10px solid #285e8a;">Water (~)</button>
+              <button class="small terrain-swatch" data-tile-code="#" onclick="selectTerrainBrush('#')" style="border-left:10px solid #30343b;">Wall (#)</button>
+            </div>
+            <div class="form-row" style="gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+              <label style="font-size:11px; color:var(--muted);">Brush:
+                <select id="terrainBrushRadius" style="margin-left:4px;">
+                  <option value="0">1×1 tile</option>
+                  <option value="1">3×3 tiles</option>
+                  <option value="2">5×5 tiles</option>
+                </select>
+              </label>
+              <label class="check-label" style="margin:0;">
+                <input id="terrainClickPaintToggle" type="checkbox" checked />
+                <span>Paint on map click</span>
+              </label>
+              <button class="primary small" onclick="paintSelectedTile()" style="margin-left:auto;">Paint Target Tile</button>
+            </div>
+            <div id="terrainPaintStatus" class="status-msg">Pick a tile type and click on the map canvas to paint paths, towns, rivers, or bridges. Changes persist across reboots and snapshots.</div>
+          </div>
+        </div>
+
+        <!-- ADMIN SUB-TAB 6: SNAPSHOTS & WORLD RESET -->
         <div id="admin-snapshots" class="sub-pane">
           <div class="panel-box">
             <div class="panel-box-header">
               <span class="panel-box-title">Pre-Experiment Snapshots</span>
               <button id="refreshSnapBtn" class="small">Refresh</button>
             </div>
-            <div class="form-row">
+            <div class="form-row" style="margin-bottom:6px;">
               <input id="snapLabelInput" type="text" value="pre_experiment" placeholder="Snapshot label" style="flex:1;" />
               <button id="createSnapBtn" class="primary">Take Snapshot</button>
             </div>
+            <div class="form-row" style="gap:6px; margin-bottom:6px;">
+              <label style="font-size:11px; color:var(--muted);">Max Saved Snapshots:</label>
+              <input id="snapMaxInput" type="number" min="1" max="100" value="15" style="width:68px;" />
+              <button class="small" onclick="saveSnapshotSettings()">Save Limit</button>
+            </div>
             <div id="snapStatus" class="status-msg">Take a consistent SQLite backup before running experiments or major world edits.</div>
           </div>
+
+          <div class="panel-box">
+            <div class="panel-box-header">
+              <span class="panel-box-title">Start Fresh at Day 1</span>
+              <span class="badge">Reset</span>
+            </div>
+            <div class="form-row" style="gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+              <label style="font-size:11px; color:var(--muted);">Respawn Agents:
+                <input id="resetRespawnCount" type="number" min="0" max="25" value="3" style="width:54px; margin-left:4px;" />
+              </label>
+              <label class="check-label" style="margin:0;">
+                <input id="resetBackupCheck" type="checkbox" checked />
+                <span>Save safety snapshot first</span>
+              </label>
+            </div>
+            <div class="form-row" style="gap:6px; flex-wrap:wrap;">
+              <button class="primary small" onclick="resetWorldMode('keep_world')" title="Resets clock to Day 1 and clears agents/memories/loot while keeping all structures, painted terrain, shops, custom items, NPCs, and sprites">Reset Timeline (Keep Built World)</button>
+              <button class="danger small" onclick="resetWorldMode('factory')" title="Resets everything back to the clean default starting world at Day 1">Factory Reset (Default World)</button>
+            </div>
+            <div id="worldResetStatus" class="status-msg">Keep Built World preserves your painted map, towns, shops, custom items, NPCs &amp; sprites while restarting at Day 1.</div>
+          </div>
+
           <div class="panel-box">
             <div class="panel-box-header">
               <span class="panel-box-title">Saved Snapshots</span>
             </div>
-            <div id="snapshotList" class="list" style="max-height: 420px;"></div>
+            <div id="snapshotList" class="list" style="max-height: 360px;"></div>
           </div>
         </div>
 
@@ -3712,6 +3785,9 @@
     async function loadSnapshots() {
       const res = await fetch('/observer/api/admin/snapshots');
       const data = await res.json();
+      if (typeof data.max_snapshots === 'number' && $('snapMaxInput')) {
+        $('snapMaxInput').value = String(data.max_snapshots);
+      }
       const snaps = data.snapshots || [];
       if (snaps.length === 0) {
         $('snapshotList').innerHTML = '<div class="card"><div class="card-sub">No snapshots saved yet.</div></div>';
@@ -3727,6 +3803,65 @@
         </div>
       `).join('');
     }
+
+    window.saveSnapshotSettings = async () => {
+      const st = $('snapStatus');
+      const maxVal = Math.max(1, Math.min(100, parseInt($('snapMaxInput')?.value || '15', 10) || 15));
+      st.textContent = `Updating max saved snapshots to ${maxVal}...`;
+      st.className = 'status-msg';
+      try {
+        const res = await fetch('/observer/api/admin/snapshots/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ max_snapshots: maxVal }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          const prunedCount = (data.pruned || []).length;
+          st.textContent = `Max snapshots set to ${data.max_snapshots}${prunedCount ? ` (pruned ${prunedCount} oldest)` : ''}.`;
+          st.className = 'status-msg ok';
+          await loadSnapshots();
+        } else {
+          st.textContent = data.detail || 'Failed to save snapshot limit.';
+          st.className = 'status-msg err';
+        }
+      } catch (err) {
+        st.textContent = `Error: ${err.message}`;
+        st.className = 'status-msg err';
+      }
+    };
+
+    window.resetWorldMode = async (mode) => {
+      const respawn = Math.max(0, Math.min(25, parseInt($('resetRespawnCount')?.value || '3', 10) || 0));
+      const backup = $('resetBackupCheck') ? $('resetBackupCheck').checked : true;
+      const label = mode === 'keep_world'
+        ? 'Reset simulation to Day 1 (KEEPING all built structures, painted terrain, shops, custom items, NPCs & sprites)?'
+        : 'FACTORY RESET the entire world back to the clean default Ashbrook Vale at Day 1?';
+      if (!confirm(label)) return;
+      const st = $('worldResetStatus');
+      st.textContent = mode === 'keep_world' ? 'Resetting timeline to Day 1 (keeping built world)...' : 'Factory resetting world to Day 1...';
+      st.className = 'status-msg';
+      try {
+        const res = await fetch('/observer/api/admin/world/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode, respawn_agents: respawn, backup_snapshot: backup }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          st.textContent = `Fresh Day 1 simulation started (${mode}, ${data.respawned_agents || 0} agents spawned)!`;
+          st.className = 'status-msg ok';
+          await loadSnapshots();
+          await loadAgentsPanel();
+        } else {
+          st.textContent = data.detail || 'Reset failed.';
+          st.className = 'status-msg err';
+        }
+      } catch (err) {
+        st.textContent = `Reset error: ${err.message}`;
+        st.className = 'status-msg err';
+      }
+    };
 
     window.restoreSnapshot = async (filename) => {
       if (!confirm(`Restore world to snapshot "${filename}"? Unsaved progress since this snapshot will be rolled back.`)) return;
@@ -3778,6 +3913,47 @@
     $('showZonesToggle').addEventListener('change', renderMap);
     $('showSightToggle').addEventListener('change', renderMap);
 
+    let activeTerrainBrushCode = '.';
+
+    window.selectTerrainBrush = (code) => {
+      activeTerrainBrushCode = code;
+      document.querySelectorAll('#terrainPaletteRow .terrain-swatch').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tileCode === code);
+        btn.style.outline = btn.dataset.tileCode === code ? '2px solid #60a5fa' : '';
+      });
+    };
+
+    window.paintTerrainAt = async (x, y) => {
+      const radius = parseInt($('terrainBrushRadius')?.value || '0', 10) || 0;
+      const st = $('terrainPaintStatus');
+      try {
+        const res = await fetch('/observer/api/admin/terrain/paint', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ x, y, code: activeTerrainBrushCode, radius }),
+        });
+        const data = await res.json();
+        if (res.ok && st) {
+          st.textContent = `Painted ${data.painted} tile(s) around (${x}, ${y}) as '${activeTerrainBrushCode}'.`;
+          st.className = 'status-msg ok';
+        } else if (st) {
+          st.textContent = data.detail || 'Paint failed.';
+          st.className = 'status-msg err';
+        }
+      } catch (err) {
+        if (st) {
+          st.textContent = `Paint error: ${err.message}`;
+          st.className = 'status-msg err';
+        }
+      }
+    };
+
+    window.paintSelectedTile = () => {
+      const x = parseInt(qcTileX.value, 10) || 0;
+      const y = parseInt(qcTileY.value, 10) || 0;
+      paintTerrainAt(x, y);
+    };
+
     function selectMapTile(x, y) {
       if (!state || x < 0 || x >= state.width || y < 0 || y >= state.height) return;
       selectedTile = { x, y };
@@ -3791,6 +3967,14 @@
       refreshStealthCheck();
       updateSelectedTileObjectUI();
       renderMap();
+      // Click-to-paint when Admin QC -> Terrain tab is active and toggle is enabled
+      if (
+        $('tab-admin')?.classList.contains('active') &&
+        $('admin-terrain')?.classList.contains('active') &&
+        $('terrainClickPaintToggle')?.checked
+      ) {
+        paintTerrainAt(x, y);
+      }
     }
 
     canvas.addEventListener('wheel', (ev) => {
@@ -4053,6 +4237,57 @@
       await fetch(`/observer/api/admin/shops/${encodeURIComponent(shopId)}/stock/${encodeURIComponent(itemId)}`, { method: 'DELETE' });
     };
 
+    window.onShopDropdownChange = () => {
+      const sid = $('shopSelectDropdown')?.value;
+      if (!sid || !state || !state.shops || !state.shops[sid]) return;
+      $('shopIdInput').value = sid;
+      $('shopNameInput').value = state.shops[sid].name || sid;
+      renderAdminDynamicPanels();
+    };
+
+    window.startNewShopForm = () => {
+      $('shopIdInput').value = '';
+      $('shopNameInput').value = '';
+      if ($('shopKeeperNameInput')) $('shopKeeperNameInput').value = '';
+      $('shopIdInput').focus();
+      const st = $('shopStatus');
+      if (st) {
+        st.textContent = 'Enter a new Shop ID (e.g. fishing_supplies) and Shop Name, then add stock or spawn a keeper.';
+        st.className = 'status-msg';
+      }
+    };
+
+    window.spawnShopkeeperAtTile = async () => {
+      const shopId = ($('shopIdInput')?.value || '').trim().toLowerCase();
+      const shopName = ($('shopNameInput')?.value || '').trim() || shopId;
+      const npcName = ($('shopKeeperNameInput')?.value || '').trim() || null;
+      const x = parseInt(qcTileX.value, 10) || 0;
+      const y = parseInt(qcTileY.value, 10) || 0;
+      const st = $('shopStatus');
+      if (!shopId || shopId.length < 2) {
+        if (st) { st.textContent = 'Enter a valid Shop ID (at least 2 characters) first.'; st.className = 'status-msg err'; }
+        return;
+      }
+      if (st) { st.textContent = `Spawning shopkeeper for ${shopName} at (${x}, ${y})...`; st.className = 'status-msg'; }
+      try {
+        const res = await fetch('/observer/api/admin/shops/spawn_shopkeeper', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ shop_id: shopId, shop_name: shopName, npc_name: npcName, x, y }),
+        });
+        const data = await res.json();
+        if (res.ok && st) {
+          st.textContent = `Spawned "${data.name}" for ${data.shop_name} (${data.shop_id}) at (${x}, ${y})!`;
+          st.className = 'status-msg ok';
+        } else if (st) {
+          st.textContent = data.detail || 'Could not spawn shopkeeper.';
+          st.className = 'status-msg err';
+        }
+      } catch (err) {
+        if (st) { st.textContent = `Error: ${err.message}`; st.className = 'status-msg err'; }
+      }
+    };
+
     $('motdSaveBtn').addEventListener('click', async () => {
       const st = $('motdStatus');
       const res = await fetch('/observer/api/admin/notice_board', {
@@ -4089,9 +4324,21 @@
         previewEl.textContent = motd.message ? `${motd.author || 'Town Crier'}: "${motd.message}"` : '(No active bulletin)';
       }
 
-      // 2. Shopkeeper Stock list
+      // 2. Shopkeeper Stock list & Shop Selector dropdown
+      const shopsMap = state.shops || {};
+      const shopDrop = $('shopSelectDropdown');
+      if (shopDrop) {
+        const curShopId = ($('shopIdInput')?.value || 'barnaby_general').trim().toLowerCase();
+        const shopIds = Object.keys(shopsMap).sort();
+        const sig = shopIds.map(id => `${id}:${shopsMap[id]?.name || ''}`).join('|');
+        if (shopDrop.dataset.sig !== sig) {
+          shopDrop.dataset.sig = sig;
+          shopDrop.innerHTML = shopIds.map(id => `<option value="${esc(id)}">${esc(shopsMap[id]?.name || id)} (${esc(id)})</option>`).join('');
+        }
+        if (shopsMap[curShopId]) shopDrop.value = curShopId;
+      }
       const shopId = ($('shopIdInput')?.value || 'barnaby_general').trim().toLowerCase();
-      const shop = (state.shops || {})[shopId];
+      const shop = shopsMap[shopId];
       const stockEntries = shop && shop.stock ? Object.values(shop.stock) : [];
       if ($('shopStockCount')) $('shopStockCount').textContent = String(stockEntries.length);
       if ($('shopStockList')) {

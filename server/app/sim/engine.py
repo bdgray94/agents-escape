@@ -1034,7 +1034,12 @@ class WorldEngine:
         self._dirty_object_ids.clear()
         self._removed_object_ids.clear()
 
-        # Reset and replay persisted custom items, asset types, NPC types, blueprints, recipes, and world objects
+        # Reset and replay persisted terrain overrides, custom items, asset types, NPC types, blueprints, recipes, and world objects
+        self.world_map.reset_to_base_terrain()
+        for tx, ty, tcode in await self.db.load_terrain_overrides():
+            if self.world_map.in_bounds(tx, ty) and tcode in self.world_map.tile_legend:
+                self.world_map.set_tile(tx, ty, tcode)
+        self._terrain_version += 1
         self.world_map.reset_to_base_objects()
         self.items.reset_to_base_items()
         self.asset_types.reset_to_base_assets()
@@ -7383,19 +7388,155 @@ class WorldEngine:
         )
         return {"removed": True, "item_id": item_id, "name": existing.name}
 
+    async def admin_paint_terrain(
+        self, tiles: list[tuple[int, int, str]]
+    ) -> dict[str, Any]:
+        """Paint one or more terrain tiles, persist overrides in SQLite, and bump terrain_version."""
+        if not tiles:
+            raise ValueError("Provide at least one tile to paint.")
+        valid: list[tuple[int, int, str]] = []
+        for tx, ty, code in tiles:
+            c = str(code).strip()
+            if c not in self.world_map.tile_legend:
+                raise ValueError(f"Unknown tile code {c!r}.")
+            if not self.world_map.in_bounds(tx, ty):
+                continue
+            self.world_map.set_tile(tx, ty, c)
+            valid.append((int(tx), int(ty), c))
+        if not valid:
+            raise ValueError("No painted tiles were within world bounds.")
+        await self.db.upsert_terrain_overrides(valid)
+        self._terrain_version += 1
+        return {
+            "painted": len(valid),
+            "terrain_version": self._terrain_version,
+        }
+
+    async def admin_spawn_shopkeeper(
+        self,
+        shop_id: str,
+        shop_name: str,
+        x: int,
+        y: int,
+        npc_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Ensure a shop exists and spawn a stationary shopkeeper NPC bound to that shop_id."""
+        sid = re.sub(r"[^a-z0-9_]+", "_", shop_id.strip().lower()).strip("_")
+        if len(sid) < 2 or len(sid) > 48:
+            raise ValueError("shop_id must be 2–48 lowercase letters, digits, or underscores.")
+        sname = (shop_name or "").strip()[:64] or sid.replace("_", " ").title()
+        if sid not in self.shops:
+            self.shops[sid] = {"shop_id": sid, "name": sname, "stock": {}}
+        else:
+            self.shops[sid]["name"] = sname
+
+        keeper_name = (npc_name or "").strip()[:64] or f"{sname} Keeper"
+        spawn_res = self.admin_spawn_npc(
+            x=x,
+            y=y,
+            name=keeper_name,
+            visual_role="shopkeeper",
+            color="#f59e0b",
+            behavior="stationary",
+            wander_radius=0,
+            aggressive=False,
+            combat_capable=False,
+            max_hp=50,
+            description=f"Proprietor of {sname} ({sid}).",
+        )
+        npc_id = str((spawn_res.get("npc") or {}).get("id") or "")
+        await self.save_checkpoint()
+        return {
+            "spawned": True,
+            "entity_id": npc_id,
+            "name": keeper_name,
+            "shop_id": sid,
+            "shop_name": sname,
+            "x": x,
+            "y": y,
+            "shops": self.shops,
+        }
+
+    async def get_max_snapshots(self) -> int:
+        raw = await self.db.get_admin_setting("max_snapshots", "15")
+        try:
+            return max(1, min(100, int(raw)))
+        except ValueError:
+            return 15
+
+    async def set_max_snapshots(self, max_snapshots: int) -> dict[str, Any]:
+        clamped = max(1, min(100, int(max_snapshots)))
+        await self.db.set_admin_setting("max_snapshots", str(clamped))
+        pruned = self.db.prune_snapshots(self.config.resolved_snapshots_dir, clamped)
+        return {
+            "max_snapshots": clamped,
+            "pruned": pruned,
+            "snapshots": self.list_world_snapshots(),
+        }
+
     async def create_world_snapshot(self, label: str = "snapshot") -> dict[str, Any]:
-        """Flush current world state to SQLite and save a consistent online backup snapshot."""
+        """Flush current world state to SQLite, save a consistent online backup snapshot, and enforce retention cap."""
         await self.save_checkpoint()
         meta = await self.db.create_snapshot(self.config.resolved_snapshots_dir, label=label)
+        max_keep = await self.get_max_snapshots()
+        pruned = self.db.prune_snapshots(self.config.resolved_snapshots_dir, max_keep)
         self._record_event(
             event_type="admin_snapshot_created",
             summary=f"[Admin] Created world snapshot '{meta['filename']}' at tick {self.current_tick}.",
-            payload={"snapshot": meta, "observer_only": True},
+            payload={"snapshot": meta, "pruned_count": len(pruned), "observer_only": True},
         )
-        return meta
+        return {**meta, "pruned": pruned, "max_snapshots": max_keep}
 
     def list_world_snapshots(self) -> list[dict[str, Any]]:
         return self.db.list_snapshots(self.config.resolved_snapshots_dir)
+
+    async def reset_world(
+        self,
+        mode: str = "keep_world",
+        backup_snapshot: bool = True,
+    ) -> dict[str, Any]:
+        """
+        Reset simulation timeline to Day 1 / tick 0.
+        - mode='keep_world': clears agents, memories, loot, events, and clock while keeping built structures,
+          painted terrain, custom items/NPCs/resources, shops, sprites, and spawned NPCs.
+        - mode='factory': resets the entire world back to the default starting map at Day 1.
+        """
+        if mode not in ("keep_world", "factory"):
+            raise ValueError("mode must be 'keep_world' or 'factory'.")
+
+        backup_meta: dict[str, Any] | None = None
+        if backup_snapshot:
+            backup_meta = await self.create_world_snapshot(label=f"pre_{mode}_reset")
+
+        was_paused = self.meta.paused
+        self.meta.paused = True
+        try:
+            if mode == "keep_world":
+                await self.db.reset_simulation_keep_world()
+            else:
+                await self.db.factory_reset_world()
+            await self._load_world_state_from_db(connected_entity_ids=set())
+            self.meta.paused = False
+            self._record_event(
+                event_type="admin_world_reset",
+                summary=(
+                    f"[Admin] Started fresh Day 1 simulation ({'kept built world' if mode == 'keep_world' else 'factory default world'})."
+                ),
+                payload={"mode": mode, "observer_only": True},
+            )
+            await self.save_checkpoint()
+        except Exception:
+            self.meta.paused = was_paused
+            raise
+
+        return {
+            "reset": True,
+            "mode": mode,
+            "tick": self.current_tick,
+            "world_time": self.world_time.formatted,
+            "terrain_version": self._terrain_version,
+            "backup_snapshot": backup_meta,
+        }
 
     async def restore_world_snapshot(self, filename: str) -> dict[str, Any]:
         """Restore a saved SQLite snapshot cleanly and reload all in-memory simulation state."""

@@ -333,6 +333,18 @@ CREATE TABLE IF NOT EXISTS custom_recipes (
     recipe_json TEXT NOT NULL,
     removed INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS terrain_overrides (
+    tile_x INTEGER NOT NULL,
+    tile_y INTEGER NOT NULL,
+    tile_code TEXT NOT NULL,
+    PRIMARY KEY (tile_x, tile_y)
+);
+
+CREATE TABLE IF NOT EXISTS admin_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -2028,6 +2040,156 @@ class WorldDatabase:
             }
             for r in rows
         ]
+
+    # ------------------------------------------------------------------
+    # Persistent Terrain Painter Overrides
+    # ------------------------------------------------------------------
+    async def upsert_terrain_overrides(self, tiles: list[tuple[int, int, str]]) -> None:
+        if not tiles:
+            return
+        await self.conn.executemany(
+            """
+            INSERT INTO terrain_overrides (tile_x, tile_y, tile_code)
+            VALUES (?, ?, ?)
+            ON CONFLICT(tile_x, tile_y) DO UPDATE SET
+                tile_code = excluded.tile_code
+            """,
+            tiles,
+        )
+        await self.conn.commit()
+
+    async def load_terrain_overrides(self) -> list[tuple[int, int, str]]:
+        cursor = await self.conn.execute("SELECT tile_x, tile_y, tile_code FROM terrain_overrides")
+        rows = await cursor.fetchall()
+        return [(int(r["tile_x"]), int(r["tile_y"]), str(r["tile_code"])) for r in rows]
+
+    async def clear_terrain_overrides(self) -> None:
+        await self.conn.execute("DELETE FROM terrain_overrides")
+        await self.conn.commit()
+
+    # ------------------------------------------------------------------
+    # Persistent Admin Settings & Snapshot Retention Pruning
+    # ------------------------------------------------------------------
+    async def get_admin_setting(self, key: str, default: str = "") -> str:
+        cursor = await self.conn.execute(
+            "SELECT value FROM admin_settings WHERE key = ?",
+            (key,),
+        )
+        row = await cursor.fetchone()
+        return str(row["value"]) if row is not None else default
+
+    async def set_admin_setting(self, key: str, value: str) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO admin_settings (key, value)
+            VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (key, str(value)),
+        )
+        await self.conn.commit()
+
+    def prune_snapshots(self, snapshots_dir: Path, max_keep: int) -> list[str]:
+        """Delete oldest .db snapshot files beyond max_keep and return removed filenames."""
+        keep = max(1, int(max_keep))
+        snaps = self.list_snapshots(snapshots_dir)
+        if len(snaps) <= keep:
+            return []
+        # list_snapshots returns newest-first
+        to_delete = snaps[keep:]
+        removed: list[str] = []
+        for meta in to_delete:
+            fname = str(meta.get("filename", ""))
+            if not fname:
+                continue
+            target = (snapshots_dir / fname).resolve()
+            if target.parent == snapshots_dir.resolve() and target.suffix == ".db" and target.is_file():
+                try:
+                    target.unlink()
+                    removed.append(fname)
+                except OSError:
+                    pass
+        return removed
+
+    # ------------------------------------------------------------------
+    # Simulation Timeline Reset (Keep Built World) & Factory Reset
+    # ------------------------------------------------------------------
+    async def reset_simulation_keep_world(self) -> None:
+        """Reset tick/day to Day 1 and clear agents/memories/loot/events while keeping all world edits."""
+        for tbl in (
+            "entity_skills",
+            "inhabitant_stats",
+            "inventory_items",
+            "world_resources",
+            "ground_loot",
+            "world_events",
+            "arrival_groups",
+            "agent_profiles",
+            "agent_goals",
+            "agent_memories",
+            "agent_knowledge",
+            "agent_relationships",
+            "market_orders",
+            "world_notes",
+        ):
+            await self.conn.execute(f"DELETE FROM {tbl}")
+        await self.conn.execute("DELETE FROM entities WHERE kind != 'npc'")
+        await self.conn.execute(
+            """
+            UPDATE world_meta
+            SET current_tick = 0,
+                world_time_minutes = 480.0,
+                paused = 0
+            WHERE id = 1
+            """
+        )
+        await self.conn.commit()
+
+    async def factory_reset_world(self) -> None:
+        """Reset the entire world database back to a fresh Day 1 default map (keeping admin_settings)."""
+        for tbl in (
+            "entities",
+            "entity_skills",
+            "inhabitant_stats",
+            "inventory_items",
+            "world_resources",
+            "ground_loot",
+            "world_events",
+            "arrival_groups",
+            "agent_profiles",
+            "agent_goals",
+            "agent_memories",
+            "agent_knowledge",
+            "agent_relationships",
+            "custom_world_objects",
+            "custom_items",
+            "custom_asset_types",
+            "custom_npc_types",
+            "planted_trees",
+            "sprite_assignments",
+            "shop_stock",
+            "notice_board_motd",
+            "structures",
+            "structure_storage",
+            "custom_structures",
+            "settlements",
+            "market_orders",
+            "world_notes",
+            "custom_recipes",
+            "terrain_overrides",
+        ):
+            await self.conn.execute(f"DELETE FROM {tbl}")
+        await self.conn.execute(
+            """
+            UPDATE world_meta
+            SET current_tick = 0,
+                world_time_minutes = 480.0,
+                paused = 0
+            WHERE id = 1
+            """
+        )
+        await self.conn.commit()
+
 
 
 

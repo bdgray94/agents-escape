@@ -357,6 +357,38 @@ class OsrsImportPayload(BaseModel):
     override_payload: dict[str, Any] | None = None
 
 
+class PaintTerrainTile(BaseModel):
+    x: int
+    y: int
+    code: str = Field(min_length=1, max_length=2)
+
+
+class PaintTerrainPayload(BaseModel):
+    tiles: list[PaintTerrainTile] | None = None
+    x: int | None = None
+    y: int | None = None
+    code: str | None = Field(default=None, min_length=1, max_length=2)
+    radius: int = Field(default=0, ge=0, le=4)
+
+
+class SpawnShopkeeperPayload(BaseModel):
+    shop_id: str = Field(min_length=2, max_length=48)
+    shop_name: str = Field(min_length=1, max_length=64)
+    npc_name: str | None = Field(default=None, max_length=64)
+    x: int
+    y: int
+
+
+class SnapshotSettingsPayload(BaseModel):
+    max_snapshots: int = Field(ge=1, le=100)
+
+
+class WorldResetPayload(BaseModel):
+    mode: str = Field(default="keep_world", pattern="^(keep_world|factory)$")
+    respawn_agents: int = Field(default=3, ge=0, le=25)
+    backup_snapshot: bool = True
+
+
 def create_observer_app(
     engine: WorldEngine,
     game_manager: GameConnectionManager,
@@ -494,6 +526,42 @@ def create_observer_app(
     @app.delete("/observer/api/admin/shops/{shop_id}/stock/{item_id}")
     async def admin_delete_shop_stock(shop_id: str, item_id: str) -> dict[str, Any]:
         res = await engine.admin_delete_shop_stock(shop_id, item_id)
+        await hub.broadcast_now()
+        return res
+
+    @app.post("/observer/api/admin/shops/spawn_shopkeeper")
+    async def admin_spawn_shopkeeper(body: SpawnShopkeeperPayload) -> dict[str, Any]:
+        try:
+            res = await engine.admin_spawn_shopkeeper(
+                shop_id=body.shop_id,
+                shop_name=body.shop_name,
+                x=body.x,
+                y=body.y,
+                npc_name=body.npc_name,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await hub.broadcast_now()
+        return res
+
+    @app.post("/observer/api/admin/terrain/paint")
+    async def admin_paint_terrain(body: PaintTerrainPayload) -> dict[str, Any]:
+        tiles_to_paint: list[tuple[int, int, str]] = []
+        if body.tiles:
+            for t in body.tiles[:400]:
+                tiles_to_paint.append((t.x, t.y, t.code))
+        elif body.x is not None and body.y is not None and body.code:
+            r = max(0, min(4, int(body.radius)))
+            for dy in range(-r, r + 1):
+                for dx in range(-r, r + 1):
+                    tiles_to_paint.append((body.x + dx, body.y + dy, body.code))
+        if not tiles_to_paint:
+            raise HTTPException(status_code=400, detail="Provide 'tiles' or (x, y, code).")
+        try:
+            res = await engine.admin_paint_terrain(tiles_to_paint)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await game_manager.resync_all_clients()
         await hub.broadcast_now()
         return res
 
@@ -1144,13 +1212,47 @@ def create_observer_app(
 
     @app.get("/observer/api/admin/snapshots")
     async def list_snapshots() -> dict[str, Any]:
-        return {"snapshots": engine.list_world_snapshots()}
+        return {
+            "snapshots": engine.list_world_snapshots(),
+            "max_snapshots": await engine.get_max_snapshots(),
+        }
 
     @app.post("/observer/api/admin/snapshots")
     async def create_snapshot(body: CreateSnapshotPayload) -> dict[str, Any]:
         meta = await engine.create_world_snapshot(label=body.label)
         await hub.broadcast_now()
-        return {"snapshot": meta, "snapshots": engine.list_world_snapshots()}
+        return {
+            "snapshot": meta,
+            "snapshots": engine.list_world_snapshots(),
+            "max_snapshots": await engine.get_max_snapshots(),
+        }
+
+    @app.post("/observer/api/admin/snapshots/settings")
+    async def update_snapshot_settings(body: SnapshotSettingsPayload) -> dict[str, Any]:
+        res = await engine.set_max_snapshots(body.max_snapshots)
+        await hub.broadcast_now()
+        return res
+
+    @app.post("/observer/api/admin/world/reset")
+    async def reset_world(body: WorldResetPayload) -> dict[str, Any]:
+        try:
+            res = await engine.reset_world(
+                mode=body.mode,
+                backup_snapshot=body.backup_snapshot,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if agent_manager is not None:
+            await agent_manager.reload_from_db()
+            if body.respawn_agents > 0:
+                await agent_manager.spawn_arrival_batch(count=body.respawn_agents)
+        await game_manager.resync_all_clients()
+        await hub.broadcast_now()
+        return {
+            **res,
+            "respawned_agents": body.respawn_agents if agent_manager is not None else 0,
+            "snapshots": engine.list_world_snapshots(),
+        }
 
     @app.post("/observer/api/admin/snapshots/restore")
     async def restore_snapshot(body: RestoreSnapshotPayload) -> dict[str, Any]:
