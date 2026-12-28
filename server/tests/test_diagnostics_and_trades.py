@@ -436,4 +436,75 @@ async def test_gather_smart_target_resolution_and_full_bag_nudge(tmp_path: Path)
         await engine.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_tool_less_agent_recovery_nudges(tmp_path: Path) -> None:
+    from app.agents.context_builder import FORBIDDEN_META_TERMS
+    from app.llm.provider import HeuristicMockLLMProvider
+
+    cfg = ServerConfig(
+        map_path=DEFAULT_MAP_PATH,
+        db_path=tmp_path / "tool_recovery.db",
+        llm_provider="mock",
+        initial_agent_count=0,
+    )
+    world_map = WorldMap.from_json_file(cfg.map_path)
+    db = WorldDatabase(cfg.db_path)
+    engine = WorldEngine(cfg, world_map, db, rng_seed=42)
+    await engine.initialize()
+    try:
+        manager = AgentManager(engine, llm_provider=HeuristicMockLLMProvider(rng_seed=42), rng_seed=42)
+        await manager.initialize(spawn_initial_if_empty=False)
+        await manager.spawn_arrival_batch(count=1, names=["Bram"])
+        aid = next(iter(manager.profiles.keys()))
+        agent = engine.entities[aid]
+
+        # Strip all starter items & coins to simulate the dropped-everything agent
+        agent.inv.inventory.clear()
+        agent.inv.bank.clear()
+        agent.sync_coins()
+
+        # 1. Broke + tool-less -> progression nudge tells them to stop gathering and fight/trade/earn coins
+        ctx1, sys_p, usr_p = await manager.context_builder.build_decision_context(
+            agent=agent,
+            profile=manager.profiles[aid],
+            recent_heard_speech=[],
+            wake_reason="test_tool_less_broke",
+        )
+        nudge1 = ctx1["progression_horizon"]["suggested_next_step"].lower()
+        assert "no gathering tools" in nudge1
+        assert "stop trying to gather" in nudge1
+        assert "never use 'drop' on your tools" in sys_p.lower()
+        combined = (sys_p + "\n" + usr_p).lower()
+        for term in FORBIDDEN_META_TERMS:
+            assert term not in combined, f"Leaked forbidden term: {term}"
+
+        # 2. Tool-less with an axe in the bank -> tells them to bank_withdraw it
+        agent.inv.bank["bronze_axe"] = 1
+        ctx2, _, _ = await manager.context_builder.build_decision_context(
+            agent=agent,
+            profile=manager.profiles[aid],
+            recent_heard_speech=[],
+            wake_reason="test_tool_in_bank",
+        )
+        nudge2 = ctx2["progression_horizon"]["suggested_next_step"].lower()
+        assert "bank_withdraw" in nudge2 and "bronze_axe" in nudge2
+
+        # 3. Attempting gather without an axe produces concrete MISSING_REQUIRED_TOOL recovery feedback
+        agent.inv.bank.clear()
+        tree_obj = next(o for o in engine.world_map.objects.values() if o.kind == "tree")
+        adj = engine.world_map.walkable_tiles_in_range(tree_obj.x, tree_obj.y, 1)
+        agent.x, agent.y = adj[0]
+        res = engine.submit_action(
+            aid, ActionRequest(request_id="g_no_axe", action="gather", params={"target_id": tree_obj.id})
+        )
+        assert res.reason_code == "MISSING_REQUIRED_TOOL"
+        manager._try_auto_walk_for_rejection(agent, "gather", {"target_id": tree_obj.id}, res)
+        fb = manager._last_action_feedback.get(aid) or {}
+        assert fb.get("reason_code") == "MISSING_REQUIRED_TOOL"
+        assert "stop trying to gather" in str(fb.get("message", "")).lower()
+    finally:
+        await engine.shutdown()
+
+
+
 

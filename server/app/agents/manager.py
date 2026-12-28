@@ -1232,7 +1232,34 @@ class AgentManager:
                 "action": action,
                 "status": "rejected",
                 "reason_code": code,
-                "message": "My pack is full—I should deposit items at the bank chest (bank_deposit), sell at the shop, cook/craft, or drop extra items before gathering more.",
+                "message": "My pack is full—I should deposit items at the bank chest (bank_deposit), sell at the shop, or cook/craft materials to free space before gathering more (never drop my tools).",
+                "tick": self.engine.current_tick,
+            }
+            return None
+
+        # Helpful feedback nudge when gather fails because the agent lacks the required tool or bait
+        if code in ("MISSING_REQUIRED_TOOL", "MISSING_CONSUMABLE") and action == "gather":
+            banked_hint = ""
+            for biid, bqty in agent.inv.bank.items():
+                if bqty <= 0:
+                    continue
+                bdef = self.engine.items.get(biid)
+                if bdef is not None and (bdef.tool_tags or code == "MISSING_CONSUMABLE"):
+                    banked_hint = f" Check your bank_items (you have {biid} x{bqty}) and bank_withdraw at the Bank Chest."
+                    break
+            if not banked_hint:
+                if agent.coins >= 10:
+                    banked_hint = f" You have {agent.coins}g—walk to a shop and buy the needed tool/supplies instead of retrying gather."
+                else:
+                    banked_hint = (
+                        " Stop trying to gather without the required tool/supplies—fight weak creatures for coin drops, "
+                        "sell items at a shop, or trade with fellow residents to get one first."
+                    )
+            self._last_action_feedback[agent.id] = {
+                "action": action,
+                "status": "rejected",
+                "reason_code": code,
+                "message": f"{act_res.message}{banked_hint}",
                 "tick": self.engine.current_tick,
             }
             return None
