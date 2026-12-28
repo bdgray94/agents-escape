@@ -661,25 +661,48 @@ def map_wikitext_to_resource(
     if not examine:
         examine = f"{name} imported from the OSRS Wiki."
 
-    lower_all = f"{title} {name} {wikitext[:600]}".lower()
+    # Classify resource category & skill (infobox template -> title/name -> whole-word wikitext)
+    lower_title = f"{title} {name}".lower()
+    lower_body = wikitext[:1000].lower()
 
-    # Classify resource category & skill
-    if any(w in lower_all for w in ("mining", "ore", "rock", "vein", "coal", "adamantite", "runite", "mithril")):
-        asset_category = "ore"
+    def _detect_resource_category() -> str:
+        # 1. Explicit infobox template name wins
+        if any("tree" in k for k in boxes):
+            return "tree"
+        if any("rock" in k for k in boxes):
+            return "ore"
+        if any("fish" in k for k in boxes):
+            return "fishing"
+        # 2. Whole-word match on title/name
+        if re.search(r"\b(?:trees?|oak|willow|teak|maple|mahogany|yew|magic|redwood)\b", lower_title):
+            return "tree"
+        if re.search(r"\b(?:rocks?|veins?|ores?|coal|copper|tin|iron|silver|gold|mithril|adamantite|adamant|runite)\b", lower_title):
+            return "ore"
+        if re.search(r"\b(?:fishing|shrimps?|sardine|herring|anchov\w*|trout|pike|salmon|tuna|lobster|bass|swordfish|monkfish|karambwan|shark|anglerfish)\b", lower_title):
+            return "fishing"
+        # 3. Whole-word skill mention in page intro
+        if re.search(r"\bwoodcutting\b", lower_body):
+            return "tree"
+        if re.search(r"\bmining\b", lower_body):
+            return "ore"
+        if re.search(r"\bfishing\b", lower_body):
+            return "fishing"
+        return "ore"
+
+    asset_category = _detect_resource_category()
+    if asset_category == "ore":
         skill = "mining"
         tool_tag = "pickaxe"
         default_color = "#64748b"
         deplete_chance = 1.0
         depleted_name = f"Depleted {name}"
-    elif any(w in lower_all for w in ("woodcutting", "tree", "logs", "willow", "maple", "yew", "mahogany", "teak", "redwood")):
-        asset_category = "tree"
+    elif asset_category == "tree":
         skill = "woodcutting"
         tool_tag = "axe"
         default_color = "#2d6a4f"
         deplete_chance = 0.25
         depleted_name = f"{name} Stump"
     else:
-        asset_category = "fishing"
         skill = "fishing"
         tool_tag = "fishing_net"
         default_color = "#0284c7"
