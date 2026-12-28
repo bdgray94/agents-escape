@@ -318,21 +318,33 @@ class EpistemicContextBuilder:
         traits = dict(profile.get("traits", {}))
         arrival_history = dict(profile.get("arrival_history", {}))
 
-        # Mental map of familiar regional landmarks + key village fixtures (name + coordinates only)
+        # Mental map of familiar regional landmarks + key village fixtures (always walkable stand tiles!)
+        def _walkable_stand_tile(tx: int, ty: int) -> tuple[int, int]:
+            if world_map.is_walkable(tx, ty, entity_id=agent.id):
+                return (tx, ty)
+            for radius in (1, 2):
+                adj = world_map.walkable_tiles_in_range(tx, ty, radius)
+                if adj:
+                    best = min(adj, key=lambda pt: world_map.chebyshev_distance(agent.x, agent.y, pt[0], pt[1]))
+                    return (int(best[0]), int(best[1]))
+            return (tx, ty)
+
         known_landmarks: list[dict[str, Any]] = []
         seen_lm_names: set[str] = set()
         for lm in world_map.landmarks[:10]:
             lm_name = str(lm.get("name", "")).strip()
             if lm_name and lm_name.lower() not in seen_lm_names:
                 seen_lm_names.add(lm_name.lower())
-                known_landmarks.append({"name": lm_name, "x": int(lm["x"]), "y": int(lm["y"])})
+                sx, sy = _walkable_stand_tile(int(lm["x"]), int(lm["y"]))
+                known_landmarks.append({"name": lm_name, "x": sx, "y": sy})
         seen_fixture_kinds: set[str] = set()
         for obj in world_map.objects.values():
             if obj.kind in _TOWN_FIXTURE_KINDS and obj.kind not in seen_fixture_kinds:
                 seen_fixture_kinds.add(obj.kind)
                 if obj.name.lower() not in seen_lm_names:
                     seen_lm_names.add(obj.name.lower())
-                    known_landmarks.append({"name": obj.name, "kind": obj.kind, "x": obj.x, "y": obj.y})
+                    sx, sy = _walkable_stand_tile(obj.x, obj.y)
+                    known_landmarks.append({"name": obj.name, "kind": obj.kind, "x": sx, "y": sy})
             if len(known_landmarks) >= 14:
                 break
 
