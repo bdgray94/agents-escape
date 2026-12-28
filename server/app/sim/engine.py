@@ -4732,6 +4732,10 @@ class WorldEngine:
         except (TypeError, ValueError):
             qty = 1
         st = self.structures.get(target_id)
+        if st is None:
+            obj = self.world_map.objects.get(target_id)
+            if (obj is not None and obj.kind == "bank_chest") or "bank_chest" in target_id.lower():
+                return self._handle_bank_deposit(actor, req)
         if st is None or st.state != "complete":
             return ActionResult(
                 request_id=req.request_id,
@@ -4809,6 +4813,10 @@ class WorldEngine:
         except (TypeError, ValueError):
             qty = 1
         st = self.structures.get(target_id)
+        if st is None:
+            obj = self.world_map.objects.get(target_id)
+            if (obj is not None and obj.kind == "bank_chest") or "bank_chest" in target_id.lower():
+                return self._handle_bank_withdraw(actor, req)
         if st is None or st.state != "complete":
             return ActionResult(
                 request_id=req.request_id,

@@ -239,6 +239,33 @@ async def test_move_to_blocked_bank_chest_auto_walks_adjacent_and_landmarks_are_
         assert res["diagnostic"]["outcome"] == "auto_walk"
         assert res["diagnostic"]["auto_walked"] is True
         assert agent.activity == "moving" or world_map.chebyshev_distance(agent.x, agent.y, bank.x, bank.y) <= 1
+
+        # 3. Calling store/retrieve targeting obj_bank_chest routes cleanly to bank_deposit/bank_withdraw
+        adj_tiles = world_map.walkable_tiles_in_range(bank.x, bank.y, 1)
+        assert adj_tiles
+        agent.x, agent.y = adj_tiles[0]
+        agent.inv.add_item(engine.items, "logs", 5)
+        st_res = engine.submit_action(
+            aid,
+            ActionRequest(
+                request_id="req_store_bank",
+                action="store",
+                params={"target_id": bank.id, "item_id": "logs", "quantity": 3},
+            ),
+        )
+        assert st_res.status == "completed"
+        assert agent.inv.bank.get("logs") == 3
+
+        ret_res = engine.submit_action(
+            aid,
+            ActionRequest(
+                request_id="req_retrieve_bank",
+                action="retrieve",
+                params={"target_id": bank.id, "item_id": "logs", "quantity": 2},
+            ),
+        )
+        assert ret_res.status == "completed"
+        assert agent.inv.bank.get("logs") == 1
     finally:
         await engine.shutdown()
 
