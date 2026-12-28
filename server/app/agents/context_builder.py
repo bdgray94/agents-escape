@@ -593,11 +593,51 @@ class EpistemicContextBuilder:
                 aspirational_foes.append(fname)
 
         # 5. Concrete 1-sentence progression nudge
+        _GATHER_TOOL_TAGS = (
+            "axe",
+            "pickaxe",
+            "fishing_net",
+            "fly_fishing_rod",
+            "fishing_rod",
+            "lobster_pot",
+            "harpoon",
+            "big_fishing_net",
+        )
+        has_any_gather_tool = any(t in cur_tool_tier for t in _GATHER_TOOL_TAGS)
+        banked_tools = [
+            iid
+            for iid, qty in agent.inv.bank.items()
+            if qty > 0
+            and (idef := self.engine.items.get(iid)) is not None
+            and any(t in _GATHER_TOOL_TAGS for t in idef.tool_tags)
+        ]
+
         if agent.inv.free_slots() == 0:
             suggested = (
                 "Your inventory is completely full (28/28) — deposit items at the Bank Chest, "
                 "sell surplus items at a shop, or craft/cook materials to free bag space before gathering more."
             )
+        elif not has_any_gather_tool:
+            if banked_tools:
+                suggested = (
+                    f"You have no gathering tools in your pack — go to the Bank Chest and bank_withdraw "
+                    f"your {banked_tools[0]} before trying to gather."
+                )
+            elif agent.inv.count_item("coins") >= 10:
+                suggested = (
+                    "You have no gathering tools in your pack — head to a village shop and buy an axe, "
+                    "pickaxe, or fishing tool before trying to gather."
+                )
+            elif suitable_foes:
+                suggested = (
+                    f"You have no gathering tools and little coin — stop trying to gather for now; "
+                    f"fight weak foes like {suitable_foes[0]} or loot drops/trade with fellow residents to earn coins and buy a tool."
+                )
+            else:
+                suggested = (
+                    "You have no gathering tools in your pack — stop trying to gather; explore for loot, "
+                    "trade with fellow residents, or earn coins to buy an axe or pickaxe at a shop."
+                )
         elif not has_food and suitable_foes:
             suggested = (
                 f"Gather and cook food before pushing combat, then train against {suitable_foes[0]} "
@@ -709,6 +749,7 @@ class EpistemicContextBuilder:
             "You can ONLY sell, trade, craft/cook/smith with, or spend items and coins currently in self.inventory (your pack)—never directly from self.bank_items. To use or sell anything in self.bank_items, go to the bank_chest and call bank_withdraw first. "
             "If you want better gear from a shop but lack coins, sell surplus resources (logs, ores, hides, fish) from your pack—or withdraw extra stock from self.bank_items with bank_withdraw and sell it at the shop. "
             "To deposit or withdraw at the town bank_chest, use bank_deposit or bank_withdraw (item_id, quantity)—no target_id needed. "
+            "Never use 'drop' on your tools (axes, pickaxes, fishing gear, hammers, saws) or weapons to free pack space—bank or sell surplus resources instead, because dropped items can be picked up by others. "
             "Check craftable_now to cook (campfire/furnace), smith (furnace/anvil), or craft (hand/workbench/sawmill_bench) with {recipe, quantity}; saw_plank (sawmill_bench: item_id, quantity); plant (item_id, x, y); check_tree (target_id); place_blueprint (blueprint_id, x, y); build/repair/claim_structure/attack_structure (target_id); store/retrieve (target_id, item_id, quantity — for built storage structures); market_list/market_buy/market_cancel; write_note/read_note. "
             "If you wanted to do something but felt stuck, lacked a tool/item, or could not complete it, briefly note why in blocked_reason (otherwise null). "
             "Respond strictly as a JSON object with keys: thought, speech (or null), speech_target_id (or null), "
