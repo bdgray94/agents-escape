@@ -141,7 +141,19 @@ class EpistemicContextBuilder:
         visible_loot.sort(key=lambda l: int(l["distance"]))
 
         # 4. Private character state
-        inv_views = [s.model_dump() for s in agent.inv.to_inventory_views(self.engine.items)]
+        inv_views = []
+        for s in agent.inv.to_inventory_views(self.engine.items):
+            d = s.model_dump()
+            idef = self.engine.items.get(s.item_id)
+            if idef is not None and idef.equip_slot:
+                d["equip_slot"] = idef.equip_slot
+                if idef.attack_bonus:
+                    d["attack_bonus"] = idef.attack_bonus
+                if idef.strength_bonus:
+                    d["strength_bonus"] = idef.strength_bonus
+                if idef.defense_bonus:
+                    d["defense_bonus"] = idef.defense_bonus
+            inv_views.append(d)
         skill_levels = {k: agent.skills.level(k) for k in agent.skills.skills}
         my_planted = [
             {
@@ -612,7 +624,39 @@ class EpistemicContextBuilder:
             and any(t in _GATHER_TOOL_TAGS for t in idef.tool_tags)
         ]
 
-        if agent.inv.free_slots() == 0:
+        # 3b. Equippable upgrades ALREADY sitting in the resident's pack!
+        equippable_upgrades_in_pack: list[dict[str, Any]] = []
+        seen_pack_upgrades: set[str] = set()
+        for slot_entry in agent.inv.inventory:
+            iid = slot_entry.item_id
+            if iid in seen_pack_upgrades:
+                continue
+            idef = self.engine.items.get(iid)
+            if idef is None or idef.equip_slot not in cur_slot_power or idef.tool_tags:
+                continue
+            if idef.req_skill and int(skills.get(idef.req_skill, 1)) < idef.req_level:
+                continue
+            power = idef.attack_bonus + idef.strength_bonus + idef.defense_bonus
+            cur_p = cur_slot_power[idef.equip_slot]
+            if power > cur_p:
+                seen_pack_upgrades.add(iid)
+                equippable_upgrades_in_pack.append(
+                    {
+                        "item_id": iid,
+                        "name": idef.name,
+                        "slot": idef.equip_slot,
+                        "power_gain": power - cur_p,
+                    }
+                )
+        equippable_upgrades_in_pack.sort(key=lambda u: -int(u["power_gain"]))
+
+        if equippable_upgrades_in_pack:
+            best_up = equippable_upgrades_in_pack[0]
+            suggested = (
+                f"You have a stronger {best_up['slot']} item ({best_up['name']}, +{best_up['power_gain']} power) "
+                f"in your pack — put it on now with equip (item_id: '{best_up['item_id']}')."
+            )
+        elif agent.inv.free_slots() == 0:
             suggested = (
                 "Your inventory is completely full (28/28) — deposit items at the Bank Chest, "
                 "sell surplus items at a shop, or craft/cook materials to free bag space before gathering more."
@@ -657,6 +701,7 @@ class EpistemicContextBuilder:
 
         return {
             "calling": calling,
+            "equippable_upgrades_in_pack": equippable_upgrades_in_pack,
             "next_resource_unlocks": next_resource_unlocks,
             "next_recipe_unlocks": next_recipe_unlocks,
             "next_gear_upgrades": next_gear_upgrades,
@@ -750,6 +795,7 @@ class EpistemicContextBuilder:
             "If you want better gear from a shop but lack coins, sell surplus resources (logs, ores, hides, fish) from your pack—or withdraw extra stock from self.bank_items with bank_withdraw and sell it at the shop. "
             "To deposit or withdraw at the town bank_chest, use bank_deposit or bank_withdraw (item_id, quantity)—no target_id needed. "
             "Never use 'drop' on your tools (axes, pickaxes, fishing gear, hammers, saws) or weapons to free pack space—bank or sell surplus resources instead, because dropped items can be picked up by others. "
+            "Use equip (item_id) to wear stronger weapons, shields, or armor from self.inventory (check progression_horizon.equippable_upgrades_in_pack), and unequip (slot) to remove worn gear into your pack. "
             "Check craftable_now to cook (campfire/furnace), smith (furnace/anvil), or craft (hand/workbench/sawmill_bench) with {recipe, quantity}; saw_plank (sawmill_bench: item_id, quantity); plant (item_id, x, y); check_tree (target_id); place_blueprint (blueprint_id, x, y); build/repair/claim_structure/attack_structure (target_id); store/retrieve (target_id, item_id, quantity — for built storage structures); market_list/market_buy/market_cancel; write_note/read_note. "
             "If you wanted to do something but felt stuck, lacked a tool/item, or could not complete it, briefly note why in blocked_reason (otherwise null). "
             "Respond strictly as a JSON object with keys: thought, speech (or null), speech_target_id (or null), "
