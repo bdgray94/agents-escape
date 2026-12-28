@@ -250,3 +250,128 @@ async def test_bulk_replace_world_objects_persists_across_restart(tmp_path: Path
     finally:
         await engine2.shutdown()
 
+
+@pytest.mark.asyncio
+async def test_multi_yield_fly_fishing_spot_with_custom_tool_and_bait(tmp_path: Path) -> None:
+    from app.sim.osrs_wiki import map_wikitext_to_item
+
+    # Verify OSRS Wiki importer distinguishes fishing tool tags
+    for title, expected_tag in (
+        ("Fly fishing rod", "fly_fishing_rod"),
+        ("Fishing rod", "fishing_rod"),
+        ("Lobster pot", "lobster_pot"),
+        ("Harpoon", "harpoon"),
+        ("Small fishing net", "fishing_net"),
+    ):
+        parsed = map_wikitext_to_item(title, f"{{{{Infobox Item|name={title}|value=5}}}}")
+        assert parsed["payload"]["tool_tags"] == [expected_tag]
+
+    cfg = ServerConfig(
+        map_path=DEFAULT_MAP_PATH,
+        db_path=tmp_path / "fly_fish.db",
+        llm_provider="mock",
+        initial_agent_count=0,
+    )
+    engine = WorldEngine(cfg, WorldMap.from_json_file(cfg.map_path), WorldDatabase(cfg.db_path), rng_seed=7)
+    await engine.initialize()
+    try:
+        gm = GameConnectionManager(engine)
+        app = create_observer_app(engine, gm)
+        client = TestClient(app)
+
+        # Create fly fishing rod, feather, raw_trout, raw_salmon
+        for iid, info in (
+            ("fly_fishing_rod", {"name": "Fly Fishing Rod", "category": "tool", "tool_tags": ["fly_fishing_rod"], "tool_tier": 1, "value": 5}),
+            ("feather", {"name": "Feather", "category": "misc", "stackable": True, "value": 2}),
+            ("raw_trout", {"name": "Raw Trout", "category": "resource", "value": 20}),
+            ("raw_salmon", {"name": "Raw Salmon", "category": "resource", "value": 45}),
+        ):
+            await engine.admin_upsert_item(iid, info)
+
+        # Create fly_fishing_spot requiring fly_fishing_rod + 1x feather, yielding Trout (L20) & Salmon (L30)
+        r_asset = client.post(
+            "/observer/api/admin/assets",
+            json={
+                "kind": "fly_fishing_spot",
+                "name": "Lure Fishing Spot",
+                "asset_category": "fishing",
+                "skill": "fishing",
+                "req_level": 20,
+                "tool_tag": "fly_fishing_rod",
+                "yield_item": "raw_trout",
+                "xp": 50,
+                "cycle_ticks": 1,
+                "base_success": 1.0,
+                "deplete_chance": 0.0,
+                "consume_item": "feather",
+                "consume_qty": 1,
+                "yields": [
+                    {"item_id": "raw_trout", "req_level": 20, "xp": 50, "weight": 1.0},
+                    {"item_id": "raw_salmon", "req_level": 30, "xp": 70, "weight": 1.0},
+                ],
+            },
+        )
+        assert r_asset.status_code == 200
+
+        sx, sy = engine.world_map.spawn_tile
+        r_place = client.post(
+            "/observer/api/admin/objects",
+            json={"kind": "fly_fishing_spot", "x": sx + 1, "y": sy, "permanent": True},
+        )
+        assert r_place.status_code == 200
+        spot_id = r_place.json()["object"]["id"]
+
+        manager = AgentManager(engine, llm_provider=HeuristicMockLLMProvider(rng_seed=7), rng_seed=7)
+        await manager.initialize(spawn_initial_if_empty=False)
+        await manager.spawn_arrival_batch(count=1, names=["Angler"])
+        aid = next(iter(manager.profiles.keys()))
+        angler = engine.entities[aid]
+        from app.sim.skills import xp_for_level
+
+        angler.x, angler.y = sx, sy
+        angler.skills.skills["fishing"].xp = xp_for_level(20)
+        angler.skills.skills["fishing"].level = 20
+
+        # 1. Holding only a fishing_net fails with MISSING_REQUIRED_TOOL
+        res_no_rod = engine.submit_action(
+            aid, ActionRequest(request_id="f1", action="gather", params={"target_id": spot_id})
+        )
+        assert res_no_rod.reason_code == "MISSING_REQUIRED_TOOL"
+
+        # 2. Holding fly_fishing_rod without feathers fails with MISSING_CONSUMABLE
+        angler.inv.add_item(engine.items, "fly_fishing_rod", 1)
+        res_no_bait = engine.submit_action(
+            aid, ActionRequest(request_id="f2", action="gather", params={"target_id": spot_id})
+        )
+        assert res_no_bait.reason_code == "MISSING_CONSUMABLE"
+
+        # 3. At Fishing L20 with 2 feathers -> catches ONLY raw_trout and consumes 2 feathers, then stops
+        angler.inv.add_item(engine.items, "feather", 2)
+        res_go = engine.submit_action(
+            aid, ActionRequest(request_id="f3", action="gather", params={"target_id": spot_id})
+        )
+        assert res_go.status == "accepted"
+        for _ in range(12):
+            await engine.step_tick()
+        assert angler.inv.count_item("feather") == 0
+        assert angler.inv.count_item("raw_trout") == 2
+        assert angler.inv.count_item("raw_salmon") == 0
+        assert angler.gathering_target_id is None
+
+        # 4. At Fishing L35 with 14 feathers -> catches BOTH raw_trout and raw_salmon!
+        angler.skills.skills["fishing"].xp = xp_for_level(35)
+        angler.skills.skills["fishing"].level = 35
+        angler.inv.add_item(engine.items, "feather", 14)
+        res_go2 = engine.submit_action(
+            aid, ActionRequest(request_id="f4", action="gather", params={"target_id": spot_id})
+        )
+        assert res_go2.status == "accepted"
+        for _ in range(45):
+            await engine.step_tick()
+        assert angler.inv.count_item("feather") == 0
+        assert angler.inv.count_item("raw_trout") > 2
+        assert angler.inv.count_item("raw_salmon") > 0
+    finally:
+        await engine.shutdown()
+
+

@@ -2128,13 +2128,24 @@ class WorldEngine:
                 "INSUFFICIENT_SKILL_LEVEL",
                 f"Requires {res_def.skill.capitalize()} level {res_def.req_level} to gather from {obj.name}.",
             )
-        if actor.inv.has_tool_tag(self.items, res_def.tool_tag) is None:
+        if res_def.tool_tag and actor.inv.has_tool_tag(self.items, res_def.tool_tag) is None:
             return (
                 None,
                 "MISSING_REQUIRED_TOOL",
                 f"You need a {res_def.tool_tag.replace('_', ' ')} to gather from {obj.name}.",
             )
-        if not actor.inv.can_add_item(self.items, res_def.yield_item, 1):
+        if res_def.consume_item and actor.inv.count_item(res_def.consume_item) < res_def.consume_qty:
+            cdef = self.items.get(res_def.consume_item)
+            cname = cdef.name if cdef else res_def.consume_item.replace("_", " ")
+            return (
+                None,
+                "MISSING_CONSUMABLE",
+                f"You need {res_def.consume_qty}x {cname} to gather from {obj.name}.",
+            )
+        can_fit = actor.inv.can_add_item(self.items, res_def.yield_item, 1)
+        if not can_fit and res_def.consume_item and actor.inv.count_item(res_def.consume_item) == res_def.consume_qty:
+            can_fit = True
+        if not can_fit:
             return None, "INVENTORY_FULL", "Your inventory is full."
         return res_def, None, ""
 
@@ -2165,9 +2176,9 @@ class WorldEngine:
             kind_l = obj.kind.lower()
             kind_sing = kind_l.rstrip("s") if len(kind_l) > 3 else kind_l
             name_l = obj.name.lower()
-            yield_l = (res_def.yield_item or "").lower()
+            yield_ids = {y.item_id.lower() for y in res_def.effective_yields()}
 
-            if kind_l == needle or kind_sing == needle_sing or yield_l == needle:
+            if kind_l == needle or kind_sing == needle_sing or needle in yield_ids:
                 priority = 0
             elif needle in kind_l or needle_plain in name_l or (needle_sing and needle_sing in kind_l):
                 priority = 1
@@ -6568,9 +6579,28 @@ class WorldEngine:
                 continue
 
             pt = self.planted_trees.get(obj.id)
-            tool = ent.inv.has_tool_tag(self.items, res_def.tool_tag)
+            tool = ent.inv.has_tool_tag(self.items, res_def.tool_tag) if res_def.tool_tag else None
             tool_tier = tool.tool_tier if tool else 1
             lvl = ent.skills.level(res_def.skill)
+
+            # Verify consumable bait/item is still present before attempting cycle
+            if res_def.consume_item and ent.inv.count_item(res_def.consume_item) < res_def.consume_qty:
+                cdef = self.items.get(res_def.consume_item)
+                cname = cdef.name if cdef else res_def.consume_item.replace("_", " ")
+                ent.gathering_target_id = None
+                ent.activity = "idle"
+                self._pending_action_results.append(
+                    ActionResult(
+                        request_id=f"gather_{self.current_tick}",
+                        actor_id=ent.id,
+                        tick_resolved=self.current_tick,
+                        status="rejected",
+                        reason_code="MISSING_CONSUMABLE",
+                        message=f"You ran out of {cname} to gather from {obj.name}.",
+                    )
+                )
+                continue
+
             # Planted mature trees always yield from their finite high-yield pool; natural trees roll chance
             if pt is not None:
                 succeeded = True
@@ -6584,15 +6614,36 @@ class WorldEngine:
                 succeeded = self.rng.random() <= chance
 
             if succeeded:
-                ent.inv.add_item(self.items, res_def.yield_item, 1)
+                if res_def.consume_item:
+                    ent.inv.remove_item(res_def.consume_item, res_def.consume_qty)
+
+                all_yields = res_def.effective_yields()
+                eligible = [y for y in all_yields if y.req_level <= lvl]
+                if not eligible and all_yields:
+                    eligible = [all_yields[0]]
+                if len(eligible) == 1:
+                    chosen = eligible[0]
+                elif eligible:
+                    chosen = self.rng.choices(
+                        eligible,
+                        weights=[max(0.05, float(y.weight)) for y in eligible],
+                        k=1,
+                    )[0]
+                else:
+                    chosen = None
+
+                yielded_item_id = chosen.item_id if chosen is not None else res_def.yield_item
+                yielded_xp = chosen.xp if chosen is not None else res_def.xp
+
+                ent.inv.add_item(self.items, yielded_item_id, 1)
                 ent.sync_coins()
                 if ent.is_inhabitant:
                     self._inc_stat(ent.id, "items_gathered", 1)
                 gained_xp, leveled_up, new_lvl = ent.skills.add_xp(
-                    res_def.skill, res_def.xp, self.config.xp_rate_multiplier
+                    res_def.skill, yielded_xp, self.config.xp_rate_multiplier
                 )
-                idef = self.items.get(res_def.yield_item)
-                item_name = idef.name if idef else res_def.yield_item
+                idef = self.items.get(yielded_item_id)
+                item_name = idef.name if idef else yielded_item_id
 
                 # Rare seed drop ONLY from naturally spawning nodes (never from planted trees!)
                 dropped_seed_id: str | None = None
@@ -6655,7 +6706,7 @@ class WorldEngine:
                         status="completed",
                         message=msg,
                         details={
-                            "item_id": res_def.yield_item,
+                            "item_id": yielded_item_id,
                             "skill": res_def.skill,
                             "xp_gained": gained_xp,
                             "level": new_lvl,
@@ -6722,7 +6773,10 @@ class WorldEngine:
                             other.activity = "idle"
                     continue
 
-                if not ent.inv.can_add_item(self.items, res_def.yield_item, 1):
+                out_of_bait = bool(
+                    res_def.consume_item and ent.inv.count_item(res_def.consume_item) < res_def.consume_qty
+                )
+                if out_of_bait or not ent.inv.can_add_item(self.items, yielded_item_id, 1):
                     ent.gathering_target_id = None
                     ent.activity = "idle"
                     continue
@@ -7590,10 +7644,26 @@ class WorldEngine:
         if skill is not None:
             if skill not in ("woodcutting", "mining", "fishing"):
                 raise ValueError("Gatherable asset skill must be 'woodcutting', 'mining', or 'fishing'.")
-            yield_item = str(info.get("yield_item", "")).strip()
+            yield_item = str(info.get("yield_item", "")).strip().lower()
+            raw_yields = info.get("yields") or []
+            if not yield_item and isinstance(raw_yields, list) and raw_yields:
+                yield_item = str((raw_yields[0] or {}).get("item_id", "")).strip().lower()
             if not yield_item or self.items.get(yield_item) is None:
                 raise ValueError(
                     f"Unknown yield_item '{yield_item}'. Create it in Item Forge first or select an existing item."
+                )
+            if isinstance(raw_yields, list):
+                for y in raw_yields:
+                    if isinstance(y, dict):
+                        yid = str(y.get("item_id", "")).strip().lower()
+                        if yid and self.items.get(yid) is None:
+                            raise ValueError(
+                                f"Unknown yield item '{yid}' in multi-yield table. Create it in Item Forge first."
+                            )
+            consume_item = str(info.get("consume_item") or "").strip().lower()
+            if consume_item and self.items.get(consume_item) is None:
+                raise ValueError(
+                    f"Unknown consume_item '{consume_item}'. Create it in Item Forge first."
                 )
 
         adef = self.asset_types.upsert_asset(slug, info)

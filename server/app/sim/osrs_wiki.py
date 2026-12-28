@@ -286,10 +286,22 @@ def map_wikitext_to_item(
         tool_tags.append("pickaxe")
     elif re.search(r"\baxe\b", lower_name) and "battleaxe" not in lower_name:
         tool_tags.append("axe")
-    elif "fishing net" in lower_name or "fishing rod" in lower_name or "harpoon" in lower_name:
+    elif "fly fishing rod" in lower_name:
+        tool_tags.append("fly_fishing_rod")
+    elif "fishing rod" in lower_name or "barbarian rod" in lower_name:
+        tool_tags.append("fishing_rod")
+    elif "lobster pot" in lower_name:
+        tool_tags.append("lobster_pot")
+    elif "harpoon" in lower_name:
+        tool_tags.append("harpoon")
+    elif "big fishing net" in lower_name:
+        tool_tags.append("big_fishing_net")
+    elif "fishing net" in lower_name:
         tool_tags.append("fishing_net")
     elif "hammer" in lower_name and "warhammer" not in lower_name:
         tool_tags.append("hammer")
+    elif re.search(r"\bsaw\b", lower_name):
+        tool_tags.append("saw")
     elif "tinderbox" in lower_name:
         tool_tags.append("tinderbox")
 

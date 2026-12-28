@@ -160,6 +160,22 @@ BASE_RESOURCE_META: dict[str, dict[str, Any]] = {
 
 
 @dataclass(frozen=True)
+class ResourceYieldEntry:
+    item_id: str
+    req_level: int = 1
+    xp: int = 15
+    weight: float = 1.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "item_id": self.item_id,
+            "req_level": self.req_level,
+            "xp": self.xp,
+            "weight": self.weight,
+        }
+
+
+@dataclass(frozen=True)
 class ResourceTypeDef:
     object_kind: str
     skill: str
@@ -175,6 +191,23 @@ class ResourceTypeDef:
     depleted_name: str
     seed_item_id: str = ""
     seed_drop_chance: float = 0.0
+    yields: tuple[ResourceYieldEntry, ...] = ()
+    consume_item: str = ""
+    consume_qty: int = 1
+
+    def effective_yields(self) -> tuple[ResourceYieldEntry, ...]:
+        if self.yields:
+            return self.yields
+        if self.yield_item:
+            return (
+                ResourceYieldEntry(
+                    item_id=self.yield_item,
+                    req_level=self.req_level,
+                    xp=self.xp,
+                    weight=1.0,
+                ),
+            )
+        return ()
 
 
 @dataclass(frozen=True)
@@ -202,20 +235,25 @@ class AssetTypeDef:
     # Rare seed drop from natural nodes (Farming Stage 4B, editable via Asset Forge)
     seed_item_id: str = ""
     seed_drop_chance: float = 0.0
+    # Multi-yield table (e.g. Raw Trout L20 + Raw Salmon L30) & consumable bait (e.g. Feather, Fishing bait)
+    yields: tuple[ResourceYieldEntry, ...] = ()
+    consume_item: str = ""
+    consume_qty: int = 1
 
     @property
     def is_gatherable(self) -> bool:
-        return bool(self.skill and self.yield_item)
+        return bool(self.skill and (self.yield_item or self.yields))
 
     def to_resource_type_def(self) -> ResourceTypeDef | None:
         if not self.is_gatherable or not self.skill:
             return None
+        primary_item = self.yield_item or (self.yields[0].item_id if self.yields else "")
         return ResourceTypeDef(
             object_kind=self.kind,
             skill=self.skill,
             req_level=self.req_level,
             tool_tag=self.tool_tag,
-            yield_item=self.yield_item,
+            yield_item=primary_item,
             xp=self.xp,
             cycle_ticks=self.cycle_ticks,
             base_success=self.base_success,
@@ -225,6 +263,9 @@ class AssetTypeDef:
             depleted_name=self.depleted_name or f"Depleted {self.name}",
             seed_item_id=self.seed_item_id,
             seed_drop_chance=self.seed_drop_chance,
+            yields=self.yields,
+            consume_item=self.consume_item,
+            consume_qty=self.consume_qty,
         )
 
     def to_dict(self, *, is_custom: bool = False) -> dict[str, Any]:
@@ -250,6 +291,9 @@ class AssetTypeDef:
             "depleted_name": self.depleted_name,
             "seed_item_id": self.seed_item_id,
             "seed_drop_chance": self.seed_drop_chance,
+            "yields": [y.to_dict() for y in self.yields],
+            "consume_item": self.consume_item,
+            "consume_qty": self.consume_qty,
             "is_gatherable": self.is_gatherable,
             "is_custom": is_custom,
         }
@@ -306,13 +350,42 @@ class AssetTypeRegistry:
             "mining": "pickaxe",
             "fishing": "fishing_net",
         }.get(skill or "", "")
-        tool_tag = str(info.get("tool_tag") if info.get("tool_tag") is not None else default_tool).strip()
+        tool_tag = str(info.get("tool_tag") if info.get("tool_tag") is not None else default_tool).strip().lower().replace(" ", "_")
         name = str(info.get("name") or kind.replace("_", " ").title()).strip()
         default_depleted = (
             f"{name} Stump"
             if cat == "tree"
             else ("Calm Water" if cat == "fishing" else f"Depleted {name}")
         )
+
+        parsed_yields: list[ResourceYieldEntry] = []
+        raw_yields = info.get("yields")
+        if isinstance(raw_yields, list):
+            for entry in raw_yields:
+                if not isinstance(entry, dict):
+                    continue
+                yid = str(entry.get("item_id") or "").strip().lower()
+                if not yid:
+                    continue
+                parsed_yields.append(
+                    ResourceYieldEntry(
+                        item_id=yid,
+                        req_level=max(1, min(99, int(entry.get("req_level", info.get("req_level", 1))))),
+                        xp=max(0, int(entry.get("xp", info.get("xp", 15)))),
+                        weight=max(0.05, min(100.0, float(entry.get("weight", 1.0)))),
+                    )
+                )
+
+        primary_yield = str(info.get("yield_item", "")).strip().lower()
+        if not primary_yield and parsed_yields:
+            primary_yield = parsed_yields[0].item_id
+        base_req_level = max(1, min(99, int(info.get("req_level", 1))))
+        if parsed_yields:
+            base_req_level = min(base_req_level, min(y.req_level for y in parsed_yields))
+
+        consume_item = str(info.get("consume_item") or "").strip().lower()
+        consume_qty = max(1, min(100, int(info.get("consume_qty", 1) or 1))) if consume_item else 1
+
         return AssetTypeDef(
             kind=kind,
             name=name,
@@ -323,9 +396,9 @@ class AssetTypeRegistry:
             description=str(info.get("description", "")).strip(),
             interact_message=str(info.get("interact_message", "")).strip(),
             skill=skill,
-            req_level=max(1, min(99, int(info.get("req_level", 1)))),
+            req_level=base_req_level,
             tool_tag=tool_tag,
-            yield_item=str(info.get("yield_item", "")).strip(),
+            yield_item=primary_yield,
             xp=max(0, int(info.get("xp", 0))),
             cycle_ticks=max(1, min(20, int(info.get("cycle_ticks", 3)))),
             base_success=max(0.05, min(1.0, float(info.get("base_success", 0.45)))),
@@ -337,6 +410,9 @@ class AssetTypeRegistry:
             else "",
             seed_item_id=str(info.get("seed_item_id") or "").strip().lower(),
             seed_drop_chance=max(0.0, min(1.0, float(info.get("seed_drop_chance", 0.0)))),
+            yields=tuple(parsed_yields),
+            consume_item=consume_item,
+            consume_qty=consume_qty,
         )
 
     @classmethod
