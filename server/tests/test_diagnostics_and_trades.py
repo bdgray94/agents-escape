@@ -193,3 +193,52 @@ async def test_diagnostics_records_rejections_ignored_trades_blocked_and_autowal
         assert r_after.json()["total_buffered"] == 0
     finally:
         await engine.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_move_to_blocked_bank_chest_auto_walks_adjacent_and_landmarks_are_walkable(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path)
+    world_map = WorldMap.from_json_file(cfg.map_path)
+    db = WorldDatabase(cfg.db_path)
+    engine = WorldEngine(cfg, world_map, db, rng_seed=42)
+    await engine.initialize()
+    try:
+        bank_objs = [o for o in world_map.objects.values() if o.kind == "bank_chest"]
+        assert bank_objs, "Default map must contain a bank_chest"
+        bank = bank_objs[0]
+
+        llm = _ScriptedLLMProvider(
+            [
+                AgentDecisionOutput(
+                    thought="Heading to the bank chest to deposit logs",
+                    action="move_to",
+                    action_params={"x": bank.x, "y": bank.y},
+                )
+            ]
+        )
+        manager = AgentManager(engine, llm_provider=llm, rng_seed=42)
+        await manager.initialize(spawn_initial_if_empty=False)
+        await manager.spawn_arrival_batch(count=1, names=["Elin"])
+        aid = next(iter(manager.profiles.keys()))
+        agent = engine.entities[aid]
+
+        # 1. All known_landmarks coordinates must be walkable stand tiles
+        ctx, _, _ = await manager.context_builder.build_decision_context(
+            agent=agent,
+            profile=manager.profiles[aid],
+            recent_heard_speech=[],
+            wake_reason="test_landmarks",
+        )
+        for lm in ctx["known_landmarks"]:
+            assert world_map.is_walkable(lm["x"], lm["y"], entity_id=aid), f"Landmark {lm} not walkable"
+
+        # 2. Moving directly onto the blocked bank_chest tile auto-walks to an adjacent walkable tile
+        res = await manager.step_agent_decision(aid, reason="deposit_logs")
+        assert res["diagnostic"]["outcome"] == "auto_walk"
+        assert res["diagnostic"]["auto_walked"] is True
+        assert agent.activity == "moving" or world_map.chebyshev_distance(agent.x, agent.y, bank.x, bank.y) <= 1
+    finally:
+        await engine.shutdown()
+

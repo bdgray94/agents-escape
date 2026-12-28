@@ -1150,9 +1150,56 @@ class AgentManager:
         params: dict[str, Any],
         act_res: ActionResult,
     ) -> ActionResult | None:
-        """If an agent tried cook/smith/craft/buy/sell/bank/trade while a few tiles too far, walk toward the target."""
+        """If an agent tried move_to onto a blocked object tile or cook/smith/craft/buy/sell/bank/trade out of range, walk to an adjacent walkable tile."""
         code = act_res.reason_code or ""
         wm = self.engine.world_map
+
+        # If move_to targeted an unwalkable fixture/object tile (e.g. bank_chest, tree, furnace), walk next to it
+        if code == "TARGET_NOT_WALKABLE" and action == "move_to":
+            try:
+                tx = int(params["x"])
+                ty = int(params["y"])
+            except (KeyError, TypeError, ValueError):
+                return None
+            for radius in (1, 2):
+                adj = wm.walkable_tiles_in_range(tx, ty, radius)
+                if adj:
+                    dest = min(
+                        adj,
+                        key=lambda pt: (
+                            wm.chebyshev_distance(agent.x, agent.y, pt[0], pt[1]),
+                            wm.chebyshev_distance(tx, ty, pt[0], pt[1]),
+                        ),
+                    )
+                    walk_res = self.engine.submit_action(
+                        agent.id,
+                        ActionRequest(
+                            request_id=f"ag_walk_{uuid.uuid4().hex[:8]}",
+                            action="move_to",
+                            params={"x": dest[0], "y": dest[1]},
+                        ),
+                    )
+                    if walk_res.status in ("accepted", "completed"):
+                        self._last_action_feedback[agent.id] = {
+                            "action": action,
+                            "status": "approaching",
+                            "reason_code": code,
+                            "message": f"Tile ({tx}, {ty}) is occupied, so I walked to the adjacent tile ({dest[0]}, {dest[1]}) instead.",
+                            "tick": self.engine.current_tick,
+                        }
+                        return walk_res
+            return None
+
+        # Helpful feedback nudge when gather fails due to full inventory
+        if code == "INVENTORY_FULL" and action == "gather":
+            self._last_action_feedback[agent.id] = {
+                "action": action,
+                "status": "rejected",
+                "reason_code": code,
+                "message": "My pack is full—I should deposit items at the bank chest (bank_deposit), sell at the shop, cook/craft, or drop extra items before gathering more.",
+                "tick": self.engine.current_tick,
+            }
+            return None
 
         # Trade partner auto-walk when OUT_OF_RANGE
         if code == "OUT_OF_RANGE" and action in ("trade_accept", "trade_offer"):
