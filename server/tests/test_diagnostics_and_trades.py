@@ -292,3 +292,79 @@ async def test_move_to_blocked_bank_chest_auto_walks_adjacent_and_landmarks_are_
     finally:
         await engine.shutdown()
 
+
+@pytest.mark.asyncio
+async def test_clamped_sell_and_crafting_and_banked_item_auto_walk(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    world_map = WorldMap.from_json_file(cfg.map_path)
+    db = WorldDatabase(cfg.db_path)
+    engine = WorldEngine(cfg, world_map, db, rng_seed=42)
+    await engine.initialize()
+    try:
+        shop_objs = [o for o in world_map.objects.values() if o.kind == "shop_counter"]
+        assert shop_objs
+        shop_adj = world_map.walkable_tiles_in_range(shop_objs[0].x, shop_objs[0].y, 1)
+        assert shop_adj
+
+        # 1. Requesting sell quantity 10 when holding 5 sells all 5 instead of rejecting
+        llm = _ScriptedLLMProvider(
+            [
+                # Agent has 0 logs in pack, 12 logs in bank, tries to sell logs at shop -> ITEM_IN_BANK -> auto-walk to bank
+                AgentDecisionOutput(
+                    thought="Selling my logs",
+                    action="sell",
+                    action_params={"shop_id": "barnaby_general", "item_id": "logs", "quantity": 10},
+                )
+            ]
+        )
+        manager = AgentManager(engine, llm_provider=llm, rng_seed=42)
+        await manager.initialize(spawn_initial_if_empty=False)
+        await manager.spawn_arrival_batch(count=1, names=["Faye"], spawn_xy=shop_adj[0])
+        aid = next(iter(manager.profiles.keys()))
+        agent = engine.entities[aid]
+        agent.x, agent.y = shop_adj[0]
+
+        agent.inv.add_item(engine.items, "logs", 5)
+        sell_res = engine.submit_action(
+            aid,
+            ActionRequest(
+                request_id="req_sell_clamp",
+                action="sell",
+                params={"shop_id": "barnaby_general", "item_id": "logs", "quantity": 10},
+            ),
+        )
+        assert sell_res.status == "completed"
+        assert sell_res.details["quantity"] == 5
+        assert agent.inv.count_item("logs") == 0
+
+        # 2. Requesting cook quantity 10 when holding 3 raw_shrimp cooks 3 instead of rejecting
+        campfires = [o for o in world_map.objects.values() if o.kind == "campfire"]
+        if campfires:
+            cf_adj = world_map.walkable_tiles_in_range(campfires[0].x, campfires[0].y, 1)
+            if cf_adj:
+                agent.x, agent.y = cf_adj[0]
+                agent.inv.add_item(engine.items, "raw_shrimp", 3)
+                cook_res = engine.submit_action(
+                    aid,
+                    ActionRequest(
+                        request_id="req_cook_clamp",
+                        action="cook",
+                        params={"recipe": "cooked_shrimp", "quantity": 10},
+                    ),
+                )
+                assert cook_res.status == "completed"
+                assert cook_res.details["quantity"] == 3
+                assert agent.inv.count_item("raw_shrimp") == 0
+
+        # 3. Trying to sell logs that are only in the bank triggers ITEM_IN_BANK + auto-walk to bank chest
+        agent.x, agent.y = shop_adj[0]
+        agent.inv.bank["logs"] = 12
+        dec = await manager.step_agent_decision(aid, reason="sell_banked_logs")
+        assert dec["diagnostic"]["reason_code"] == "ITEM_IN_BANK"
+        if not engine._is_near_bank(agent):
+            assert dec["diagnostic"]["outcome"] == "auto_walk"
+            assert dec["diagnostic"]["auto_walked"] is True
+    finally:
+        await engine.shutdown()
+
+

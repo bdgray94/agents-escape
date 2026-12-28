@@ -3860,15 +3860,37 @@ class WorldEngine:
                 message="You cannot sell coins for coins.",
             )
         idef = self.items.get(item_id)
-        if idef is None or actor.inv.count_item(item_id) < qty:
+        if idef is None:
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVALID_ITEM",
+                message=f"Unknown item '{item_id}'.",
+            )
+        have = actor.inv.count_item(item_id)
+        if have <= 0:
+            banked = actor.inv.bank.get(item_id, 0)
+            if banked > 0:
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="ITEM_IN_BANK",
+                    message=f"You have 0x {idef.name} in your pack, but {banked}x in your bank chest—withdraw them with bank_withdraw first.",
+                    details={"item_id": item_id, "in_bank": banked},
+                )
             return ActionResult(
                 request_id=req.request_id,
                 actor_id=actor.id,
                 tick_resolved=self.current_tick,
                 status="rejected",
                 reason_code="INSUFFICIENT_ITEMS",
-                message=f"You do not have {qty}x '{item_id}' to sell.",
+                message=f"You do not have any '{item_id}' in your pack to sell.",
             )
+        qty = min(qty, have)
         shop = self.shops.get(shop_id) or {"shop_id": shop_id, "name": "General Store", "stock": {}}
         entry = shop["stock"].get(item_id)
         unit_price = int(entry["sell_price"]) if entry is not None else max(1, idef.value // 2)
@@ -4067,18 +4089,36 @@ class WorldEngine:
         except (TypeError, ValueError):
             qty = 1
         have = actor.inv.count_item(log_id)
-        if have < qty:
+        if have <= 0:
+            banked = actor.inv.bank.get(log_id, 0)
+            if banked > 0:
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="ITEM_IN_BANK",
+                    message=f"You have 0x {log_id} in your pack, but {banked}x in your bank chest—withdraw them with bank_withdraw first.",
+                    details={"item_id": log_id, "in_bank": banked},
+                )
             return ActionResult(
                 request_id=req.request_id,
                 actor_id=actor.id,
                 tick_resolved=self.current_tick,
                 status="rejected",
                 reason_code="INSUFFICIENT_ITEMS",
-                message=f"You need {qty}x {log_id} to saw planks (you have {have}).",
+                message=f"You do not have any {log_id} in your pack to saw planks.",
             )
-        actor.inv.remove_item(log_id, qty)
-        if not actor.inv.add_item(self.items, out_item_id, qty):
-            actor.inv.add_item(self.items, log_id, qty)
+        qty = min(qty, have)
+        # Step down qty if inventory space is tighter than requested
+        actual_qty = 0
+        for try_qty in range(qty, 0, -1):
+            actor.inv.remove_item(log_id, try_qty)
+            if actor.inv.add_item(self.items, out_item_id, try_qty):
+                actual_qty = try_qty
+                break
+            actor.inv.add_item(self.items, log_id, try_qty)
+        if actual_qty <= 0:
             return ActionResult(
                 request_id=req.request_id,
                 actor_id=actor.id,
@@ -4087,6 +4127,7 @@ class WorldEngine:
                 reason_code="INVENTORY_FULL",
                 message="Your inventory is too full to hold planks.",
             )
+        qty = actual_qty
         gained_xp, leveled_up, new_lvl = actor.skills.add_xp(
             "construction", xp_each * qty, self.config.xp_rate_multiplier
         )
@@ -4173,24 +4214,47 @@ class WorldEngine:
                 message=f"You need a {rdef.requires_tool_tag.replace('_', ' ')} for {rdef.name}.",
             )
 
-        for mat_id, mat_need in rdef.inputs:
-            if actor.inv.count_item(mat_id) < mat_need * qty:
-                return ActionResult(
-                    request_id=req.request_id,
-                    actor_id=actor.id,
-                    tick_resolved=self.current_tick,
-                    status="rejected",
-                    reason_code="INSUFFICIENT_ITEMS",
-                    message=f"You need {mat_need * qty}x {mat_id} to make {qty}x {rdef.name}.",
-                )
+        if rdef.inputs:
+            max_craftable = min(
+                actor.inv.count_item(mat_id) // mat_need for mat_id, mat_need in rdef.inputs
+            )
+            if max_craftable <= 0:
+                for mat_id, mat_need in rdef.inputs:
+                    have_mat = actor.inv.count_item(mat_id)
+                    if have_mat < mat_need:
+                        banked = actor.inv.bank.get(mat_id, 0)
+                        if banked > 0:
+                            return ActionResult(
+                                request_id=req.request_id,
+                                actor_id=actor.id,
+                                tick_resolved=self.current_tick,
+                                status="rejected",
+                                reason_code="ITEM_IN_BANK",
+                                message=f"You need {mat_need}x {mat_id} in your pack (have {have_mat}, but {banked}x in bank chest—withdraw with bank_withdraw first).",
+                                details={"item_id": mat_id, "in_bank": banked},
+                            )
+                        return ActionResult(
+                            request_id=req.request_id,
+                            actor_id=actor.id,
+                            tick_resolved=self.current_tick,
+                            status="rejected",
+                            reason_code="INSUFFICIENT_ITEMS",
+                            message=f"You need {mat_need}x {mat_id} to make {rdef.name} (you have {have_mat}).",
+                        )
+            qty = min(qty, max_craftable)
 
-        total_out = rdef.output_qty * qty
-        for mat_id, mat_need in rdef.inputs:
-            actor.inv.remove_item(mat_id, mat_need * qty)
-        if not actor.inv.add_item(self.items, rdef.output_item, total_out):
-            # Refund inputs if inventory cannot hold output
+        # Step down qty if inventory space is tighter than requested
+        actual_qty = 0
+        for try_qty in range(qty, 0, -1):
+            total_try = rdef.output_qty * try_qty
             for mat_id, mat_need in rdef.inputs:
-                actor.inv.add_item(self.items, mat_id, mat_need * qty)
+                actor.inv.remove_item(mat_id, mat_need * try_qty)
+            if actor.inv.add_item(self.items, rdef.output_item, total_try):
+                actual_qty = try_qty
+                break
+            for mat_id, mat_need in rdef.inputs:
+                actor.inv.add_item(self.items, mat_id, mat_need * try_qty)
+        if actual_qty <= 0:
             return ActionResult(
                 request_id=req.request_id,
                 actor_id=actor.id,
@@ -4199,6 +4263,8 @@ class WorldEngine:
                 reason_code="INVENTORY_FULL",
                 message="Your inventory does not have space for the crafted items.",
             )
+        qty = actual_qty
+        total_out = rdef.output_qty * qty
 
         gained_xp, leveled_up, new_lvl = actor.skills.add_xp(
             expected_skill, rdef.xp * qty, self.config.xp_rate_multiplier
