@@ -1280,6 +1280,18 @@ class AgentManager:
                     target_kinds = {"workbench", "sawmill_bench"}
         elif code == "NOT_NEAR_SHOP":
             target_kinds = {"shop_counter"}
+        elif code == "ITEM_IN_BANK":
+            needed_item = str((act_res.details or {}).get("item_id") or params.get("item_id") or "items")
+            if self.engine._is_near_bank(agent):
+                self._last_action_feedback[agent.id] = {
+                    "action": action,
+                    "status": "rejected",
+                    "reason_code": code,
+                    "message": f"'{needed_item}' is in your bank chest, not your pack—call bank_withdraw (item_id='{needed_item}') right now before trying {action} again.",
+                    "tick": self.engine.current_tick,
+                }
+                return None
+            target_kinds = {"bank_chest"}
         elif code == "NOT_NEAR_BANK" or (
             code == "OUT_OF_RANGE" and action in ("bank_deposit", "bank_withdraw")
         ):
