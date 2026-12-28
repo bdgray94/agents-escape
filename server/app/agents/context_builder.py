@@ -364,6 +364,45 @@ class EpistemicContextBuilder:
             if len(known_landmarks) >= 14:
                 break
 
+        # Named map areas / towns so residents know where they are and where they can travel
+        cur_area_obj = self.engine.area_at(agent.x, agent.y)
+        current_area = cur_area_obj["name"] if cur_area_obj else "Wilderness"
+        known_areas: list[dict[str, Any]] = []
+        for area in self.engine.named_areas_list()[:16]:
+            ax, ay = _walkable_stand_tile(int(area["x"]), int(area["y"]))
+            dist = world_map.chebyshev_distance(agent.x, agent.y, ax, ay)
+            entry_area: dict[str, Any] = {
+                "name": area["name"],
+                "x": ax,
+                "y": ay,
+                "distance": dist,
+            }
+            if area.get("description"):
+                entry_area["description"] = area["description"]
+            known_areas.append(entry_area)
+
+        # Unread urgent notice board proclamation (only shown once per notice_id!)
+        unread_urgent_notice: dict[str, Any] | None = None
+        motd = self.engine.notice_motd or {}
+        notice_id = int(motd.get("notice_id", 0) or 0)
+        if motd.get("urgent") and notice_id > 0 and str(motd.get("message", "")).strip():
+            read_key = f"read_notice_{notice_id}"
+            already_read = any(str(k.get("subject_key", "")) == read_key for k in all_knowledge)
+            if not already_read:
+                board_coords: list[int] | None = None
+                for obj in world_map.objects.values():
+                    if obj.kind == "notice_board":
+                        bx, by = _walkable_stand_tile(obj.x, obj.y)
+                        board_coords = [bx, by]
+                        break
+                unread_urgent_notice = {
+                    "notice_id": notice_id,
+                    "author": str(motd.get("author", "Town Crier")),
+                    "message": str(motd.get("message", "")).strip(),
+                    "board_coords": board_coords,
+                    "hint": "The town bell rang for this urgent village notice — take note of its news.",
+                }
+
         day_phase = self.engine.world_time.phase
         day_rhythm = _PHASE_RHYTHM_CUES.get(day_phase, _PHASE_RHYTHM_CUES["day"])
         progression_horizon = self._build_progression_horizon(agent, traits)
@@ -376,8 +415,11 @@ class EpistemicContextBuilder:
             "wake_reason": wake_reason,
             "last_action_feedback": last_action_feedback,
             "map_bounds": [world_map.width, world_map.height],
+            "current_area": current_area,
+            "known_areas": known_areas,
             "region_landmarks": world_map.landmarks,
             "known_landmarks": known_landmarks,
+            "unread_urgent_notice": unread_urgent_notice,
             "self": self_info,
             "traits": traits,
             "trait_descriptions": describe_traits(traits),

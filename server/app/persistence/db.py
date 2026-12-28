@@ -255,7 +255,31 @@ CREATE TABLE IF NOT EXISTS notice_board_motd (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     message TEXT NOT NULL DEFAULT '',
     author TEXT NOT NULL DEFAULT 'Town Crier',
-    updated_tick INTEGER NOT NULL DEFAULT 0
+    updated_tick INTEGER NOT NULL DEFAULT 0,
+    urgent INTEGER NOT NULL DEFAULT 0,
+    notice_id INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS named_areas (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    x INTEGER NOT NULL,
+    y INTEGER NOT NULL,
+    radius INTEGER NOT NULL DEFAULT 14,
+    description TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS world_wishlist (
+    id TEXT PRIMARY KEY,
+    category TEXT NOT NULL,
+    target_key TEXT NOT NULL,
+    title TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    count INTEGER NOT NULL DEFAULT 1,
+    agents_json TEXT NOT NULL DEFAULT '[]',
+    first_tick INTEGER NOT NULL DEFAULT 0,
+    last_tick INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'open'
 );
 
 CREATE TABLE IF NOT EXISTS structures (
@@ -573,6 +597,14 @@ class WorldDatabase:
             await self._conn.execute("ALTER TABLE world_meta ADD COLUMN coord_offset_x INTEGER NOT NULL DEFAULT 0")
         if "coord_offset_y" not in meta_cols:
             await self._conn.execute("ALTER TABLE world_meta ADD COLUMN coord_offset_y INTEGER NOT NULL DEFAULT 0")
+
+        # Safe idempotent migration for urgent notice board flags
+        cursor = await self._conn.execute("PRAGMA table_info(notice_board_motd)")
+        motd_cols = {str(r["name"]) for r in await cursor.fetchall()}
+        if "urgent" not in motd_cols:
+            await self._conn.execute("ALTER TABLE notice_board_motd ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0")
+        if "notice_id" not in motd_cols:
+            await self._conn.execute("ALTER TABLE notice_board_motd ADD COLUMN notice_id INTEGER NOT NULL DEFAULT 0")
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -1948,17 +1980,26 @@ class WorldDatabase:
             for r in rows
         ]
 
-    async def upsert_notice_motd(self, message: str, author: str, updated_tick: int) -> None:
+    async def upsert_notice_motd(
+        self,
+        message: str,
+        author: str,
+        updated_tick: int,
+        urgent: bool = False,
+        notice_id: int = 0,
+    ) -> None:
         await self.conn.execute(
             """
-            INSERT INTO notice_board_motd (id, message, author, updated_tick)
-            VALUES (1, ?, ?, ?)
+            INSERT INTO notice_board_motd (id, message, author, updated_tick, urgent, notice_id)
+            VALUES (1, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 message = excluded.message,
                 author = excluded.author,
-                updated_tick = excluded.updated_tick
+                updated_tick = excluded.updated_tick,
+                urgent = excluded.urgent,
+                notice_id = excluded.notice_id
             """,
-            (message, author, updated_tick),
+            (message, author, updated_tick, 1 if urgent else 0, int(notice_id)),
         )
         await self.conn.commit()
 
@@ -1966,12 +2007,129 @@ class WorldDatabase:
         cursor = await self.conn.execute("SELECT * FROM notice_board_motd WHERE id = 1")
         row = await cursor.fetchone()
         if row is None:
-            return {"message": "", "author": "Town Crier", "updated_tick": 0}
+            return {"message": "", "author": "Town Crier", "updated_tick": 0, "urgent": False, "notice_id": 0}
         return {
             "message": str(row["message"]),
             "author": str(row["author"]),
             "updated_tick": int(row["updated_tick"]),
+            "urgent": bool(row["urgent"]) if "urgent" in row.keys() else False,
+            "notice_id": int(row["notice_id"]) if "notice_id" in row.keys() else 0,
         }
+
+    # ------------------------------------------------------------------
+    # Named Map Areas & World Wish List / Bottleneck Alerts
+    # ------------------------------------------------------------------
+    async def upsert_named_area(
+        self,
+        area_id: str,
+        name: str,
+        x: int,
+        y: int,
+        radius: int = 14,
+        description: str = "",
+    ) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO named_areas (id, name, x, y, radius, description)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                x = excluded.x,
+                y = excluded.y,
+                radius = excluded.radius,
+                description = excluded.description
+            """,
+            (area_id, name, int(x), int(y), int(radius), description),
+        )
+        await self.conn.commit()
+
+    async def delete_named_area(self, area_id: str) -> None:
+        await self.conn.execute("DELETE FROM named_areas WHERE id = ?", (area_id,))
+        await self.conn.commit()
+
+    async def load_named_areas(self) -> list[dict[str, Any]]:
+        cursor = await self.conn.execute("SELECT * FROM named_areas ORDER BY name ASC")
+        rows = await cursor.fetchall()
+        return [
+            {
+                "id": str(r["id"]),
+                "name": str(r["name"]),
+                "x": int(r["x"]),
+                "y": int(r["y"]),
+                "radius": int(r["radius"]),
+                "description": str(r["description"]),
+            }
+            for r in rows
+        ]
+
+    async def upsert_wishlist_entry(self, entry: dict[str, Any]) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO world_wishlist
+                (id, category, target_key, title, detail, count, agents_json, first_tick, last_tick, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                detail = excluded.detail,
+                count = excluded.count,
+                agents_json = excluded.agents_json,
+                last_tick = excluded.last_tick,
+                status = excluded.status
+            """,
+            (
+                str(entry["id"]),
+                str(entry.get("category", "general")),
+                str(entry.get("target_key", "")),
+                str(entry.get("title", "")),
+                str(entry.get("detail", "")),
+                int(entry.get("count", 1)),
+                json.dumps(list(entry.get("agents") or [])),
+                int(entry.get("first_tick", 0)),
+                int(entry.get("last_tick", 0)),
+                str(entry.get("status", "open")),
+            ),
+        )
+        await self.conn.commit()
+
+    async def delete_wishlist_entry(self, entry_id: str) -> None:
+        await self.conn.execute("DELETE FROM world_wishlist WHERE id = ?", (entry_id,))
+        await self.conn.commit()
+
+    async def clear_wishlist(self, status: str | None = None) -> None:
+        if status:
+            await self.conn.execute("DELETE FROM world_wishlist WHERE status = ?", (status,))
+        else:
+            await self.conn.execute("DELETE FROM world_wishlist")
+        await self.conn.commit()
+
+    async def load_wishlist(self) -> list[dict[str, Any]]:
+        cursor = await self.conn.execute(
+            "SELECT * FROM world_wishlist ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, count DESC, last_tick DESC"
+        )
+        rows = await cursor.fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                agents = json.loads(str(r["agents_json"] or "[]"))
+                if not isinstance(agents, list):
+                    agents = []
+            except Exception:
+                agents = []
+            out.append(
+                {
+                    "id": str(r["id"]),
+                    "category": str(r["category"]),
+                    "target_key": str(r["target_key"]),
+                    "title": str(r["title"]),
+                    "detail": str(r["detail"]),
+                    "count": int(r["count"]),
+                    "agents": agents,
+                    "first_tick": int(r["first_tick"]),
+                    "last_tick": int(r["last_tick"]),
+                    "status": str(r["status"]),
+                }
+            )
+        return out
 
     # ------------------------------------------------------------------
     # Stage 4C: Custom Construction Structure Blueprints (Admin QC)
@@ -2177,6 +2335,8 @@ class WorldDatabase:
             "world_notes",
             "custom_recipes",
             "terrain_overrides",
+            "named_areas",
+            "world_wishlist",
         ):
             await self.conn.execute(f"DELETE FROM {tbl}")
         await self.conn.execute(
