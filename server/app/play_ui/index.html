@@ -1070,7 +1070,7 @@
           } else if (msg.details && ['campfire', 'furnace', 'anvil', 'workbench', 'sawmill_bench'].includes(msg.details.kind)) {
             craftFilter = msg.details.kind;
             openTab('craft');
-          } else if (activeTab === 'shop' || activeTab === 'craft') {
+          } else if (['shop', 'craft', 'bank', 'bag', 'trades'].includes(activeTab)) {
             renderDrawer();
           }
         } else if (text) {
@@ -1111,10 +1111,10 @@
 
       if (activeTab && activeTab !== 'log') {
         const ae = document.activeElement;
-        const editingInDrawer = ae && $('drawerBody').contains(ae) && ['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName);
+        const editingTextInDrawer = ae && $('drawerBody').contains(ae) && ['INPUT', 'TEXTAREA'].includes(ae.tagName);
         if (activeTab === 'trades') {
-          updateTradesDrawer(editingInDrawer);
-        } else if (!editingInDrawer) {
+          updateTradesDrawer(Boolean(ae && $('drawerBody').contains(ae) && ['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName)));
+        } else if (!editingTextInDrawer) {
           renderDrawer();
         }
       }

@@ -112,6 +112,30 @@ class GameConnectionManager:
 
         result = self.engine.submit_action(entity_id, req)
         await websocket.send_text(result.model_dump_json())
+        if result.status == "completed" and req.action in (
+            "bank_deposit",
+            "bank_withdraw",
+            "buy",
+            "sell",
+            "equip",
+            "unequip",
+            "drop",
+            "eat",
+            "cook",
+            "smith",
+            "craft",
+            "saw_plank",
+            "store",
+            "retrieve",
+            "trade_accept",
+            "trade_decline",
+            "trade_offer",
+            "market_list",
+            "market_buy",
+            "market_cancel",
+        ):
+            delta = self.engine.build_tick_delta(entity_id, [])
+            await websocket.send_text(delta.model_dump_json())
 
     async def _on_action_result(self, result: ActionResult) -> None:
         ws = self._sockets.get(result.actor_id)
