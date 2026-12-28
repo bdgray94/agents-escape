@@ -776,6 +776,7 @@
     let groundLoot = [];
     const speechBubbles = new Map();    // actor_id -> { text, expiresAt }
     const tapRipples = [];              // { x, y, createdAt }
+    const hitsplats = [];               // { targetId, x, y, damage, createdAt, ox, oy }
 
     // Logs & UI state
     const logEntries = [];
@@ -1041,6 +1042,20 @@
             const spoken = ev.payload?.message || ev.summary;
             speechBubbles.set(ev.actor_id, { text: spoken, expiresAt: performance.now() + 6500 });
             addLog(ev.summary, 'speech');
+          } else if (et === 'combat_hit' || et === 'combat_miss') {
+            const dmg = et === 'combat_hit' ? Number(ev.payload?.damage || 0) : 0;
+            const tid = ev.payload?.target_id || null;
+            const existingOnTarget = hitsplats.filter((h) => h.targetId === tid && (performance.now() - h.createdAt) < 900).length;
+            hitsplats.push({
+              targetId: tid,
+              x: Number(ev.x ?? 0),
+              y: Number(ev.y ?? 0),
+              damage: dmg,
+              createdAt: performance.now(),
+              ox: (existingOnTarget % 3 - 1) * 10,
+              oy: -Math.floor(existingOnTarget / 3) * 10,
+            });
+            addLog(ev.summary, 'combat');
           } else if (et === 'combat' || et === 'death') {
             addLog(ev.summary, 'combat');
           } else if (ev.summary) {
@@ -2173,6 +2188,46 @@
         ctx.beginPath();
         ctx.arc(toSX(rp.x), toSY(rp.y), 4 + age * (tilePx * 0.48), 0, Math.PI * 2);
         ctx.stroke();
+      }
+
+      // 7.5 Combat hitsplats (OSRS-style red damage / blue 0-miss)
+      for (let i = hitsplats.length - 1; i >= 0; i--) {
+        const hs = hitsplats[i];
+        const age = (now - hs.createdAt) / 1400;
+        if (age >= 1) { hitsplats.splice(i, 1); continue; }
+        const target = hs.targetId ? entitiesById.get(hs.targetId) : null;
+        const gx = target ? (target.prev_x + (target.x - target.prev_x) * t) : hs.x;
+        const gy = target ? (target.prev_y + (target.y - target.prev_y) * t) : hs.y;
+        const sx = toSX(gx + 0.5) + hs.ox;
+        const sy = toSY(gy + 0.5) + hs.oy - age * 18;
+        const alpha = age > 0.7 ? Math.max(0, 1 - (age - 0.7) / 0.3) : 1;
+        const isHit = hs.damage > 0;
+        const rad = Math.max(10, Math.min(14, tilePx * 0.34));
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        // Classic starburst/splat diamond-octagon silhouette
+        ctx.beginPath();
+        const spikes = 8;
+        for (let s = 0; s < spikes * 2; s++) {
+          const ang = (s * Math.PI) / spikes;
+          const rr = s % 2 === 0 ? rad * 1.18 : rad * 0.82;
+          const px = sx + Math.cos(ang) * rr;
+          const py = sy + Math.sin(ang) * rr;
+          if (s === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fillStyle = isHit ? '#dc2626' : '#2563eb';
+        ctx.fill();
+        ctx.strokeStyle = isHit ? '#7f1d1d' : '#1e3a8a';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '800 11px -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(hs.damage), sx, sy + 0.5);
+        ctx.restore();
       }
 
       // 8. Day/night ambient tint
