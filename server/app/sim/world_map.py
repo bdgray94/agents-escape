@@ -167,6 +167,7 @@ class WorldMap:
         self._objects_by_chunk: dict[tuple[int, int], set[str]] = {}
         self._chunk_dirty_callbacks: list[ChunkDirtyCallback] = []
         self._terrain_rows_cache: list[str] | None = None
+        self._base_tile_backups: dict[tuple[int, int], str] = {}
 
         for obj in (objects or {}).values():
             self._base_objects[obj.id] = obj.clone()
@@ -471,9 +472,24 @@ class WorldMap:
             raise ValueError(f"Coordinates ({x}, {y}) are out of bounds.")
         if code not in self.tile_legend:
             raise ValueError(f"Unknown tile code {code!r}")
+        if (x, y) not in self._base_tile_backups:
+            self._base_tile_backups[(x, y)] = self.get_tile_code(x, y)
         cx, cy = self.chunk_store.set_tile_code(x, y, code)
         self._terrain_rows_cache = None
         self._notify_chunk_dirty(cx, cy)
+
+    def reset_to_base_terrain(self) -> None:
+        """Restore every overridden tile back to its original base map tile."""
+        if not self._base_tile_backups:
+            return
+        dirty_chunks: set[tuple[int, int]] = set()
+        for (x, y), orig_code in self._base_tile_backups.items():
+            cx, cy = self.chunk_store.set_tile_code(x, y, orig_code)
+            dirty_chunks.add((cx, cy))
+        self._base_tile_backups.clear()
+        self._terrain_rows_cache = None
+        for cx, cy in dirty_chunks:
+            self._notify_chunk_dirty(cx, cy)
 
     def is_walkable(self, x: int, y: int, entity_id: str | None = None) -> bool:
         if not self.in_bounds(x, y):
