@@ -2565,6 +2565,16 @@ class WorldEngine:
                 reason_code="INSUFFICIENT_SKILL_LEVEL",
                 message=f"Requires {idef.req_skill.capitalize()} level {idef.req_level} to equip {idef.name}.",
             )
+        prev = actor.inv.equipment.get(idef.equip_slot)
+        if prev and idef.stackable and actor.inv.count_item(item_id) > 1 and not actor.inv.can_add_item(self.items, prev, 1):
+            return ActionResult(
+                request_id=req.request_id,
+                actor_id=actor.id,
+                tick_resolved=self.current_tick,
+                status="rejected",
+                reason_code="INVENTORY_FULL",
+                message="Not enough inventory space to swap your currently equipped item.",
+            )
         if not actor.inv.remove_item(item_id, 1):
             return ActionResult(
                 request_id=req.request_id,
@@ -2574,9 +2584,18 @@ class WorldEngine:
                 reason_code="ITEM_NOT_IN_INVENTORY",
                 message=f"You don't have {idef.name} in your inventory.",
             )
-        prev = actor.inv.equipment.get(idef.equip_slot)
         if prev:
-            actor.inv.add_item(self.items, prev, 1)
+            if not actor.inv.add_item(self.items, prev, 1):
+                # Roll back removal if returning previous equipped item somehow failed
+                actor.inv.add_item(self.items, item_id, 1)
+                return ActionResult(
+                    request_id=req.request_id,
+                    actor_id=actor.id,
+                    tick_resolved=self.current_tick,
+                    status="rejected",
+                    reason_code="INVENTORY_FULL",
+                    message="Not enough inventory space to swap your currently equipped item.",
+                )
         actor.inv.equipment[idef.equip_slot] = item_id
         # Update Observer-side QC telemetry if this actor picked up a QC-tracked item of this type
         for rec in self.qc_tracked_items.values():

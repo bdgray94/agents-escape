@@ -567,6 +567,176 @@ async def test_agent_equip_upgrades_in_pack_and_fallback_params(tmp_path: Path) 
         await engine.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_skill_diversity_by_traits_and_surplus_selling_nudge(tmp_path: Path) -> None:
+    from app.agents.context_builder import FORBIDDEN_META_TERMS
+    from app.llm.provider import HeuristicMockLLMProvider
+
+    cfg = ServerConfig(
+        map_path=DEFAULT_MAP_PATH,
+        db_path=tmp_path / "skill_diversity.db",
+        llm_provider="mock",
+        initial_agent_count=0,
+    )
+    engine = WorldEngine(cfg, WorldMap.from_json_file(cfg.map_path), WorldDatabase(cfg.db_path), rng_seed=99)
+    await engine.initialize()
+    try:
+        manager = AgentManager(engine, llm_provider=HeuristicMockLLMProvider(rng_seed=99), rng_seed=99)
+        await manager.initialize(spawn_initial_if_empty=False)
+        await manager.spawn_arrival_batch(count=4, names=["Miner", "Fisher", "Woodsman", "Warrior"])
+        agents_by_name = {engine.entities[aid].name: aid for aid in manager.profiles}
+
+        # Assign distinct personality profiles
+        manager.profiles[agents_by_name["Miner"]]["traits"] = {
+            "caution_boldness": 0.0,
+            "solitude_sociability": -0.5,
+            "routine_curiosity": -0.3,
+            "contentment_ambition": 0.9,
+            "thrift_generosity": -0.2,
+            "impulsivity_patience": 0.9,
+        }
+        manager.profiles[agents_by_name["Fisher"]]["traits"] = {
+            "caution_boldness": -0.7,
+            "solitude_sociability": 0.9,
+            "routine_curiosity": -0.2,
+            "contentment_ambition": -0.3,
+            "thrift_generosity": 0.8,
+            "impulsivity_patience": 0.8,
+        }
+        manager.profiles[agents_by_name["Woodsman"]]["traits"] = {
+            "caution_boldness": -0.1,
+            "solitude_sociability": -0.7,
+            "routine_curiosity": 0.95,
+            "contentment_ambition": -0.7,
+            "thrift_generosity": -0.3,
+            "impulsivity_patience": -0.4,
+        }
+        manager.profiles[agents_by_name["Warrior"]]["traits"] = {
+            "caution_boldness": 0.9,
+            "solitude_sociability": 0.0,
+            "routine_curiosity": 0.1,
+            "contentment_ambition": 0.4,
+            "thrift_generosity": 0.0,
+            "impulsivity_patience": -0.2,
+        }
+
+        preferred_skills: dict[str, str] = {}
+        suggestions: dict[str, str] = {}
+        for name, aid in agents_by_name.items():
+            ctx, sys_p, usr_p = await manager.context_builder.build_decision_context(
+                agent=engine.entities[aid],
+                profile=manager.profiles[aid],
+                recent_heard_speech=[],
+                wake_reason="test_diversity",
+            )
+            preferred_skills[name] = ctx["progression_horizon"]["preferred_gather_skill"]
+            suggestions[name] = ctx["progression_horizon"]["suggested_next_step"]
+            combined = (sys_p + "\n" + usr_p).lower()
+            for term in FORBIDDEN_META_TERMS:
+                assert term not in combined, f"Leaked forbidden term: {term}"
+
+        assert preferred_skills["Miner"] == "mining"
+        assert "train mining" in suggestions["Miner"].lower()
+        assert preferred_skills["Fisher"] == "fishing"
+        assert "train fishing" in suggestions["Fisher"].lower()
+        assert preferred_skills["Woodsman"] == "woodcutting"
+        assert "train woodcutting" in suggestions["Woodsman"].lower()
+        assert "train combat" in suggestions["Warrior"].lower()
+
+        # Surplus-selling nudge: 20 banked logs -> bank_withdraw & sell nudge
+        miner_id = agents_by_name["Miner"]
+        miner = engine.entities[miner_id]
+        miner.inv.bank["logs"] = 20
+        ctx_bank, _, _ = await manager.context_builder.build_decision_context(
+            agent=miner,
+            profile=manager.profiles[miner_id],
+            recent_heard_speech=[],
+            wake_reason="test_surplus_bank",
+        )
+        assert ctx_bank["progression_horizon"]["surplus_sellable_resources"]
+        assert "bank_withdraw" in ctx_bank["progression_horizon"]["suggested_next_step"].lower()
+        assert "sell" in ctx_bank["progression_horizon"]["suggested_next_step"].lower()
+
+        # Surplus-selling nudge: 15 logs directly in pack -> direct sell nudge
+        miner.inv.bank.clear()
+        miner.inv.add_item(engine.items, "logs", 15)
+        ctx_pack, _, _ = await manager.context_builder.build_decision_context(
+            agent=miner,
+            profile=manager.profiles[miner_id],
+            recent_heard_speech=[],
+            wake_reason="test_surplus_pack",
+        )
+        step_pack = ctx_pack["progression_horizon"]["suggested_next_step"].lower()
+        assert "sell" in step_pack
+        assert "logs" in step_pack
+    finally:
+        await engine.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_equip_swap_never_drops_previous_item_and_starter_sword_persists(tmp_path: Path) -> None:
+    from app.llm.provider import HeuristicMockLLMProvider
+
+    db_path = tmp_path / "equip_persist.db"
+    cfg = ServerConfig(
+        map_path=DEFAULT_MAP_PATH,
+        db_path=db_path,
+        llm_provider="mock",
+        initial_agent_count=0,
+    )
+    wm = WorldMap.from_json_file(cfg.map_path)
+    engine = WorldEngine(cfg, wm, WorldDatabase(db_path), rng_seed=7)
+    await engine.initialize()
+    try:
+        manager = AgentManager(engine, llm_provider=HeuristicMockLLMProvider(rng_seed=7), rng_seed=7)
+        await manager.initialize(spawn_initial_if_empty=False)
+        await manager.spawn_arrival_batch(count=1, names=["Aric"])
+        aid = next(iter(manager.profiles.keys()))
+        agent = engine.entities[aid]
+
+        # Starter equipment includes bronze_sword in weapon slot
+        assert agent.inv.equipment["weapon"] == "bronze_sword"
+
+        # Register two stackable ammo items and test full-bag swap safety
+        await engine.admin_upsert_item(
+            "bronze_arrow",
+            {"name": "Bronze Arrow", "category": "ammo", "stackable": True, "equip_slot": "ammo", "value": 2},
+        )
+        await engine.admin_upsert_item(
+            "iron_arrow",
+            {"name": "Iron Arrow", "category": "ammo", "stackable": True, "equip_slot": "ammo", "value": 5},
+        )
+        agent.inv.equipment["ammo"] = "bronze_arrow"
+        agent.inv.add_item(engine.items, "iron_arrow", 10)
+        # Fill remaining bag slots completely
+        while agent.inv.free_slots() > 0:
+            agent.inv.add_item(engine.items, "logs", 1)
+        assert agent.inv.free_slots() == 0
+
+        res_full = engine.submit_action(
+            aid, ActionRequest(request_id="eq_full", action="equip", params={"item_id": "iron_arrow"})
+        )
+        assert res_full.status == "rejected"
+        assert res_full.reason_code == "INVENTORY_FULL"
+        # Neither item was lost
+        assert agent.inv.equipment["ammo"] == "bronze_arrow"
+        assert agent.inv.count_item("iron_arrow") == 10
+
+        await engine.save_checkpoint()
+    finally:
+        await engine.shutdown()
+
+    # Reload from SQLite and verify equipped bronze_sword persisted
+    engine2 = WorldEngine(cfg, wm, WorldDatabase(db_path), rng_seed=7)
+    await engine2.initialize()
+    try:
+        reloaded = engine2.entities[aid]
+        assert reloaded.inv.equipment["weapon"] == "bronze_sword"
+        assert reloaded.inv.equipment["ammo"] == "bronze_arrow"
+    finally:
+        await engine2.shutdown()
+
+
 
 
 

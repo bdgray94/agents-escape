@@ -5438,12 +5438,13 @@
       } else if (activeMindTab === 'gear') {
         const eq = ss.equipment || {};
         const osrsSlots = ['head', 'cape', 'neck', 'ammo', 'weapon', 'body', 'shield', 'legs', 'hands', 'feet', 'ring'];
+        const equippedCount = osrsSlots.filter(slot => Boolean(eq[slot])).length;
         const gearHtml = osrsSlots.map(slot => {
           const iid = eq[slot];
           if (!iid) return `<div class="card-sub">• ${slot}: <span style="opacity:0.55;">Empty</span></div>`;
           const info = catalog[iid] || {};
           const st = formatItemStats(info);
-          return `<div class="card-sub">• <strong>${slot}:</strong> ${esc(info.name || iid)}${st ? ` <span style="color:#93c5fd;">(${esc(st)})</span>` : ''}</div>`;
+          return `<div class="card-sub" style="color:#fde68a;">• <strong>${slot}:</strong> ${esc(info.name || iid)}${st ? ` <span style="color:#93c5fd;">(${esc(st)})</span>` : ''}</div>`;
         }).join('');
 
         const invArr = ss.inventory || [];
@@ -5462,7 +5463,7 @@
 
         $('agentInspectorBody').innerHTML = `
           ${headerControls}
-          <div class="card"><div class="card-top"><span class="card-name">Equipped Gear</span></div>${gearHtml}</div>
+          <div class="card"><div class="card-top"><span class="card-name">Equipped Gear</span><span class="badge ${equippedCount > 0 ? 'live' : ''}">${equippedCount}/${osrsSlots.length} worn</span></div>${gearHtml}</div>
           <div class="card"><div class="card-top"><span class="card-name">Inventory Bag (${invArr.length}/${ss.inventory_capacity || 28})</span></div>${bagHtml}</div>
           <div class="card"><div class="card-top"><span class="card-name">Personal Bank Vault (${bankArr.length} stacks)</span></div>${bankHtml}</div>
         `;
