@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import zlib
 from typing import Any
 
 from app.agents.memory import AgentMemoryStore
@@ -472,13 +473,37 @@ class EpistemicContextBuilder:
         skills = {k: agent.skills.level(k) for k in agent.skills.skills}
         calling = derive_adventurer_calling(traits)
 
-        # 1. Nearest upcoming resource unlock per gathering skill
+        # Trait-driven gathering skill affinity so fresh residents naturally diversify across
+        # mining, fishing, woodcutting, etc. instead of all defaulting to the first registered skill.
+        bold = float(traits.get("caution_boldness", 0.0))
+        soc = float(traits.get("solitude_sociability", 0.0))
+        cur = float(traits.get("routine_curiosity", 0.0))
+        amb = float(traits.get("contentment_ambition", 0.0))
+        pat = float(traits.get("impulsivity_patience", 0.0))
+        gen = float(traits.get("thrift_generosity", 0.0))
+
+        def _skill_affinity_score(sk_name: str) -> float:
+            tie = (zlib.crc32(f"{agent.id}:{sk_name}".encode("utf-8")) % 1000) / 5000.0
+            if sk_name == "mining":
+                return pat * 0.65 + amb * 0.55 + bold * 0.15 + tie
+            if sk_name == "fishing":
+                return soc * 0.55 + pat * 0.45 + gen * 0.30 - bold * 0.25 + tie
+            if sk_name == "woodcutting":
+                return cur * 0.45 - amb * 0.15 - soc * 0.10 + tie
+            return cur * 0.45 + gen * 0.25 + tie
+
+        # 1. Nearest upcoming resource unlock per gathering skill + all available gathering skills
         next_by_skill: dict[str, dict[str, Any]] = {}
+        starter_resource_by_skill: dict[str, str] = {}
         for rkind, rdef in self.engine.resource_types.items():
             sk = str(getattr(rdef, "skill", "") or "").lower()
             req = int(getattr(rdef, "req_level", 1))
-            cur = int(skills.get(sk, 1))
-            if not sk or req <= cur:
+            cur_lvl = int(skills.get(sk, 1))
+            if not sk:
+                continue
+            if req <= cur_lvl and sk not in starter_resource_by_skill:
+                starter_resource_by_skill[sk] = rkind
+            if req <= cur_lvl:
                 continue
             prev = next_by_skill.get(sk)
             if prev is None or req < int(prev["req_level"]):
@@ -486,12 +511,32 @@ class EpistemicContextBuilder:
                     "resource": rkind,
                     "skill": sk,
                     "req_level": req,
-                    "current_level": cur,
-                    "levels_needed": req - cur,
+                    "current_level": cur_lvl,
+                    "levels_needed": req - cur_lvl,
                     "yield_item": str(getattr(rdef, "yield_item", "")),
                 }
+
+        # Rank ALL world gathering skills by this resident's personality affinity so Mining,
+        # Fishing, and Woodcutting all get balanced early representation even when a skill
+        # only has level-1 nodes in the world so far.
+        all_gather_skills = sorted(
+            set(next_by_skill.keys()) | set(starter_resource_by_skill.keys()),
+            key=_skill_affinity_score,
+            reverse=True,
+        )
+        preferred_gather_skill = all_gather_skills[0] if all_gather_skills else ""
+
+        affinity_bonus_by_skill = {
+            sk_name: (7.0 if idx == 0 else (3.0 if idx == 1 else 0.0))
+            for idx, sk_name in enumerate(all_gather_skills)
+        }
         next_resource_unlocks = sorted(
-            next_by_skill.values(), key=lambda x: int(x["levels_needed"])
+            next_by_skill.values(),
+            key=lambda x: (
+                float(x["levels_needed"]) - affinity_bonus_by_skill.get(str(x["skill"]), 0.0),
+                -_skill_affinity_score(str(x["skill"])),
+                str(x["skill"]),
+            ),
         )[:4]
 
         # 2. Nearest upcoming crafting / smithing / cooking recipe unlocks
@@ -650,6 +695,52 @@ class EpistemicContextBuilder:
                 )
         equippable_upgrades_in_pack.sort(key=lambda u: -int(u["power_gain"]))
 
+        # 3c. Accumulated surplus raw resources (pack + bank) that can be sold at a shop for coins
+        raw_yield_ids: set[str] = set()
+        for rdef in self.engine.resource_types.values():
+            yi = str(getattr(rdef, "yield_item", "") or "").strip()
+            if yi:
+                raw_yield_ids.add(yi)
+            for yentry in getattr(rdef, "yield_table", ()) or ():
+                ye_id = str(getattr(yentry, "item_id", "") or "").strip()
+                if ye_id:
+                    raw_yield_ids.add(ye_id)
+
+        owned_item_ids: set[str] = {s.item_id for s in agent.inv.inventory} | {
+            iid for iid, qty in agent.inv.bank.items() if qty > 0
+        }
+        surplus_sellable_resources: list[dict[str, Any]] = []
+        total_surplus_units = 0
+        for iid in owned_item_ids:
+            if iid == "coins":
+                continue
+            idef = self.engine.items.get(iid)
+            if idef is None or idef.tool_tags or idef.equip_slot or idef.heal_hp > 0:
+                continue
+            is_raw = iid in raw_yield_ids or idef.category in ("resource", "raw_food", "ore", "log", "fish")
+            if not is_raw:
+                continue
+            in_pack = agent.inv.count_item(iid)
+            in_bank = int(agent.inv.bank.get(iid, 0))
+            total_qty = in_pack + in_bank
+            if total_qty <= 0:
+                continue
+            sell_each = max(1, idef.value // 2)
+            total_surplus_units += total_qty
+            surplus_sellable_resources.append(
+                {
+                    "item_id": iid,
+                    "name": idef.name,
+                    "in_pack": in_pack,
+                    "in_bank": in_bank,
+                    "total": total_qty,
+                    "sell_price_each": sell_each,
+                    "est_coins": total_qty * sell_each,
+                }
+            )
+        surplus_sellable_resources.sort(key=lambda r: (-int(r["est_coins"]), -int(r["total"]), str(r["item_id"])))
+        total_coins = agent.inv.count_item("coins") + int(agent.inv.bank.get("coins", 0))
+
         if equippable_upgrades_in_pack:
             best_up = equippable_upgrades_in_pack[0]
             suggested = (
@@ -682,16 +773,62 @@ class EpistemicContextBuilder:
                     "You have no gathering tools in your pack — stop trying to gather; explore for loot, "
                     "trade with fellow residents, or earn coins to buy an axe or pickaxe at a shop."
                 )
+        elif (
+            total_surplus_units >= 15
+            and surplus_sellable_resources
+            and (total_coins < 100 or bool(next_gear_upgrades))
+        ):
+            top_s = surplus_sellable_resources[0]
+            upgrade_hint = f" toward {next_gear_upgrades[0]['name']}" if next_gear_upgrades else ""
+            if top_s["in_pack"] >= 5:
+                qty_sell = int(top_s["in_pack"])
+                suggested = (
+                    f"You have {qty_sell} {top_s['name']} in your pack (~{qty_sell * int(top_s['sell_price_each'])}c value) — "
+                    f"visit a shopkeeper and use sell (item_id: '{top_s['item_id']}', quantity: {qty_sell}) "
+                    f"to turn surplus goods into coins{upgrade_hint}."
+                )
+            else:
+                qty_wd = min(int(top_s["in_bank"]), max(1, min(15, agent.inv.free_slots())))
+                suggested = (
+                    f"You have {top_s['in_bank']} {top_s['name']} stored in your Bank Chest "
+                    f"(~{int(top_s['in_bank']) * int(top_s['sell_price_each'])}c value) — withdraw some with "
+                    f"bank_withdraw (item_id: '{top_s['item_id']}', quantity: {qty_wd}) and sell them at a shopkeeper "
+                    f"to earn coins{upgrade_hint}."
+                )
         elif not has_food and suitable_foes:
             suggested = (
                 f"Gather and cook food before pushing combat, then train against {suitable_foes[0]} "
                 "or gather resources toward your next skill unlock."
             )
+        elif bold >= 0.25 and bold >= pat and has_food and suitable_foes:
+            suggested = (
+                f"You have food and a bold spirit — train combat against {suitable_foes[0]} to earn drops and levels, "
+                "or gather and smith stronger gear."
+            )
+        elif next_resource_unlocks and int(next_resource_unlocks[0]["levels_needed"]) <= 4:
+            nr = next_resource_unlocks[0]
+            suggested = (
+                f"Train {nr['skill']} ({nr['current_level']} -> {nr['req_level']}) to unlock {nr['resource']}, "
+                "smelt/craft gear upgrades, or sell surplus goods at a shop for coins."
+            )
+        elif preferred_gather_skill and preferred_gather_skill in next_by_skill:
+            nr = next_by_skill[preferred_gather_skill]
+            suggested = (
+                f"Train {nr['skill']} ({nr['current_level']} -> {nr['req_level']}) to unlock {nr['resource']}, "
+                "smelt/craft gear upgrades, or sell surplus goods at a shop for coins."
+            )
+        elif preferred_gather_skill and preferred_gather_skill in starter_resource_by_skill:
+            starter_r = starter_resource_by_skill[preferred_gather_skill]
+            cur_lvl = int(skills.get(preferred_gather_skill, 1))
+            suggested = (
+                f"Train {preferred_gather_skill} (level {cur_lvl}) by gathering from {starter_r} — "
+                "smelt, cook, or craft what you gather, or sell surplus goods at a shop for coins."
+            )
         elif next_resource_unlocks:
             nr = next_resource_unlocks[0]
             suggested = (
                 f"Train {nr['skill']} ({nr['current_level']} -> {nr['req_level']}) to unlock {nr['resource']}, "
-                "smelt/craft gear upgrades, or build up coins and supplies."
+                "smelt/craft gear upgrades, or sell surplus goods at a shop for coins."
             )
         elif next_gear_upgrades:
             ng = next_gear_upgrades[0]
@@ -701,7 +838,9 @@ class EpistemicContextBuilder:
 
         return {
             "calling": calling,
+            "preferred_gather_skill": preferred_gather_skill,
             "equippable_upgrades_in_pack": equippable_upgrades_in_pack,
+            "surplus_sellable_resources": surplus_sellable_resources[:4],
             "next_resource_unlocks": next_resource_unlocks,
             "next_recipe_unlocks": next_recipe_unlocks,
             "next_gear_upgrades": next_gear_upgrades,
