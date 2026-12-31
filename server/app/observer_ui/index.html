@@ -2097,6 +2097,27 @@
         <div id="admin-osrs" class="sub-pane">
           <div class="panel-box">
             <div class="panel-box-header">
+              <span class="panel-box-title">Ashbrook OSRS Sprite Pack</span>
+              <span class="badge info">One-Click</span>
+            </div>
+            <div class="form-row" style="gap:6px; margin-bottom:6px;">
+              <select id="osrsSpritePackSelect" style="flex:1;">
+                <option value="ashbrook_core">Core Pack — World Assets, NPCs &amp; Adventurer Skins (28)</option>
+                <option value="ashbrook_full">Full Pack — Core + Starter Ground-Loot Items (73)</option>
+              </select>
+              <button id="osrsFetchPackBtn" class="primary small" onclick="osrsFetchSpritePack()">Fetch Pack</button>
+            </div>
+            <div class="form-row" style="gap:10px; margin-bottom:6px;">
+              <label class="check-label" style="margin:0;">
+                <input id="osrsPackOverwriteCheck" type="checkbox" />
+                <span>Overwrite already-assigned sprites</span>
+              </label>
+            </div>
+            <div id="osrsPackStatus" class="status-msg">Downloads &amp; caches real OSRS Wiki PNGs for Ashbrook's trees, rocks, stations, NPCs, and skins, pushing live to all clients.</div>
+          </div>
+
+          <div class="panel-box">
+            <div class="panel-box-header">
               <span class="panel-box-title">OSRS Wiki Search &amp; Import</span>
               <span class="badge info">Local Cache</span>
             </div>
@@ -5502,6 +5523,33 @@
         if (statusEl) statusEl.textContent = `Imported ${data.imported_count} ${kind}(s)${autoPart}${recPart}${errPart}: ${names || 'none'}`;
       } catch (err) {
         if (statusEl) statusEl.textContent = `Batch import error: ${err.message}`;
+      }
+    };
+
+    window.osrsFetchSpritePack = async () => {
+      const pack = $('osrsSpritePackSelect')?.value || 'ashbrook_core';
+      const overwrite = Boolean($('osrsPackOverwriteCheck')?.checked);
+      const statusEl = $('osrsPackStatus');
+      const btn = $('osrsFetchPackBtn');
+      if (btn) btn.disabled = true;
+      if (statusEl) statusEl.textContent = `Fetching "${pack}" OSRS Wiki sprites... (first run caches locally and takes a few seconds)`;
+      try {
+        const res = await fetch('/observer/api/admin/osrs/fetch_sprite_pack', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pack, overwrite }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Sprite pack fetch failed');
+        const failList = (data.failed || []).map(f => f.target_id).filter(Boolean);
+        const failPart = failList.length ? ` | Failed: ${failList.join(', ')}` : '';
+        if (statusEl) {
+          statusEl.textContent = `Done! Assigned ${data.assigned_count}, skipped ${data.skipped_count}, failed ${data.failed_count}.${failPart}`;
+        }
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Sprite pack error: ${err.message}`;
+      } finally {
+        if (btn) btn.disabled = false;
       }
     };
 
