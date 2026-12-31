@@ -15,7 +15,7 @@ from app.api.game_ws import GameConnectionManager
 from app.config import PROJECT_ROOT
 from app.protocol import WorldEventView
 from app.sim.engine import WorldEngine
-from app.sim.osrs_wiki import OSRSWikiImporter
+from app.sim.osrs_wiki import ASHBROOK_SPRITE_PACK, OSRSWikiImporter, list_sprite_pack_specs
 
 if TYPE_CHECKING:
     from app.agents.manager import AgentManager
@@ -379,6 +379,13 @@ class OsrsImportPayload(BaseModel):
     auto_import_deps: bool = True
     max_auto_drops: int = Field(default=6, ge=0, le=12)
     override_payload: dict[str, Any] | None = None
+
+
+class OsrsSpritePackPayload(BaseModel):
+    pack: str = Field(default="ashbrook_core", pattern="^(ashbrook_core|ashbrook_full|core|full)$")
+    categories: list[str] | None = None
+    overwrite: bool = False
+    delay_seconds: float = Field(default=0.10, ge=0.0, le=1.0)
 
 
 class PaintTerrainTile(BaseModel):
@@ -1369,6 +1376,103 @@ def create_observer_app(
             "auto_created_items": auto_created_items,
             "auto_created_recipes": auto_created_recipes,
             "errors": errors,
+        }
+
+    @app.get("/observer/api/admin/osrs/sprite_packs")
+    async def admin_osrs_sprite_packs() -> dict[str, Any]:
+        return {
+            "packs": [
+                {
+                    "id": "ashbrook_core",
+                    "name": "Ashbrook Core (World, NPCs & Skins)",
+                    "categories": ["assets", "npcs", "agent_skins"],
+                    "count": len(list_sprite_pack_specs("ashbrook_core")),
+                },
+                {
+                    "id": "ashbrook_full",
+                    "name": "Ashbrook Full (+ Starter Loot Items)",
+                    "categories": ["assets", "npcs", "agent_skins", "items"],
+                    "count": len(list_sprite_pack_specs("ashbrook_full")),
+                },
+            ],
+            "category_counts": {k: len(v) for k, v in ASHBROOK_SPRITE_PACK.items()},
+        }
+
+    @app.post("/observer/api/admin/osrs/fetch_sprite_pack")
+    async def admin_osrs_fetch_sprite_pack(body: OsrsSpritePackPayload) -> dict[str, Any]:
+        cat = engine.sprite_catalog or {}
+        existing_by_kind = {
+            "asset": set((cat.get("assets") or {}).keys()),
+            "npc": set((cat.get("npcs") or {}).keys()),
+            "item": set((cat.get("items") or {}).keys()),
+            "agent_skin": {
+                str(s.get("id", ""))
+                for s in (cat.get("agent_skins") or [])
+                if isinstance(s, dict) and s.get("id")
+            },
+        }
+        try:
+            entries = await wiki_importer.fetch_sprite_pack(
+                pack=body.pack,
+                categories=body.categories,
+                existing_by_kind=existing_by_kind,
+                overwrite=body.overwrite,
+                delay_seconds=body.delay_seconds,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"OSRS Wiki sprite pack fetch failed: {exc}") from exc
+
+        assigned: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
+
+        for entry in entries:
+            status = entry.get("status")
+            if status == "skipped":
+                skipped.append(entry)
+                continue
+            if status != "fetched" or not entry.get("data_url"):
+                failed.append(entry)
+                continue
+            try:
+                await engine.admin_assign_sprite(
+                    target_kind=str(entry["target_kind"]),
+                    target_id=str(entry["target_id"]),
+                    data_url=str(entry["data_url"]),
+                    archetype="osrs_wiki",
+                )
+                assigned.append(
+                    {
+                        "target_kind": entry["target_kind"],
+                        "target_id": entry["target_id"],
+                        "label": entry.get("label", entry["target_id"]),
+                        "source": entry.get("source", ""),
+                    }
+                )
+            except Exception as exc:
+                failed.append(
+                    {
+                        "target_kind": entry.get("target_kind"),
+                        "target_id": entry.get("target_id"),
+                        "label": entry.get("label", ""),
+                        "error": str(exc),
+                    }
+                )
+
+        if assigned:
+            await game_manager.resync_all_clients()
+            await hub.broadcast_now()
+
+        return {
+            "pack": body.pack,
+            "assigned_count": len(assigned),
+            "skipped_count": len(skipped),
+            "failed_count": len(failed),
+            "assigned": assigned,
+            "skipped": skipped,
+            "failed": failed,
         }
 
     @app.post("/observer/api/admin/spawn_item")

@@ -197,6 +197,41 @@ def _pick_field(fields: dict[str, str], *names: str) -> str | None:
     return None
 
 
+def extract_any_image_filename(wikitext: str) -> str | None:
+    """
+    Extract the primary PNG filename from any OSRS Wiki page (Scenery, NPC, Monster,
+    Item, Construction, or Location infobox), falling back to the first File:*.png.
+    """
+    boxes = parse_infoboxes(wikitext)
+    preferred_keys = (
+        "infobox scenery",
+        "infobox object",
+        "infobox npc",
+        "infobox monster",
+        "infobox construction",
+        "infobox item",
+        "infobox location",
+    )
+    ordered_boxes: list[dict[str, str]] = []
+    for k in preferred_keys:
+        if k in boxes:
+            ordered_boxes.append(boxes[k])
+    for k, box in boxes.items():
+        if k not in preferred_keys:
+            ordered_boxes.append(box)
+
+    for box in ordered_boxes:
+        raw = _pick_field(box, "image", "image2")
+        fname = _extract_image_filename(raw)
+        if fname:
+            return fname
+
+    m = re.search(r"\[\[(?:File|Image):([^|\]]+\.png)", wikitext or "", flags=re.IGNORECASE)
+    if m:
+        return m.group(1).strip()
+    return None
+
+
 def _deterministic_hex_color(seed: str) -> str:
     h = hashlib.sha1(seed.encode("utf-8")).digest()
     r = 90 + (h[0] % 140)
@@ -1236,7 +1271,8 @@ class OSRSWikiImporter:
         fname = image_filename.strip()
         if not fname:
             return None
-        cpath = self._cache_path("icons", fname, "png")
+        cache_key = fname if thumb_width == 64 else f"{fname}_w{thumb_width}"
+        cpath = self._cache_path("icons", cache_key, "png")
         if cpath is not None and cpath.is_file():
             raw_bytes = cpath.read_bytes()
             if raw_bytes.startswith(_PNG_MAGIC):
@@ -1322,3 +1358,227 @@ class OSRSWikiImporter:
             except Exception as exc:
                 results.append({"ok": False, "query": t, "error": str(exc)})
         return results
+
+    async def fetch_sprite_for_spec(self, spec: dict[str, Any]) -> tuple[str | None, str | None]:
+        """
+        Resolve and fetch a single PNG data URL for a sprite pack spec.
+        Tries direct File: candidates first (1 API call), then falls back to fetching
+        page wikitext and extracting the infobox PNG filename.
+        Returns (data_url, source_label).
+        """
+        thumb_width = int(spec.get("thumb_width", 96))
+        for candidate in spec.get("file_candidates", ()):
+            try:
+                data_url = await self.fetch_image_data_url(str(candidate), thumb_width=thumb_width)
+                if data_url:
+                    return data_url, str(candidate)
+            except Exception:
+                continue
+
+        for title in spec.get("wiki_titles", ()):
+            try:
+                resolved_title, wikitext = await self.fetch_page_wikitext(str(title))
+                fname = extract_any_image_filename(wikitext)
+                if not fname:
+                    continue
+                data_url = await self.fetch_image_data_url(fname, thumb_width=thumb_width)
+                if data_url:
+                    return data_url, f"{resolved_title} ({fname})"
+            except Exception:
+                continue
+
+        return None, None
+
+    async def fetch_sprite_pack(
+        self,
+        pack: str = "ashbrook_core",
+        *,
+        categories: list[str] | None = None,
+        existing_by_kind: dict[str, set[str]] | None = None,
+        overwrite: bool = False,
+        delay_seconds: float = 0.12,
+    ) -> list[dict[str, Any]]:
+        """
+        Fetch a curated pack of OSRS Wiki sprites for Ashbrook Vale's assets, NPCs,
+        inhabitant skins, and starter items.
+        """
+        specs = list_sprite_pack_specs(pack=pack, categories=categories)
+        existing = existing_by_kind or {}
+        results: list[dict[str, Any]] = []
+        fetched_network_steps = 0
+
+        for spec in specs:
+            tk = str(spec["target_kind"])
+            tid = str(spec["target_id"])
+            if not overwrite and tid in existing.get(tk, set()):
+                results.append(
+                    {
+                        "status": "skipped",
+                        "target_kind": tk,
+                        "target_id": tid,
+                        "label": spec.get("label", tid),
+                        "reason": "already_assigned",
+                    }
+                )
+                continue
+
+            if fetched_network_steps > 0 and delay_seconds > 0:
+                await asyncio.sleep(delay_seconds)
+            fetched_network_steps += 1
+
+            data_url, source = await self.fetch_sprite_for_spec(spec)
+            if data_url:
+                results.append(
+                    {
+                        "status": "fetched",
+                        "target_kind": tk,
+                        "target_id": tid,
+                        "label": spec.get("label", tid),
+                        "source": source or "",
+                        "data_url": data_url,
+                    }
+                )
+            else:
+                results.append(
+                    {
+                        "status": "failed",
+                        "target_kind": tk,
+                        "target_id": tid,
+                        "label": spec.get("label", tid),
+                        "error": "No matching PNG image found on OSRS Wiki.",
+                    }
+                )
+        return results
+
+
+# ------------------------------------------------------------------
+# Curated Ashbrook Vale OSRS Wiki Sprite Pack Manifest
+# ------------------------------------------------------------------
+def _pack_entry(
+    target_kind: str,
+    target_id: str,
+    wiki_titles: tuple[str, ...],
+    file_candidates: tuple[str, ...] = (),
+    thumb_width: int = 96,
+    label: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "target_kind": target_kind,
+        "target_id": target_id,
+        "label": label or target_id.replace("_", " ").title(),
+        "wiki_titles": wiki_titles,
+        "file_candidates": file_candidates,
+        "thumb_width": thumb_width,
+    }
+
+
+ASHBROOK_SPRITE_PACK: dict[str, tuple[dict[str, Any], ...]] = {
+    "assets": (
+        _pack_entry("asset", "tree", ("Tree", "Evergreen"), ("Tree.png", "Evergreen.png"), 128, "Pine Tree"),
+        _pack_entry("asset", "oak_tree", ("Oak", "Oak tree"), ("Oak.png", "Oak tree.png"), 128, "Oak Tree"),
+        _pack_entry("asset", "copper_rock", ("Copper rocks",), ("Copper rocks.png",), 96, "Copper Vein"),
+        _pack_entry("asset", "tin_rock", ("Tin rocks",), ("Tin rocks.png",), 96, "Tin Vein"),
+        _pack_entry("asset", "bank_chest", ("Bank chest", "Bank booth"), ("Bank chest.png", "Bank booth.png"), 112, "Bank Chest"),
+        _pack_entry("asset", "shrine", ("Altar", "Chaos altar"), ("Altar.png",), 128, "Shrine of the Oath"),
+        _pack_entry("asset", "anvil", ("Anvil",), ("Anvil.png",), 96, "Anvil"),
+        _pack_entry("asset", "furnace", ("Furnace",), ("Furnace.png",), 112, "Furnace"),
+        _pack_entry("asset", "shop_counter", ("General store", "Crafting stall", "Baker's stall"), ("Baker's stall.png", "Crafting stall.png"), 112, "Shop Counter"),
+        _pack_entry("asset", "notice_board", ("Noticeboard", "Signpost"), ("Noticeboard.png", "Signpost.png"), 112, "Notice Board"),
+        _pack_entry("asset", "signpost", ("Signpost",), ("Signpost.png",), 96, "Signpost"),
+        _pack_entry("asset", "lantern", ("Lantern", "Lamppost"), ("Lamppost.png", "Bullseye lantern (lit) detail.png"), 96, "Lantern"),
+        _pack_entry("asset", "sawmill_bench", ("Workbench", "Wooden workbench"), ("Wooden workbench.png", "Workbench.png"), 112, "Sawmill Bench"),
+        _pack_entry("asset", "campfire", ("Fire", "Campfire"), ("Fire.png",), 96, "Campfire"),
+        _pack_entry("asset", "workbench", ("Wooden workbench", "Workbench"), ("Wooden workbench.png", "Workbench.png"), 112, "Workbench"),
+        _pack_entry("asset", "well", ("Well",), ("Well.png",), 112, "Well"),
+        _pack_entry("asset", "storage_crate", ("Crate",), ("Crate.png",), 96, "Storage Crate"),
+        _pack_entry("asset", "wooden_fence", ("Fence",), ("Fence.png",), 96, "Wooden Fence"),
+    ),
+    "npcs": (
+        _pack_entry("npc", "cow", ("Cow",), ("Cow.png",), 112, "Pasture Cow"),
+        _pack_entry("npc", "goblin", ("Goblin",), ("Goblin.png",), 112, "Goblin"),
+        _pack_entry("npc", "guard", ("Guard",), ("Guard.png",), 112, "Ashbrook Guard"),
+        _pack_entry("npc", "shopkeeper", ("Shop keeper", "Shop assistant"), ("Shop keeper.png", "Shop assistant.png"), 112, "Shopkeeper"),
+    ),
+    "agent_skins": (
+        _pack_entry("agent_skin", "osrs_man", ("Man",), ("Man.png",), 112, "OSRS Adventurer (Man)"),
+        _pack_entry("agent_skin", "osrs_woman", ("Woman",), ("Woman.png",), 112, "OSRS Adventurer (Woman)"),
+        _pack_entry("agent_skin", "osrs_farmer", ("Farmer",), ("Farmer.png",), 112, "OSRS Farmer"),
+        _pack_entry("agent_skin", "osrs_wizard", ("Wizard",), ("Wizard.png",), 112, "OSRS Wizard"),
+        _pack_entry("agent_skin", "osrs_white_knight", ("White Knight",), ("White Knight.png",), 112, "OSRS Knight"),
+        _pack_entry("agent_skin", "osrs_monk", ("Monk",), ("Monk.png",), 112, "OSRS Monk"),
+    ),
+    "items": (
+        _pack_entry("item", "coins", ("Coins",), ("Coins 10000.png", "Coins 100.png"), 64),
+        _pack_entry("item", "bronze_axe", ("Bronze axe",), ("Bronze axe.png",), 64),
+        _pack_entry("item", "iron_axe", ("Iron axe",), ("Iron axe.png",), 64),
+        _pack_entry("item", "bronze_pickaxe", ("Bronze pickaxe",), ("Bronze pickaxe.png",), 64),
+        _pack_entry("item", "iron_pickaxe", ("Iron pickaxe",), ("Iron pickaxe.png",), 64),
+        _pack_entry("item", "fishing_net", ("Small fishing net",), ("Small fishing net.png",), 64),
+        _pack_entry("item", "bronze_sword", ("Bronze sword",), ("Bronze sword.png",), 64),
+        _pack_entry("item", "bronze_dagger", ("Bronze dagger",), ("Bronze dagger.png",), 64),
+        _pack_entry("item", "iron_sword", ("Iron sword",), ("Iron sword.png",), 64),
+        _pack_entry("item", "steel_sword", ("Steel sword",), ("Steel sword.png",), 64),
+        _pack_entry("item", "wooden_shield", ("Wooden shield",), ("Wooden shield.png",), 64),
+        _pack_entry("item", "iron_shield", ("Iron sq shield", "Iron kiteshield"), ("Iron sq shield.png",), 64),
+        _pack_entry("item", "leather_vest", ("Leather body",), ("Leather body.png",), 64),
+        _pack_entry("item", "leather_armor", ("Hardleather body", "Leather body"), ("Hardleather body.png",), 64),
+        _pack_entry("item", "steel_armor", ("Steel platebody",), ("Steel platebody.png",), 64),
+        _pack_entry("item", "goblin_mail", ("Goblin mail",), ("Goblin mail.png",), 64),
+        _pack_entry("item", "wooden_bow", ("Shortbow",), ("Shortbow.png",), 64),
+        _pack_entry("item", "logs", ("Logs",), ("Logs.png",), 64),
+        _pack_entry("item", "oak_logs", ("Oak logs",), ("Oak logs.png",), 64),
+        _pack_entry("item", "copper_ore", ("Copper ore",), ("Copper ore.png",), 64),
+        _pack_entry("item", "tin_ore", ("Tin ore",), ("Tin ore.png",), 64),
+        _pack_entry("item", "iron_ore", ("Iron ore",), ("Iron ore.png",), 64),
+        _pack_entry("item", "coal", ("Coal",), ("Coal.png",), 64),
+        _pack_entry("item", "copper_bar", ("Bronze bar",), ("Bronze bar.png",), 64),
+        _pack_entry("item", "bronze_bar", ("Bronze bar",), ("Bronze bar.png",), 64),
+        _pack_entry("item", "iron_bar", ("Iron bar",), ("Iron bar.png",), 64),
+        _pack_entry("item", "steel_bar", ("Steel bar",), ("Steel bar.png",), 64),
+        _pack_entry("item", "raw_shrimp", ("Raw shrimps",), ("Raw shrimps.png",), 64),
+        _pack_entry("item", "cooked_shrimp", ("Shrimps",), ("Shrimps.png",), 64),
+        _pack_entry("item", "raw_trout", ("Raw trout",), ("Raw trout.png",), 64),
+        _pack_entry("item", "cooked_trout", ("Trout",), ("Trout.png",), 64),
+        _pack_entry("item", "raw_beef", ("Raw beef",), ("Raw beef.png",), 64),
+        _pack_entry("item", "cooked_beef", ("Cooked meat",), ("Cooked meat.png",), 64),
+        _pack_entry("item", "cowhide", ("Cowhide",), ("Cowhide.png",), 64),
+        _pack_entry("item", "leather", ("Leather",), ("Leather.png",), 64),
+        _pack_entry("item", "bread", ("Bread",), ("Bread.png",), 64),
+        _pack_entry("item", "pine_seed", ("Acorn",), ("Acorn.png",), 64),
+        _pack_entry("item", "oak_seed", ("Acorn",), ("Acorn.png",), 64),
+        _pack_entry("item", "saw", ("Saw",), ("Saw.png",), 64),
+        _pack_entry("item", "hammer", ("Hammer",), ("Hammer.png",), 64),
+        _pack_entry("item", "plank", ("Plank",), ("Plank.png",), 64),
+        _pack_entry("item", "oak_plank", ("Oak plank",), ("Oak plank.png",), 64),
+        _pack_entry("item", "bronze_nails", ("Bronze nails",), ("Bronze nails.png",), 64),
+        _pack_entry("item", "iron_nails", ("Iron nails",), ("Iron nails.png",), 64),
+        _pack_entry("item", "parchment", ("Papyrus",), ("Papyrus.png",), 64),
+    ),
+}
+
+SPRITE_PACK_PRESETS: dict[str, tuple[str, ...]] = {
+    "ashbrook_core": ("assets", "npcs", "agent_skins"),
+    "ashbrook_full": ("assets", "npcs", "agent_skins", "items"),
+    "core": ("assets", "npcs", "agent_skins"),
+    "full": ("assets", "npcs", "agent_skins", "items"),
+}
+
+
+def list_sprite_pack_specs(
+    pack: str = "ashbrook_core",
+    categories: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Return the ordered list of sprite specs for a named pack or explicit category subset."""
+    if categories:
+        selected = [c.strip().lower() for c in categories if c and c.strip().lower() in ASHBROOK_SPRITE_PACK]
+    else:
+        key = (pack or "ashbrook_core").strip().lower()
+        if key not in SPRITE_PACK_PRESETS:
+            raise ValueError(f"Unknown sprite pack '{pack}'. Use 'ashbrook_core' or 'ashbrook_full'.")
+        selected = list(SPRITE_PACK_PRESETS[key])
+
+    specs: list[dict[str, Any]] = []
+    for cat in selected:
+        specs.extend(ASHBROOK_SPRITE_PACK[cat])
+    return specs
+

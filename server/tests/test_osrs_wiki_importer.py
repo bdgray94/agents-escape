@@ -725,3 +725,116 @@ async def test_osrs_import_auto_creates_recipes_and_missing_ingredients(tmp_path
         await engine.shutdown()
 
 
+def test_extract_any_image_filename_and_sprite_pack_specs() -> None:
+    from app.sim.osrs_wiki import extract_any_image_filename, list_sprite_pack_specs
+
+    scenery = "{{Infobox Scenery\n|name = Bank chest\n|image = [[File:Bank chest.png|120px]]\n}}"
+    assert extract_any_image_filename(scenery) == "Bank chest.png"
+
+    npc_page = "{{Infobox NPC\n|name = Guard\n|image1 = [[File:Guard.png]]\n}}"
+    assert extract_any_image_filename(npc_page) == "Guard.png"
+
+    fallback_only = "A rustic signpost. [[File:Signpost.png|thumb]]"
+    assert extract_any_image_filename(fallback_only) == "Signpost.png"
+
+    core = list_sprite_pack_specs("ashbrook_core")
+    full = list_sprite_pack_specs("ashbrook_full")
+    assert len(core) > 20
+    assert len(full) > len(core)
+    core_ids = {(s["target_kind"], s["target_id"]) for s in core}
+    assert ("asset", "tree") in core_ids
+    assert ("asset", "copper_rock") in core_ids
+    assert ("npc", "guard") in core_ids
+    assert ("agent_skin", "osrs_man") in core_ids
+
+
+@pytest.mark.asyncio
+async def test_osrs_sprite_pack_endpoint_and_skip_overwrite(tmp_path: Path) -> None:
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(".png"):
+            return httpx.Response(200, content=_TINY_PNG, headers={"content-type": "image/png"})
+        action = request.url.params.get("action")
+        prop = request.url.params.get("prop")
+        titles = request.url.params.get("titles", "")
+        if action == "query" and prop == "imageinfo":
+            # Force 'Shop keeper.png' to miss so wikitext fallback is exercised for shopkeeper
+            if titles in ("File:Shop keeper.png", "File:Shop assistant.png"):
+                return httpx.Response(200, json={"query": {"pages": [{"title": titles, "missing": True}]}})
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": [
+                            {
+                                "title": titles,
+                                "imageinfo": [{"thumburl": "https://oldschool.runescape.wiki/images/mock_pack.png"}],
+                            }
+                        ]
+                    }
+                },
+            )
+        if action == "query" and prop == "revisions":
+            if titles == "Shop keeper":
+                wt = "{{Infobox NPC\n|name = Shop keeper\n|image = [[File:Shopkeeper_fallback.png]]\n}}"
+                return httpx.Response(
+                    200,
+                    json={"query": {"pages": [{"title": titles, "revisions": [{"slots": {"main": {"content": wt}}}]}]}},
+                )
+            return httpx.Response(200, json={"query": {"pages": [{"title": titles, "missing": True}]}})
+        return httpx.Response(404)
+
+    importer = OSRSWikiImporter(cache_dir=tmp_path / "osrs_cache", transport=httpx.MockTransport(_handler))
+    cfg = ServerConfig(
+        map_path=DEFAULT_MAP_PATH,
+        db_path=tmp_path / "sprite_pack.db",
+        llm_provider="mock",
+        initial_agent_count=0,
+    )
+    world_map = WorldMap.from_json_file(cfg.map_path)
+    db = WorldDatabase(cfg.db_path)
+    engine = WorldEngine(cfg, world_map, db, rng_seed=42)
+    await engine.initialize()
+    try:
+        gm = GameConnectionManager(engine)
+        app = create_observer_app(engine, gm, osrs_importer=importer)
+        client = TestClient(app)
+
+        packs_resp = client.get("/observer/api/admin/osrs/sprite_packs")
+        assert packs_resp.status_code == 200
+        assert len(packs_resp.json()["packs"]) == 2
+
+        # Fetch NPCs only first
+        r1 = client.post(
+            "/observer/api/admin/osrs/fetch_sprite_pack",
+            json={"pack": "ashbrook_core", "categories": ["npcs"], "overwrite": False, "delay_seconds": 0.0},
+        )
+        assert r1.status_code == 200
+        d1 = r1.json()
+        assert d1["assigned_count"] == 4
+        assert d1["skipped_count"] == 0
+        assert d1["failed_count"] == 0
+        assert "guard" in engine.sprite_catalog["npcs"]
+        assert "shopkeeper" in engine.sprite_catalog["npcs"]
+
+        # Running again with overwrite=False skips all 4
+        r2 = client.post(
+            "/observer/api/admin/osrs/fetch_sprite_pack",
+            json={"pack": "ashbrook_core", "categories": ["npcs"], "overwrite": False, "delay_seconds": 0.0},
+        )
+        assert r2.status_code == 200
+        d2 = r2.json()
+        assert d2["assigned_count"] == 0
+        assert d2["skipped_count"] == 4
+
+        # Running with overwrite=True re-assigns all 4
+        r3 = client.post(
+            "/observer/api/admin/osrs/fetch_sprite_pack",
+            json={"pack": "ashbrook_core", "categories": ["npcs"], "overwrite": True, "delay_seconds": 0.0},
+        )
+        assert r3.status_code == 200
+        assert r3.json()["assigned_count"] == 4
+    finally:
+        await engine.shutdown()
+
+
+
