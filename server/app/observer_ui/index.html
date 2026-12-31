@@ -2434,18 +2434,89 @@
     }
 
     const spriteImgCache = new Map();
+    const spriteMetaCache = new Map();
+    let obsSpriteMeasureCanvas = null;
+    let obsSpriteMeasureCtx = null;
     let lastGeneratedSpriteDataUrl = '';
     let lastGeneratedSpriteMeta = { archetype: '', primary_color: '#65a30d', secondary_color: '#92400e' };
 
-    function getCachedSpriteImg(dataUrl) {
+    function computeObsAlphaBounds(img) {
+      const w = img.naturalWidth || 0;
+      const h = img.naturalHeight || 0;
+      if (w <= 0 || h <= 0) return { sx: 0, sy: 0, sw: 0, sh: 0 };
+      try {
+        if (!obsSpriteMeasureCanvas) {
+          obsSpriteMeasureCanvas = document.createElement('canvas');
+          obsSpriteMeasureCtx = obsSpriteMeasureCanvas.getContext('2d', { willReadFrequently: true });
+        }
+        obsSpriteMeasureCanvas.width = w;
+        obsSpriteMeasureCanvas.height = h;
+        obsSpriteMeasureCtx.clearRect(0, 0, w, h);
+        obsSpriteMeasureCtx.drawImage(img, 0, 0);
+        const data = obsSpriteMeasureCtx.getImageData(0, 0, w, h).data;
+        let minX = w, minY = h, maxX = -1, maxY = -1;
+        for (let y = 0; y < h; y++) {
+          const row = y * w * 4;
+          for (let x = 0; x < w; x++) {
+            if (data[row + x * 4 + 3] > 14) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+            }
+          }
+        }
+        if (maxX >= minX && maxY >= minY) {
+          return { sx: minX, sy: minY, sw: maxX - minX + 1, sh: maxY - minY + 1 };
+        }
+      } catch (_) {}
+      return { sx: 0, sy: 0, sw: w, sh: h };
+    }
+
+    function getCachedSpriteMeta(dataUrl) {
       if (!dataUrl) return null;
-      let img = spriteImgCache.get(dataUrl);
-      if (!img) {
-        img = new Image();
+      let meta = spriteMetaCache.get(dataUrl);
+      if (!meta) {
+        const img = new Image();
+        meta = { img, ready: false, sx: 0, sy: 0, sw: 0, sh: 0, isPixelArt: false };
+        img.onload = () => {
+          const b = computeObsAlphaBounds(img);
+          meta.sx = b.sx;
+          meta.sy = b.sy;
+          meta.sw = b.sw;
+          meta.sh = b.sh;
+          meta.isPixelArt = img.naturalWidth <= 32 && img.naturalHeight <= 32;
+          meta.ready = meta.sw > 0 && meta.sh > 0;
+          if (typeof renderMap === 'function') renderMap();
+        };
         img.src = dataUrl;
         spriteImgCache.set(dataUrl, img);
+        spriteMetaCache.set(dataUrl, meta);
       }
-      return (img.complete && img.naturalWidth > 0) ? img : null;
+      return meta.ready ? meta : null;
+    }
+
+    function getCachedSpriteImg(dataUrl) {
+      const meta = getCachedSpriteMeta(dataUrl);
+      return meta ? meta.img : null;
+    }
+
+    function drawObsAnchoredSprite(meta, footX, footY, targetH, maxW, flipX = false) {
+      const aspect = meta.sw / Math.max(1, meta.sh);
+      let dh = targetH;
+      let dw = dh * aspect;
+      if (dw > maxW) {
+        dw = maxW;
+        dh = dw / Math.max(0.05, aspect);
+      }
+      ctx.save();
+      ctx.translate(footX, footY);
+      if (flipX) ctx.scale(-1, 1);
+      ctx.imageSmoothingEnabled = !meta.isPixelArt;
+      if (!meta.isPixelArt) ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(meta.img, meta.sx, meta.sy, meta.sw, meta.sh, -dw / 2, -dh, dw, dh);
+      ctx.restore();
+      return { left: footX - dw / 2, top: footY - dh, width: dw, height: dh };
     }
 
     function hashString(str) {
@@ -2457,26 +2528,38 @@
       return h >>> 0;
     }
 
-    function spriteForEntity(ent) {
+    function spriteMetaForEntity(ent) {
       const cat = state && state.sprite_catalog;
       if (!cat) return null;
       if (ent.kind === 'npc') {
         const key = (ent.npc_type || ent.visual_role || '').toLowerCase();
         const url = (cat.npcs && (cat.npcs[key] || cat.npcs[(ent.visual_role || '').toLowerCase()])) || null;
-        return getCachedSpriteImg(url);
+        return getCachedSpriteMeta(url);
       }
       const skins = cat.agent_skins || [];
       if (skins.length > 0) {
         const idx = hashString(String(ent.id || ent.name || '0')) % skins.length;
-        return getCachedSpriteImg(skins[idx].data_url);
+        const entry = skins[idx];
+        return getCachedSpriteMeta(typeof entry === 'string' ? entry : entry?.data_url);
       }
       return null;
     }
 
-    function spriteForObject(obj) {
+    function spriteForEntity(ent) {
+      const meta = spriteMetaForEntity(ent);
+      return meta ? meta.img : null;
+    }
+
+    function spriteMetaForObject(obj) {
       const cat = state && state.sprite_catalog;
       if (!cat || !cat.assets) return null;
-      return getCachedSpriteImg(cat.assets[(obj.kind || '').toLowerCase()] || null);
+      const entry = cat.assets[(obj.kind || '').toLowerCase()];
+      return getCachedSpriteMeta(typeof entry === 'string' ? entry : entry?.data_url);
+    }
+
+    function spriteForObject(obj) {
+      const meta = spriteMetaForObject(obj);
+      return meta ? meta.img : null;
     }
 
     function renderMap() {
@@ -2591,13 +2674,23 @@
         ctx.restore();
       }
 
-      // 3. World objects (viewport-culled, supports multi-tile footprints)
-      for (const obj of state.objects) {
-        if (obj.x < vx0 || obj.x > vx1 || obj.y < vy0 || obj.y > vy1) continue;
+      // 3. World objects + 7. Entities (Y-sorted 2.5D when zoomed in, fast layered pass when zoomed out)
+      const use25D = tilePx >= 14;
+      const drawObsShadow = (cx, cy, rx, ry, alpha = 0.28) => {
+        ctx.save();
+        ctx.fillStyle = `rgba(5, 8, 14, ${alpha})`;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, Math.max(2, rx), Math.max(1.2, ry), 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      };
+
+      const renderWorldObject = (obj) => {
         const ow = Math.max(1, obj.width || 1);
         const oh = Math.max(1, obj.height || 1);
         const cx = (obj.x - camX + ow / 2) * tilePx;
         const cy = (obj.y - camY + oh / 2) * tilePx;
+        const footY = (obj.y + oh - 0.14 - camY) * tilePx;
         const cat = obj.asset_category || (
           obj.kind.includes('tree') ? 'tree' :
           (obj.kind.includes('rock') || obj.kind.includes('ore') || obj.kind.includes('vein')) ? 'ore' :
@@ -2624,16 +2717,21 @@
           ctx.fillRect(sx + 1, sy + sh - 4, sw - 2, 3);
           ctx.fillStyle = '#fbbf24';
           ctx.fillRect(sx + 1, sy + sh - 4, (sw - 2) * prog, 3);
-          continue;
+          return;
         }
         if (obj.structure_state === 'complete') {
           const sx = (obj.x - camX) * tilePx + 1;
           const sy = (obj.y - camY) * tilePx + 1;
           const sw = ow * tilePx - 2;
           const sh = oh * tilePx - 2;
-          const objSprite = spriteForObject(obj);
-          if (objSprite && tilePx >= 5) {
-            ctx.drawImage(objSprite, sx, sy, sw, sh);
+          const objMeta = spriteMetaForObject(obj);
+          if (objMeta && tilePx >= 5) {
+            if (use25D) {
+              drawObsShadow(cx, footY + tilePx * 0.04, ow * tilePx * 0.44, oh * tilePx * 0.20, 0.28);
+              drawObsAnchoredSprite(objMeta, cx, footY, Math.max(1.32, oh * 1.25) * tilePx, ow * 1.3 * tilePx);
+            } else {
+              drawObsAnchoredSprite(objMeta, cx, sy + sh, sh, sw);
+            }
           } else {
             ctx.fillStyle = col;
             ctx.fillRect(sx, sy, sw, sh);
@@ -2648,7 +2746,7 @@
             ctx.fillStyle = '#4ade80';
             ctx.fillRect(sx, sy - 4, sw * hpPct, 3);
           }
-          continue;
+          return;
         }
 
         if (!obj.available) {
@@ -2656,17 +2754,25 @@
           ctx.beginPath();
           ctx.arc(cx, cy, Math.max(1.2, tilePx * 0.24), 0, Math.PI * 2);
           ctx.fill();
-          continue;
+          return;
         }
-        const objSprite = obj.available ? spriteForObject(obj) : null;
-        if (objSprite && tilePx >= 5) {
-          ctx.drawImage(objSprite, (obj.x - camX) * tilePx, (obj.y - camY) * tilePx, ow * tilePx, oh * tilePx);
-          continue;
+        const objMeta = spriteMetaForObject(obj);
+        if (objMeta && tilePx >= 5) {
+          if (use25D) {
+            const heightMult = cat === 'tree' ? 1.85 : (cat === 'ore' ? 1.05 : Math.max(1.25, oh * 1.15));
+            const widthMult = cat === 'tree' ? ow * 1.65 : ow * 1.25;
+            drawObsShadow(cx, footY + tilePx * 0.04, ow * tilePx * 0.40, oh * tilePx * 0.19, 0.28);
+            drawObsAnchoredSprite(objMeta, cx, footY, heightMult * tilePx, widthMult * tilePx);
+          } else {
+            drawObsAnchoredSprite(objMeta, cx, (obj.y + oh - camY) * tilePx, oh * tilePx, ow * tilePx);
+          }
+          return;
         }
         if (cat === 'tree') {
+          if (use25D) drawObsShadow(cx, cy + tilePx * 0.22, tilePx * 0.42, tilePx * 0.20, 0.26);
           ctx.fillStyle = col;
           ctx.beginPath();
-          ctx.arc(cx, cy, Math.max(1.8, tilePx * 0.42), 0, Math.PI * 2);
+          ctx.arc(cx, use25D ? cy - tilePx * 0.16 : cy, Math.max(1.8, tilePx * 0.42), 0, Math.PI * 2);
           ctx.fill();
           if (tilePx >= 8) {
             ctx.strokeStyle = 'rgba(0,0,0,0.35)';
@@ -2674,6 +2780,7 @@
             ctx.stroke();
           }
         } else if (cat === 'ore') {
+          if (use25D) drawObsShadow(cx, cy + tilePx * 0.22, tilePx * 0.36, tilePx * 0.17, 0.24);
           ctx.fillStyle = '#474d57';
           ctx.beginPath();
           ctx.arc(cx, cy, minR, 0, Math.PI * 2);
@@ -2691,6 +2798,65 @@
           ctx.fillStyle = col;
           const pad = tilePx >= 8 ? 2 : 0;
           ctx.fillRect((obj.x - camX) * tilePx + pad, (obj.y - camY) * tilePx + pad, ow * tilePx - pad * 2, oh * tilePx - pad * 2);
+        }
+      };
+
+      const renderEntityBody = (ent) => {
+        const cx = (ent.x - camX + 0.5) * tilePx;
+        const cy = (ent.y - camY + 0.5) * tilePx;
+        const footY = (ent.y - camY + 0.84) * tilePx;
+        const r = Math.max(ent.kind === 'npc' ? 2.8 : 4.0, tilePx * (ent.kind === 'npc' ? 0.32 : 0.38));
+        const entMeta = spriteMetaForEntity(ent);
+        let headY = cy - r;
+
+        if (entMeta && tilePx >= 5) {
+          if (use25D) {
+            drawObsShadow(cx, footY + tilePx * 0.03, tilePx * 0.32, tilePx * 0.15, 0.32);
+            const targetH = Math.max(12, tilePx * (ent.visual_role === 'cow' ? 1.15 : 1.35));
+            const maxW = Math.max(12, tilePx * (ent.visual_role === 'cow' ? 1.35 : 1.20));
+            const box = drawObsAnchoredSprite(entMeta, cx, footY, targetH, maxW, ent.facing === 'w');
+            headY = box.top;
+            if (ent.is_outlaw || ent.in_combat) {
+              ctx.strokeStyle = ent.is_outlaw ? '#ef4444' : '#f97316';
+              ctx.lineWidth = 1.6;
+              ctx.beginPath();
+              ctx.ellipse(cx, footY + tilePx * 0.02, tilePx * 0.36, tilePx * 0.17, 0, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+          } else {
+            const sz = Math.max(10, tilePx * 1.15);
+            const box = drawObsAnchoredSprite(entMeta, cx, cy + sz / 2, sz, sz, ent.facing === 'w');
+            headY = box.top;
+            if (ent.is_outlaw || ent.in_combat) {
+              ctx.strokeStyle = ent.is_outlaw ? '#ef4444' : '#f97316';
+              ctx.lineWidth = 1.6;
+              ctx.strokeRect(box.left, box.top, box.width, box.height);
+            }
+          }
+        } else {
+          if (use25D) drawObsShadow(cx, cy + r * 0.7, r * 0.95, r * 0.45, 0.30);
+          ctx.fillStyle = (ent.kind === 'npc' && ent.color) ? ent.color : (ROLE_COLORS[ent.visual_role] || '#f97316');
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = ent.is_outlaw ? '#ef4444' : (ent.in_combat ? '#f97316' : '#ffffff');
+          ctx.lineWidth = (ent.is_outlaw || ent.in_combat) ? 2.0 : 1.1;
+          ctx.stroke();
+        }
+        return { cx, headY };
+      };
+
+      // Draw entity paths beneath objects/entities
+      for (const ent of state.entities) {
+        if (ent.path_remaining && ent.path_remaining.length > 0 && ent.kind !== 'npc') {
+          ctx.strokeStyle = 'rgba(96, 165, 250, 0.7)';
+          ctx.lineWidth = Math.max(1.2, Math.min(2.2, tilePx * 0.12));
+          ctx.beginPath();
+          ctx.moveTo((ent.x - camX + 0.5) * tilePx, (ent.y - camY + 0.5) * tilePx);
+          for (const [px, py] of ent.path_remaining) {
+            ctx.lineTo((px - camX + 0.5) * tilePx, (py - camY + 0.5) * tilePx);
+          }
+          ctx.stroke();
         }
       }
 
@@ -2726,6 +2892,46 @@
         }
       }
 
+      const showLabels = tilePx >= 7;
+      const obsEntityLabels = [];
+
+      if (use25D) {
+        const yItems = [];
+        for (const obj of state.objects) {
+          const oh = Math.max(1, obj.height || 1);
+          if (obj.x < vx0 || obj.x > vx1 || obj.y < vy0 - 2 || obj.y > vy1 + 2) continue;
+          const isFlat = obj.structure_state === 'site' || !obj.available || obj.kind.includes('fish');
+          if (isFlat) {
+            renderWorldObject(obj);
+          } else {
+            yItems.push({ kind: 'obj', sortY: obj.y + oh - 0.08, obj });
+          }
+        }
+        for (const ent of state.entities) {
+          if (ent.x < vx0 || ent.x > vx1 || ent.y < vy0 - 2 || ent.y > vy1 + 2) continue;
+          yItems.push({ kind: 'ent', sortY: ent.y + 0.90, ent });
+        }
+        yItems.sort((a, b) => a.sortY - b.sortY);
+        for (const it of yItems) {
+          if (it.kind === 'obj') {
+            renderWorldObject(it.obj);
+          } else {
+            const { cx, headY } = renderEntityBody(it.ent);
+            obsEntityLabels.push({ ent: it.ent, cx, headY });
+          }
+        }
+      } else {
+        for (const obj of state.objects) {
+          if (obj.x < vx0 || obj.x > vx1 || obj.y < vy0 || obj.y > vy1) continue;
+          renderWorldObject(obj);
+        }
+        for (const ent of state.entities) {
+          if (ent.x < vx0 || ent.x > vx1 || ent.y < vy0 || ent.y > vy1) continue;
+          const { cx, headY } = renderEntityBody(ent);
+          obsEntityLabels.push({ ent, cx, headY });
+        }
+      }
+
       // 6. Day/night ambient tint
       const phase = state.world_time.phase;
       if (phase === 'night') {
@@ -2736,48 +2942,13 @@
         ctx.fillRect(0, 0, canvas.width, canvas.height);
       }
 
-      // 7. Entities & NPCs
-      const showLabels = tilePx >= 7;
-      for (const ent of state.entities) {
-        if (ent.path_remaining && ent.path_remaining.length > 0 && ent.kind !== 'npc') {
-          ctx.strokeStyle = 'rgba(96, 165, 250, 0.7)';
-          ctx.lineWidth = Math.max(1.2, Math.min(2.2, tilePx * 0.12));
-          ctx.beginPath();
-          ctx.moveTo((ent.x - camX + 0.5) * tilePx, (ent.y - camY + 0.5) * tilePx);
-          for (const [px, py] of ent.path_remaining) {
-            ctx.lineTo((px - camX + 0.5) * tilePx, (py - camY + 0.5) * tilePx);
-          }
-          ctx.stroke();
-        }
-
-        if (ent.x < vx0 || ent.x > vx1 || ent.y < vy0 || ent.y > vy1) continue;
-        const cx = (ent.x - camX + 0.5) * tilePx;
-        const cy = (ent.y - camY + 0.5) * tilePx;
-        const r = Math.max(ent.kind === 'npc' ? 2.8 : 4.0, tilePx * (ent.kind === 'npc' ? 0.32 : 0.38));
-        const entSprite = spriteForEntity(ent);
-        if (entSprite && tilePx >= 5) {
-          const sz = Math.max(10, tilePx * 1.15);
-          ctx.drawImage(entSprite, cx - sz / 2, cy - sz / 2, sz, sz);
-          if (ent.is_outlaw || ent.in_combat) {
-            ctx.strokeStyle = ent.is_outlaw ? '#ef4444' : '#f97316';
-            ctx.lineWidth = 1.6;
-            ctx.strokeRect(cx - sz / 2, cy - sz / 2, sz, sz);
-          }
-        } else {
-          ctx.fillStyle = (ent.kind === 'npc' && ent.color) ? ent.color : (ROLE_COLORS[ent.visual_role] || '#f97316');
-          ctx.beginPath();
-          ctx.arc(cx, cy, r, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = ent.is_outlaw ? '#ef4444' : (ent.in_combat ? '#f97316' : '#ffffff');
-          ctx.lineWidth = (ent.is_outlaw || ent.in_combat) ? 2.0 : 1.1;
-          ctx.stroke();
-        }
-
-        if (showLabels) {
+      // 7. Entity HP bars & labels (always readable above sprites)
+      if (showLabels) {
+        for (const { ent, cx, headY } of obsEntityLabels) {
           if (ent.hp < ent.max_hp) {
             const bw = Math.max(12, tilePx * 0.9);
             const bx = cx - bw / 2;
-            const by = cy - r - 6;
+            const by = headY - 6;
             ctx.fillStyle = '#7f1d1d';
             ctx.fillRect(bx, by, bw, 3.5);
             ctx.fillStyle = '#22c55e';
@@ -2788,7 +2959,7 @@
           ctx.font = 'bold 9.5px sans-serif';
           ctx.textAlign = 'center';
           const tag = ent.is_outlaw ? `☠ ${ent.name}` : ent.name;
-          ctx.fillText(tag, cx, cy - r - (ent.hp < ent.max_hp ? 8 : 3));
+          ctx.fillText(tag, cx, headY - (ent.hp < ent.max_hp ? 8 : 3));
         }
       }
 

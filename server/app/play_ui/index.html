@@ -768,14 +768,19 @@
     let structureCatalog = {};
     let recipeCatalog = {};
     let shopsCatalog = {};
-    let spriteCatalog = { assets: {}, npcs: {}, agent_skins: [] };
-    const spriteImageCache = new Map();
+    let spriteCatalog = { assets: {}, npcs: {}, items: {}, agent_skins: [] };
+    const spriteMetaCache = new Map();  // dataUrl -> { img, ready, sx, sy, sw, sh, isPixelArt }
+    let spriteMeasureCanvas = null;
+    let spriteMeasureCtx = null;
 
     const objectsById = new Map();      // id -> WorldObjectView
     const entitiesById = new Map();     // id -> EntityPublicView
+    const entityVisuals = new Map();    // id -> { faceSign, lastHitAt }
+    const entityHitBoxes = new Map();   // id -> { left, top, right, bottom, sortY }
+    let hoverTile = null;               // { x, y } | null
     let groundLoot = [];
     const speechBubbles = new Map();    // actor_id -> { text, expiresAt }
-    const tapRipples = [];              // { x, y, createdAt }
+    const tapRipples = [];              // { x, y, createdAt, kind: 'walk' | 'action', sx?, sy? }
     const hitsplats = [];               // { targetId, x, y, damage, createdAt, ox, oy }
 
     // Logs & UI state
@@ -790,7 +795,7 @@
     // Camera state (world tile coordinates at screen center)
     let camX = 16;
     let camY = 16;
-    let tilePx = 36;
+    let tilePx = 40;
     let followPlayer = true;
 
     const canvas = $('worldCanvas');
@@ -815,15 +820,65 @@
       if (activeTab === 'log') renderDrawer();
     }
 
-    function getSpriteImg(dataUrl) {
-      if (!dataUrl) return null;
-      let img = spriteImageCache.get(dataUrl);
-      if (!img) {
-        img = new Image();
-        img.src = dataUrl;
-        spriteImageCache.set(dataUrl, img);
+    function computeAlphaBounds(img) {
+      const w = img.naturalWidth || 0;
+      const h = img.naturalHeight || 0;
+      if (w <= 0 || h <= 0) return { sx: 0, sy: 0, sw: 0, sh: 0 };
+      try {
+        if (!spriteMeasureCanvas) {
+          spriteMeasureCanvas = document.createElement('canvas');
+          spriteMeasureCtx = spriteMeasureCanvas.getContext('2d', { willReadFrequently: true });
+        }
+        spriteMeasureCanvas.width = w;
+        spriteMeasureCanvas.height = h;
+        spriteMeasureCtx.clearRect(0, 0, w, h);
+        spriteMeasureCtx.drawImage(img, 0, 0);
+        const data = spriteMeasureCtx.getImageData(0, 0, w, h).data;
+        let minX = w, minY = h, maxX = -1, maxY = -1;
+        for (let y = 0; y < h; y++) {
+          const row = y * w * 4;
+          for (let x = 0; x < w; x++) {
+            if (data[row + x * 4 + 3] > 14) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+            }
+          }
+        }
+        if (maxX >= minX && maxY >= minY) {
+          return { sx: minX, sy: minY, sw: maxX - minX + 1, sh: maxY - minY + 1 };
+        }
+      } catch (_) {
+        // Fallback to full image bounds if canvas readback is restricted
       }
-      return img.complete && img.naturalWidth > 0 ? img : null;
+      return { sx: 0, sy: 0, sw: w, sh: h };
+    }
+
+    function getSpriteMeta(dataUrl) {
+      if (!dataUrl) return null;
+      let meta = spriteMetaCache.get(dataUrl);
+      if (!meta) {
+        const img = new Image();
+        meta = { img, ready: false, sx: 0, sy: 0, sw: 0, sh: 0, isPixelArt: false };
+        img.onload = () => {
+          const b = computeAlphaBounds(img);
+          meta.sx = b.sx;
+          meta.sy = b.sy;
+          meta.sw = b.sw;
+          meta.sh = b.sh;
+          meta.isPixelArt = img.naturalWidth <= 32 && img.naturalHeight <= 32;
+          meta.ready = meta.sw > 0 && meta.sh > 0;
+        };
+        img.src = dataUrl;
+        spriteMetaCache.set(dataUrl, meta);
+      }
+      return meta.ready ? meta : null;
+    }
+
+    function getSpriteImg(dataUrl) {
+      const meta = getSpriteMeta(dataUrl);
+      return meta ? meta.img : null;
     }
 
     function hashString(str) {
@@ -835,22 +890,28 @@
       return h >>> 0;
     }
 
-    function getEntitySprite(ent) {
+    function getEntitySpriteMeta(ent) {
       if (ent.visual_role === 'inhabitant') {
         const skins = spriteCatalog.agent_skins || [];
         if (skins.length > 0) {
           const entry = skins[hashString(ent.id) % skins.length];
-          return getSpriteImg(typeof entry === 'string' ? entry : entry?.data_url);
+          return getSpriteMeta(typeof entry === 'string' ? entry : entry?.data_url);
         }
         return null;
       }
       const npcEntry = spriteCatalog.npcs?.[ent.visual_role] || spriteCatalog.npcs?.[ent.name.toLowerCase()];
-      return getSpriteImg(typeof npcEntry === 'string' ? npcEntry : npcEntry?.data_url);
+      return getSpriteMeta(typeof npcEntry === 'string' ? npcEntry : npcEntry?.data_url);
     }
 
-    function getObjectSprite(obj) {
+    function getObjectSpriteMeta(obj) {
       const entry = spriteCatalog.assets?.[obj.kind];
-      return getSpriteImg(typeof entry === 'string' ? entry : entry?.data_url);
+      return getSpriteMeta(typeof entry === 'string' ? entry : entry?.data_url);
+    }
+
+    function getItemSpriteMeta(itemId) {
+      if (!itemId) return null;
+      const entry = spriteCatalog.items?.[itemId];
+      return getSpriteMeta(typeof entry === 'string' ? entry : entry?.data_url);
     }
 
     // ------------------------------------------------------------------
@@ -970,7 +1031,7 @@
         structureCatalog = msg.structure_catalog || {};
         recipeCatalog = msg.recipe_catalog || {};
         shopsCatalog = msg.shops || {};
-        spriteCatalog = msg.sprite_catalog || { assets: {}, npcs: {}, agent_skins: [] };
+        spriteCatalog = msg.sprite_catalog || { assets: {}, npcs: {}, items: {}, agent_skins: [] };
 
         loadedChunks.clear();
         requestedChunks.clear();
@@ -986,8 +1047,10 @@
         }
 
         entitiesById.clear();
+        entityVisuals.clear();
         for (const ent of (msg.entities || [])) {
           entitiesById.set(ent.id, ent);
+          syncEntityVisualState(ent);
         }
         groundLoot = msg.ground_loot || [];
         selfState = msg.self_state || null;
@@ -1016,6 +1079,10 @@
         entitiesById.clear();
         for (const ent of (msg.entities || [])) {
           entitiesById.set(ent.id, ent);
+          syncEntityVisualState(ent);
+        }
+        for (const id of entityVisuals.keys()) {
+          if (!entitiesById.has(id)) entityVisuals.delete(id);
         }
 
         for (const delta of (msg.object_states || [])) {
@@ -1043,15 +1110,24 @@
             speechBubbles.set(ev.actor_id, { text: spoken, expiresAt: performance.now() + 6500 });
             addLog(ev.summary, 'speech');
           } else if (et === 'combat_hit' || et === 'combat_miss') {
+            const nowMs = performance.now();
             const dmg = et === 'combat_hit' ? Number(ev.payload?.damage || 0) : 0;
             const tid = ev.payload?.target_id || null;
-            const existingOnTarget = hitsplats.filter((h) => h.targetId === tid && (performance.now() - h.createdAt) < 900).length;
+            if (ev.actor_id) {
+              const av = entityVisuals.get(ev.actor_id);
+              if (av) av.lastSwingAt = nowMs;
+            }
+            if (tid) {
+              const tv = entityVisuals.get(tid);
+              if (tv && dmg > 0) tv.lastHitAt = nowMs;
+            }
+            const existingOnTarget = hitsplats.filter((h) => h.targetId === tid && (nowMs - h.createdAt) < 900).length;
             hitsplats.push({
               targetId: tid,
               x: Number(ev.x ?? 0),
               y: Number(ev.y ?? 0),
               damage: dmg,
-              createdAt: performance.now(),
+              createdAt: nowMs,
               ox: (existingOnTarget % 3 - 1) * 10,
               oy: -Math.floor(existingOnTarget / 3) * 10,
             });
@@ -1708,11 +1784,51 @@
       return row ? row[tx] : null;
     }
 
-    function findHitAt(tx, ty) {
+    function syncEntityVisualState(ent) {
+      let vis = entityVisuals.get(ent.id);
+      if (!vis) {
+        vis = { faceSign: 1, lastHitAt: 0, lastSwingAt: 0 };
+        entityVisuals.set(ent.id, vis);
+      }
+      const dx = ent.x - ent.prev_x;
+      if (dx > 0) vis.faceSign = 1;
+      else if (dx < 0) vis.faceSign = -1;
+      else if (ent.facing === 'e') vis.faceSign = 1;
+      else if (ent.facing === 'w') vis.faceSign = -1;
+      return vis;
+    }
+
+    function getInterpEntityPos(ent, t) {
+      const dx = ent.x - ent.prev_x;
+      const dy = ent.y - ent.prev_y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 3) {
+        return { ex: ent.x, ey: ent.y, isMoving: false };
+      }
+      return {
+        ex: ent.prev_x + dx * t,
+        ey: ent.prev_y + dy * t,
+        isMoving: dist > 0.001,
+      };
+    }
+
+    function findHitAt(tx, ty, sx, sy) {
       let entity = null;
       for (const ent of entitiesById.values()) {
         if (ent.id === selfEntityId) continue;
         if (ent.x === tx && ent.y === ty) { entity = ent; break; }
+      }
+      if (!entity && sx !== undefined && sy !== undefined) {
+        let bestSortY = -Infinity;
+        for (const [id, box] of entityHitBoxes.entries()) {
+          if (id === selfEntityId) continue;
+          if (sx >= box.left && sx <= box.right && sy >= box.top && sy <= box.bottom) {
+            if (box.sortY > bestSortY) {
+              bestSortY = box.sortY;
+              entity = entitiesById.get(id) || null;
+            }
+          }
+        }
       }
       const loot = groundLoot.find((l) => l.x === tx && l.y === ty) || null;
       let obj = null;
@@ -1749,18 +1865,23 @@
       menu.style.top = `${top}px`;
     }
 
+    function pushClickCross(wx, wy, sx, sy, kind) {
+      tapRipples.push({ x: wx, y: wy, sx, sy, kind, createdAt: performance.now() });
+    }
+
     function handlePrimaryTap(clientX, clientY) {
       closeContextMenu();
       const { x: tx, y: ty, sx, sy } = screenToTile(clientX, clientY);
       if (tx < 0 || ty < 0 || tx >= mapWidth || ty >= mapHeight) return;
-      tapRipples.push({ x: tx + 0.5, y: ty + 0.5, createdAt: performance.now() });
 
-      const { entity, loot, obj } = findHitAt(tx, ty);
+      const { entity, loot, obj } = findHitAt(tx, ty, sx, sy);
       if (loot) {
+        pushClickCross(loot.x + 0.5, loot.y + 0.5, sx, sy, 'action');
         sendAction('pickup', { loot_id: loot.id, auto_approach: true });
         return;
       }
       if (entity) {
+        pushClickCross(entity.x + 0.5, entity.y + 0.5, sx, sy, 'action');
         const isFriendly = entity.visual_role === 'inhabitant' || entity.visual_role === 'guard' || entity.visual_role === 'shopkeeper';
         if (!isFriendly && entity.combat_capable) {
           sendAction('attack', { target_id: entity.id, auto_approach: true });
@@ -1772,7 +1893,7 @@
             label: 'Open Shop',
             onClick: () => {
               activeShopId = entity.shop_id || 'barnaby_general';
-              sendAction('move_to', { x: tx, y: ty });
+              sendAction('move_to', { x: entity.x, y: entity.y });
               openTab('shop');
             },
           });
@@ -1798,6 +1919,7 @@
         return;
       }
       if (obj) {
+        pushClickCross(obj.x + (obj.width || 1) / 2, obj.y + (obj.height || 1) / 2, sx, sy, 'action');
         if (obj.structure_state === 'site') {
           sendAction('build', { target_id: obj.id, auto_approach: true });
         } else if (obj.kind === 'shop_counter') {
@@ -1816,14 +1938,15 @@
         }
         return;
       }
+      pushClickCross(tx + 0.5, ty + 0.5, sx, sy, 'walk');
       sendAction('move_to', { x: tx, y: ty });
     }
 
     function handleInspectTap(clientX, clientY) {
       closeContextMenu();
-      const { x: tx, y: ty } = screenToTile(clientX, clientY);
+      const { x: tx, y: ty, sx, sy } = screenToTile(clientX, clientY);
       if (tx < 0 || ty < 0 || tx >= mapWidth || ty >= mapHeight) return;
-      const { entity, loot, obj } = findHitAt(tx, ty);
+      const { entity, loot, obj } = findHitAt(tx, ty, sx, sy);
       if (entity) sendAction('inspect', { target_id: entity.id });
       else if (loot) sendAction('inspect', { target_id: loot.id });
       else if (obj) sendAction('inspect', { target_id: obj.id });
@@ -1837,7 +1960,7 @@
     let longPressTimer = null;
     let longPressFired = false;
     let pinchStartDist = 0;
-    let pinchStartTilePx = 36;
+    let pinchStartTilePx = 40;
 
     canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -1877,6 +2000,12 @@
     });
 
     canvas.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'mouse' && activePointers.size === 0) {
+        const hit = screenToTile(e.clientX, e.clientY);
+        hoverTile = (hit.x >= 0 && hit.y >= 0 && hit.x < mapWidth && hit.y < mapHeight)
+          ? { x: hit.x, y: hit.y }
+          : null;
+      }
       if (!activePointers.has(e.pointerId)) return;
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
@@ -1905,6 +2034,10 @@
       }
     });
 
+    canvas.addEventListener('pointerleave', () => {
+      hoverTile = null;
+    });
+
     function endPointer(e) {
       clearTimeout(longPressTimer);
       const wasSingle = activePointers.size === 1;
@@ -1921,7 +2054,360 @@
     canvas.addEventListener('pointercancel', endPointer);
 
     // ------------------------------------------------------------------
-    // 60fps Canvas Renderer
+    // 2.5D OSRS-Style Rendering Helpers
+    // ------------------------------------------------------------------
+    const tileShadeCache = new Map();
+
+    function tileHash(tx, ty) {
+      let h = Math.imul(tx | 0, 374761393) + Math.imul(ty | 0, 668265263);
+      h = Math.imul(h ^ (h >>> 13), 1274126177);
+      return (h ^ (h >>> 16)) >>> 0;
+    }
+
+    function shadeHex(hex, delta) {
+      const key = `${hex}|${delta}`;
+      const cached = tileShadeCache.get(key);
+      if (cached) return cached;
+      const clean = String(hex || '#2c3e35').replace('#', '');
+      if (clean.length !== 6) return hex || '#2c3e35';
+      const r = Math.max(0, Math.min(255, parseInt(clean.slice(0, 2), 16) + delta));
+      const g = Math.max(0, Math.min(255, parseInt(clean.slice(2, 4), 16) + delta));
+      const b = Math.max(0, Math.min(255, parseInt(clean.slice(4, 6), 16) + delta));
+      const out = `rgb(${r},${g},${b})`;
+      tileShadeCache.set(key, out);
+      return out;
+    }
+
+    function drawGroundShadow(cx, cy, rx, ry, alpha = 0.34) {
+      ctx.save();
+      ctx.fillStyle = `rgba(5, 8, 14, ${alpha})`;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, Math.max(2, rx), Math.max(1.5, ry), 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function getObjectVisualProfile(obj) {
+      const kind = String(obj.kind || '').toLowerCase();
+      const cat = String(obj.asset_category || '').toLowerCase();
+      const w = obj.width || 1;
+      const h = obj.height || 1;
+
+      if (obj.structure_state === 'site' || cat === 'fishing' || kind.includes('fish')) {
+        return { layer: 'ground', category: cat || (kind.includes('fish') ? 'fishing' : 'site') };
+      }
+      if (cat === 'tree' || kind.includes('tree')) {
+        let heightTiles = kind.includes('oak') || kind.includes('willow') || kind.includes('yew') || kind.includes('magic') ? 2.05 : 1.85;
+        let widthTiles = w * 1.7;
+        if (obj.planted_stage === 'seedling') { heightTiles = 0.72; widthTiles = 0.85; }
+        else if (obj.planted_stage === 'sapling') { heightTiles = 1.22; widthTiles = 1.2; }
+        return {
+          layer: obj.available ? 'upright' : 'ground',
+          category: 'tree',
+          heightTiles,
+          maxWidthTiles: widthTiles,
+          shadowRx: 0.44 * w,
+          shadowRy: 0.21 * h,
+          canFadeOverPlayer: obj.available && obj.planted_stage !== 'seedling',
+        };
+      }
+      if (cat === 'ore' || kind.includes('rock') || kind.includes('ore') || kind.includes('vein')) {
+        return {
+          layer: obj.available ? 'upright' : 'ground',
+          category: 'ore',
+          heightTiles: 1.05,
+          maxWidthTiles: w * 1.18,
+          shadowRx: 0.42 * w,
+          shadowRy: 0.21 * h,
+          canFadeOverPlayer: false,
+        };
+      }
+      if (obj.structure_state === 'complete' || ['shrine', 'furnace', 'notice_board', 'lantern', 'signpost'].includes(kind)) {
+        const isTall = ['shrine', 'furnace', 'notice_board', 'lantern'].includes(kind) || h > 1;
+        return {
+          layer: 'upright',
+          category: 'structure',
+          heightTiles: Math.max(isTall ? 1.52 : 1.32, h * 1.28),
+          maxWidthTiles: w * 1.32,
+          shadowRx: 0.46 * w,
+          shadowRy: 0.22 * h,
+          canFadeOverPlayer: h > 1 || kind === 'shrine',
+        };
+      }
+      return {
+        layer: 'upright',
+        category: 'prop',
+        heightTiles: Math.max(1.12, h * 1.08),
+        maxWidthTiles: w * 1.22,
+        shadowRx: 0.40 * w,
+        shadowRy: 0.20 * h,
+        canFadeOverPlayer: false,
+      };
+    }
+
+    function drawAnchoredSprite(meta, footX, footY, targetH, maxW, opts = {}) {
+      const aspect = meta.sw / Math.max(1, meta.sh);
+      let dh = targetH;
+      let dw = dh * aspect;
+      if (dw > maxW) {
+        dw = maxW;
+        dh = dw / Math.max(0.05, aspect);
+      }
+      const flipX = opts.flipX ? -1 : 1;
+      const tiltRad = opts.tiltRad || 0;
+      const bobPx = opts.bobPx || 0;
+      const scaleY = opts.scaleY || 1;
+      const alpha = opts.alpha !== undefined ? opts.alpha : 1;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(footX, footY - bobPx);
+      if (tiltRad) ctx.rotate(tiltRad);
+      if (flipX !== 1 || scaleY !== 1) ctx.scale(flipX, scaleY);
+      ctx.imageSmoothingEnabled = !meta.isPixelArt;
+      if (!meta.isPixelArt) ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(meta.img, meta.sx, meta.sy, meta.sw, meta.sh, -dw / 2, -dh, dw, dh);
+      ctx.restore();
+
+      return {
+        left: footX - dw / 2,
+        top: footY - bobPx - dh * scaleY,
+        right: footX + dw / 2,
+        bottom: footY - bobPx,
+        width: dw,
+        height: dh * scaleY,
+      };
+    }
+
+    function drawFallback25DObject(obj, profile, footX, footY, pw, ph, alpha, now) {
+      const kind = String(obj.kind || '').toLowerCase();
+      const baseCol = obj.color || OBJ_COLORS[obj.kind] || '#64748b';
+      ctx.save();
+      ctx.globalAlpha = alpha;
+
+      if (profile.category === 'tree') {
+        const scale = obj.planted_stage === 'seedling' ? 0.45 : (obj.planted_stage === 'sapling' ? 0.72 : 1.0);
+        const trunkW = Math.max(4, tilePx * 0.22 * scale);
+        const trunkH = tilePx * 0.62 * scale;
+        const crownR = Math.max(8, tilePx * (kind.includes('oak') ? 0.56 : 0.48) * scale);
+        const crownY = footY - trunkH - crownR * 0.45;
+        // Trunk with shaded side
+        ctx.fillStyle = '#5c3c22';
+        ctx.fillRect(footX - trunkW / 2, footY - trunkH, trunkW, trunkH);
+        ctx.fillStyle = '#7c5331';
+        ctx.fillRect(footX - trunkW / 2, footY - trunkH, trunkW * 0.42, trunkH);
+        // Layered 2.5D foliage puffs
+        ctx.fillStyle = shadeHex(baseCol, -18);
+        ctx.beginPath();
+        ctx.arc(footX, crownY + crownR * 0.14, crownR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = baseCol;
+        ctx.beginPath();
+        ctx.arc(footX - crownR * 0.24, crownY - crownR * 0.08, crownR * 0.78, 0, Math.PI * 2);
+        ctx.arc(footX + crownR * 0.26, crownY - crownR * 0.02, crownR * 0.74, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = shadeHex(baseCol, 22);
+        ctx.beginPath();
+        ctx.arc(footX - crownR * 0.08, crownY - crownR * 0.32, crownR * 0.56, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,0.32)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(footX, crownY + crownR * 0.04, crownR * 0.96, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+        return { top: crownY - crownR, height: footY - (crownY - crownR) };
+      }
+
+      if (profile.category === 'ore') {
+        const r = Math.max(7, tilePx * 0.38);
+        const cy = footY - r * 0.62;
+        // Faceted rock body
+        ctx.fillStyle = '#474f5b';
+        ctx.beginPath();
+        ctx.moveTo(footX - r, footY - r * 0.15);
+        ctx.lineTo(footX - r * 0.78, cy - r * 0.55);
+        ctx.lineTo(footX - r * 0.1, cy - r * 0.88);
+        ctx.lineTo(footX + r * 0.74, cy - r * 0.52);
+        ctx.lineTo(footX + r, footY - r * 0.12);
+        ctx.lineTo(footX + r * 0.55, footY + r * 0.12);
+        ctx.lineTo(footX - r * 0.62, footY + r * 0.12);
+        ctx.closePath();
+        ctx.fill();
+        // Top lit facet
+        ctx.fillStyle = '#646e7d';
+        ctx.beginPath();
+        ctx.moveTo(footX - r * 0.72, cy - r * 0.45);
+        ctx.lineTo(footX - r * 0.1, cy - r * 0.85);
+        ctx.lineTo(footX + r * 0.66, cy - r * 0.48);
+        ctx.lineTo(footX + r * 0.08, cy - r * 0.18);
+        ctx.closePath();
+        ctx.fill();
+        // Metallic ore veins
+        ctx.fillStyle = baseCol;
+        const oreSize = Math.max(2.5, tilePx * 0.11);
+        ctx.fillRect(footX - r * 0.46, cy - r * 0.28, oreSize * 1.3, oreSize);
+        ctx.fillRect(footX + r * 0.12, cy - r * 0.42, oreSize, oreSize * 1.2);
+        ctx.fillRect(footX - r * 0.06, cy + r * 0.04, oreSize * 1.2, oreSize * 0.9);
+        ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.restore();
+        return { top: cy - r * 0.9, height: footY - (cy - r * 0.9) };
+      }
+
+      // 2.5D extruded prop/structure block
+      const boxW = Math.max(12, pw * 0.78);
+      const depthH = Math.max(8, ph * 0.58);
+      const faceH = Math.max(8, tilePx * (kind === 'shrine' || kind === 'furnace' || kind === 'lantern' ? 0.56 : 0.36));
+      const left = footX - boxW / 2;
+      const topY = footY - depthH - faceH * 0.55;
+
+      // Front vertical wall (darker)
+      ctx.fillStyle = shadeHex(baseCol, -36);
+      ctx.fillRect(left, topY + depthH * 0.45, boxW, faceH);
+      // Top bevel cap (lighter)
+      ctx.fillStyle = shadeHex(baseCol, 14);
+      ctx.fillRect(left, topY, boxW, depthH * 0.58);
+      ctx.strokeStyle = 'rgba(0,0,0,0.42)';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(left, topY, boxW, depthH * 0.45 + faceH);
+
+      // Accent highlights for key interactive stations
+      if (kind === 'bank_chest') {
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(footX - 3, topY + depthH * 0.44, 6, 6);
+      } else if (kind === 'furnace' || kind === 'campfire' || kind === 'lantern') {
+        const pulse = 0.65 + 0.35 * Math.sin(now * 0.008 + obj.x * 3);
+        ctx.fillStyle = `rgba(251, 191, 36, ${0.75 * pulse})`;
+        ctx.beginPath();
+        ctx.arc(footX, topY + depthH * 0.55, Math.max(3, tilePx * 0.14), 0, Math.PI * 2);
+        ctx.fill();
+      } else if (kind === 'shrine') {
+        const pulse = 0.65 + 0.35 * Math.sin(now * 0.004);
+        ctx.fillStyle = `rgba(216, 180, 254, ${0.85 * pulse})`;
+        ctx.beginPath();
+        ctx.moveTo(footX, topY - tilePx * 0.32);
+        ctx.lineTo(footX + tilePx * 0.16, topY + tilePx * 0.08);
+        ctx.lineTo(footX, topY + tilePx * 0.24);
+        ctx.lineTo(footX - tilePx * 0.16, topY + tilePx * 0.08);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+      return { top: topY - (kind === 'shrine' ? tilePx * 0.32 : 0), height: footY - topY };
+    }
+
+    function drawFallback25DEntity(ent, footX, footY, bobPx, tiltRad, faceSign, isSelf) {
+      const col = ent.color || ROLE_COLORS[ent.visual_role] || '#60a5fa';
+      const role = ent.visual_role || 'inhabitant';
+      const h = Math.max(18, tilePx * (role === 'cow' ? 0.78 : 1.04));
+
+      ctx.save();
+      ctx.translate(footX, footY - bobPx);
+      if (tiltRad) ctx.rotate(tiltRad);
+      ctx.scale(faceSign, 1);
+
+      if (role === 'cow') {
+        const bw = tilePx * 0.58;
+        const bh = tilePx * 0.34;
+        // Legs
+        ctx.fillStyle = '#3f2c1d';
+        ctx.fillRect(-bw * 0.36, -tilePx * 0.22, 3.5, tilePx * 0.22);
+        ctx.fillRect(bw * 0.20, -tilePx * 0.22, 3.5, tilePx * 0.22);
+        // Body
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.roundRect(-bw / 2, -bh - tilePx * 0.18, bw, bh, 5);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        // Cow patches & head
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(-bw * 0.18, -bh - tilePx * 0.12, bw * 0.26, bh * 0.55);
+        ctx.fillStyle = shadeHex(col, 16);
+        ctx.beginPath();
+        ctx.roundRect(bw * 0.32, -bh - tilePx * 0.24, tilePx * 0.24, tilePx * 0.24, 4);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        const bodyW = Math.max(10, tilePx * 0.40);
+        const bodyH = Math.max(10, tilePx * 0.46);
+        const headR = Math.max(4.5, tilePx * 0.19);
+        const legH = Math.max(5, tilePx * 0.22);
+        // Legs
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(-bodyW * 0.32, -legH, bodyW * 0.26, legH);
+        ctx.fillRect(bodyW * 0.08, -legH, bodyW * 0.26, legH);
+        // Tunic / torso
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.roundRect(-bodyW / 2, -legH - bodyH + 2, bodyW, bodyH, 4);
+        ctx.fill();
+        ctx.strokeStyle = isSelf ? '#fde047' : 'rgba(0,0,0,0.5)';
+        ctx.lineWidth = isSelf ? 1.5 : 1.1;
+        ctx.stroke();
+        // Head
+        ctx.fillStyle = role === 'goblin' ? '#84cc16' : '#f1c29b';
+        ctx.beginPath();
+        ctx.arc(0, -legH - bodyH - headR * 0.65, headR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,0.48)';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+        // Guard helmet / eye facing cue
+        if (role === 'guard') {
+          ctx.fillStyle = '#cbd5e1';
+          ctx.beginPath();
+          ctx.arc(0, -legH - bodyH - headR * 0.85, headR * 1.05, Math.PI, 0);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(headR * 0.22, -legH - bodyH - headR * 0.78, 2, 2);
+      }
+
+      ctx.restore();
+      const halfW = Math.max(9, tilePx * 0.32);
+      return {
+        left: footX - halfW,
+        top: footY - bobPx - h,
+        right: footX + halfW,
+        bottom: footY - bobPx,
+        width: halfW * 2,
+        height: h,
+      };
+    }
+
+    function drawOsrsClickCross(sx, sy, age, kind) {
+      const col = kind === 'action' ? '#ef4444' : '#facc15';
+      const dark = kind === 'action' ? '#7f1d1d' : '#713f12';
+      const alpha = age > 0.65 ? Math.max(0, 1 - (age - 0.65) / 0.35) : 1;
+      const arm = Math.max(5, Math.min(9, tilePx * 0.2)) * (0.75 + Math.sin(age * Math.PI) * 0.38);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(sx, sy);
+      ctx.rotate(age * 0.35);
+      ctx.lineCap = 'round';
+      // Outline
+      ctx.strokeStyle = dark;
+      ctx.lineWidth = 4.2;
+      ctx.beginPath();
+      ctx.moveTo(-arm, -arm); ctx.lineTo(arm, arm);
+      ctx.moveTo(arm, -arm); ctx.lineTo(-arm, arm);
+      ctx.stroke();
+      // Bright cross
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(-arm, -arm); ctx.lineTo(arm, arm);
+      ctx.moveTo(arm, -arm); ctx.lineTo(-arm, arm);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // ------------------------------------------------------------------
+    // 60fps 2.5D Canvas Renderer
     // ------------------------------------------------------------------
     function resizeCanvas() {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -1941,11 +2427,19 @@
 
       const t = Math.max(0, Math.min(1, (now - lastTickMs) / Math.max(100, tickDurationMs)));
       const me = entitiesById.get(selfEntityId);
-      if (followPlayer && me) {
-        const targetX = me.prev_x + (me.x - me.prev_x) * t + 0.5;
-        const targetY = me.prev_y + (me.y - me.prev_y) * t + 0.5;
-        camX += (targetX - camX) * 0.22;
-        camY += (targetY - camY) * 0.22;
+      let meScreenX = null;
+      let meScreenY = null;
+      let meSortY = -Infinity;
+
+      if (me) {
+        const mePos = getInterpEntityPos(me, t);
+        if (followPlayer) {
+          const targetX = mePos.ex + 0.5;
+          const targetY = mePos.ey + 0.5;
+          camX += (targetX - camX) * 0.24;
+          camY += (targetY - camY) * 0.24;
+        }
+        meSortY = mePos.ey + 0.90;
       }
 
       ctx.fillStyle = '#080b10';
@@ -1956,12 +2450,19 @@
       const toSX = (wx) => halfW + (wx - camX) * tilePx;
       const toSY = (wy) => halfH + (wy - camY) * tilePx;
 
+      if (me) {
+        const mePos = getInterpEntityPos(me, t);
+        meScreenX = toSX(mePos.ex + 0.5);
+        meScreenY = toSY(mePos.ey + 0.85);
+      }
+
       const minTx = Math.max(0, Math.floor(camX - halfW / tilePx) - 1);
       const maxTx = Math.min(mapWidth - 1, Math.ceil(camX + halfW / tilePx) + 1);
-      const minTy = Math.max(0, Math.floor(camY - halfH / tilePx) - 1);
-      const maxTy = Math.min(mapHeight - 1, Math.ceil(camY + halfH / tilePx) + 1);
+      const minTy = Math.max(0, Math.floor(camY - halfH / tilePx) - 2);
+      const maxTy = Math.min(mapHeight - 1, Math.ceil(camY + halfH / tilePx) + 2);
 
-      // 1. Terrain tiles
+      // 1. Terrain tiles with subtle organic variation & 2.5D walls
+      const waterPhase = now * 0.0024;
       for (let ty = minTy; ty <= maxTy; ty++) {
         const sy = Math.floor(toSY(ty));
         const sh = Math.ceil(toSY(ty + 1)) - sy;
@@ -1971,12 +2472,69 @@
           const sw = Math.ceil(toSX(tx + 1)) - sx;
           if (ch === null) {
             ctx.fillStyle = '#101620';
-          } else {
-            ctx.fillStyle = tileLegend[ch]?.color || DEFAULT_TILE_COLORS[ch] || '#2c3e35';
+            ctx.fillRect(sx, sy, sw, sh);
+            continue;
           }
+
+          const baseHex = tileLegend[ch]?.color || DEFAULT_TILE_COLORS[ch] || '#2c3e35';
+          const hval = tileHash(tx, ty);
+
+          if (ch === '#') {
+            // 2.5D stone wall: elevated top cap + darker south facade
+            const southIsWall = getTileChar(tx, ty + 1) === '#';
+            const faceH = southIsWall ? 0 : Math.max(4, Math.round(sh * 0.34));
+            ctx.fillStyle = shadeHex(baseHex, 20 + ((hval % 3) - 1) * 4);
+            ctx.fillRect(sx, sy, sw, sh - faceH);
+            if (faceH > 0) {
+              ctx.fillStyle = shadeHex(baseHex, -24);
+              ctx.fillRect(sx, sy + sh - faceH, sw, faceH);
+              ctx.fillStyle = 'rgba(255,255,255,0.08)';
+              ctx.fillRect(sx, sy + sh - faceH, sw, 1);
+            }
+            ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(sx + 0.5, sy + 0.5, sw - 1, sh - 1);
+            continue;
+          }
+
+          const delta = ch === '~' ? 0 : ((hval % 5) - 2) * 3;
+          ctx.fillStyle = delta === 0 ? baseHex : shadeHex(baseHex, delta);
           ctx.fillRect(sx, sy, sw, sh);
-          if (tilePx >= 26 && ch !== null) {
-            ctx.strokeStyle = 'rgba(0,0,0,0.08)';
+
+          // Cast soft shadow from a wall tile immediately north
+          if (getTileChar(tx, ty - 1) === '#') {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
+            ctx.fillRect(sx, sy, sw, Math.max(3, sh * 0.22));
+          }
+
+          // Subtle terrain micro-details when zoomed in
+          if (tilePx >= 24) {
+            if (ch === '~') {
+              const wave = Math.sin(waterPhase + tx * 0.7 + ty * 0.5) * 0.5 + 0.5;
+              ctx.fillStyle = `rgba(186, 230, 253, ${(0.08 + wave * 0.12).toFixed(3)})`;
+              const wy = sy + Math.round(sh * (0.28 + (hval % 3) * 0.2));
+              const wx = sx + Math.round(sw * 0.18 + wave * sw * 0.16);
+              ctx.fillRect(wx, wy, Math.max(4, sw * 0.36), Math.max(1.5, sh * 0.06));
+            } else if (ch === '.' && (hval & 7) === 0) {
+              // Subtle grass tuft
+              const gx = sx + Math.round(((hval >>> 4) % 60 + 20) / 100 * sw);
+              const gy = sy + Math.round(((hval >>> 10) % 55 + 25) / 100 * sh);
+              ctx.fillStyle = 'rgba(20, 48, 22, 0.32)';
+              ctx.fillRect(gx, gy - 3, 1.5, 4);
+              ctx.fillRect(gx + 3, gy - 2, 1.5, 3);
+            } else if (ch === 'c' || ch === 'r') {
+              if ((hval & 3) === 0) {
+                ctx.fillStyle = 'rgba(255,255,255,0.06)';
+                ctx.fillRect(sx + 3, sy + 3, Math.max(3, sw * 0.32), Math.max(2, sh * 0.22));
+              }
+            } else if (ch === 'b' || ch === 'f') {
+              ctx.fillStyle = 'rgba(0,0,0,0.12)';
+              ctx.fillRect(sx, sy + Math.round(sh * 0.5), sw, 1);
+            }
+          }
+
+          if (tilePx >= 28) {
+            ctx.strokeStyle = 'rgba(0,0,0,0.045)';
             ctx.lineWidth = 1;
             ctx.strokeRect(sx + 0.5, sy + 0.5, sw - 1, sh - 1);
           }
@@ -1990,13 +2548,327 @@
         const zw = (z.x_max - z.x_min + 1) * tilePx;
         const zh = (z.y_max - z.y_min + 1) * tilePx;
         ctx.strokeStyle = z.level === 'bank_safe'
-          ? 'rgba(250,204,21,0.55)'
-          : (z.level === 'guarded' ? 'rgba(74,222,128,0.28)' : 'rgba(251,146,60,0.24)');
+          ? 'rgba(250,204,21,0.5)'
+          : (z.level === 'guarded' ? 'rgba(74,222,128,0.24)' : 'rgba(251,146,60,0.22)');
         ctx.lineWidth = 1.5;
         ctx.strokeRect(x1, y1, zw, zh);
       }
 
-      // 2.5 Named Map Areas
+      // 2.2 Desktop hover tile outline (OSRS true-tile feel)
+      if (hoverTile) {
+        const hx = toSX(hoverTile.x);
+        const hy = toSY(hoverTile.y);
+        ctx.save();
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.08)';
+        ctx.fillRect(hx + 1, hy + 1, tilePx - 2, tilePx - 2);
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(hx + 1, hy + 1, tilePx - 2, tilePx - 2);
+        ctx.restore();
+      }
+
+      // 3. Player planned path + destination tile marker
+      if (me && me.path_remaining && me.path_remaining.length > 0) {
+        const mePos = getInterpEntityPos(me, t);
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(toSX(mePos.ex + 0.5), toSY(mePos.ey + 0.72));
+        for (const pt of me.path_remaining) {
+          ctx.lineTo(toSX(pt[0] + 0.5), toSY(pt[1] + 0.65));
+        }
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.48)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Destination tile outline
+        const dest = me.path_remaining[me.path_remaining.length - 1];
+        const dx = toSX(dest[0]);
+        const dy = toSY(dest[1]);
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
+        ctx.lineWidth = 1.8;
+        ctx.strokeRect(dx + 2, dy + 2, tilePx - 4, tilePx - 4);
+        ctx.restore();
+      }
+
+      // 4. Separate ground-flat objects vs Y-sorted upright objects
+      const drawables = [];
+      const objectLabels = [];
+
+      for (const obj of objectsById.values()) {
+        const w = obj.width || 1;
+        const h = obj.height || 1;
+        if (obj.x + w < minTx - 1 || obj.x > maxTx + 1 || obj.y + h < minTy - 1 || obj.y > maxTy + 2) continue;
+
+        const profile = getObjectVisualProfile(obj);
+        if (profile.layer === 'ground') {
+          const sx = toSX(obj.x);
+          const sy = toSY(obj.y);
+          const pw = w * tilePx;
+          const ph = h * tilePx;
+          const cx = sx + pw / 2;
+          const cy = sy + ph / 2;
+
+          ctx.save();
+          if (obj.structure_state === 'site') {
+            ctx.fillStyle = 'rgba(217, 155, 65, 0.22)';
+            ctx.fillRect(sx + 2, sy + 2, pw - 4, ph - 4);
+            ctx.strokeStyle = '#fbbf24';
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([4, 3]);
+            ctx.strokeRect(sx + 2, sy + 2, pw - 4, ph - 4);
+            ctx.setLineDash([]);
+            if (tilePx >= 30) {
+              objectLabels.push({ name: obj.name, x: cx, y: sy - 4 });
+            }
+          } else if (profile.category === 'fishing') {
+            const pulse = (now * 0.0018 + obj.x * 0.7) % 1;
+            ctx.strokeStyle = `rgba(125, 211, 252, ${(1 - pulse) * 0.85})`;
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.ellipse(cx, cy, tilePx * (0.14 + pulse * 0.26), tilePx * (0.08 + pulse * 0.14), 0, 0, Math.PI * 2);
+            ctx.stroke();
+            const pulse2 = (pulse + 0.5) % 1;
+            ctx.strokeStyle = `rgba(224, 242, 254, ${(1 - pulse2) * 0.75})`;
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.ellipse(cx, cy, tilePx * (0.10 + pulse2 * 0.24), tilePx * (0.06 + pulse2 * 0.13), 0, 0, Math.PI * 2);
+            ctx.stroke();
+          } else if (profile.category === 'tree') {
+            // Depleted tree stump
+            drawGroundShadow(cx, cy + tilePx * 0.18, tilePx * 0.26, tilePx * 0.13, 0.26);
+            ctx.fillStyle = '#5c3c22';
+            ctx.beginPath();
+            ctx.ellipse(cx, cy + tilePx * 0.12, tilePx * 0.20, tilePx * 0.12, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#a67c52';
+            ctx.beginPath();
+            ctx.ellipse(cx, cy + tilePx * 0.07, tilePx * 0.16, tilePx * 0.09, 0, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (profile.category === 'ore') {
+            // Depleted mined rock base
+            drawGroundShadow(cx, cy + tilePx * 0.18, tilePx * 0.30, tilePx * 0.15, 0.24);
+            ctx.fillStyle = '#3f454f';
+            ctx.beginPath();
+            ctx.ellipse(cx, cy + tilePx * 0.10, tilePx * 0.26, tilePx * 0.16, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+          ctx.restore();
+          continue;
+        }
+
+        drawables.push({
+          kind: 'object',
+          sortY: obj.y + h - 0.08,
+          tieKey: `0_${obj.id}`,
+          obj,
+          profile,
+        });
+      }
+
+      // 5. Ground loot (drawn above ground layer, below upright characters/trees)
+      for (const loot of groundLoot) {
+        if (loot.x < minTx || loot.x > maxTx || loot.y < minTy || loot.y > maxTy) continue;
+        const cx = toSX(loot.x + 0.5);
+        const footY = toSY(loot.y + 0.72);
+        const bob = Math.sin(now * 0.0045 + loot.x * 2 + loot.y) * 1.6;
+        drawGroundShadow(cx, footY + 1, Math.max(4, tilePx * 0.22), Math.max(2, tilePx * 0.10), 0.30);
+
+        const itemMeta = getItemSpriteMeta(loot.item_id);
+        if (itemMeta) {
+          drawAnchoredSprite(itemMeta, cx, footY, Math.max(14, tilePx * 0.62), Math.max(14, tilePx * 0.68), { bobPx: bob });
+        } else {
+          const r = Math.max(4, tilePx * 0.20);
+          const cy = footY - r - bob;
+          ctx.fillStyle = loot.can_pickup ? '#22d3ee' : '#fbbf24';
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - r);
+          ctx.lineTo(cx + r, cy);
+          ctx.lineTo(cx, cy + r);
+          ctx.lineTo(cx - r, cy);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = '#080b10';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
+        if (loot.quantity > 1 && tilePx >= 28) {
+          ctx.save();
+          ctx.font = '700 9px -apple-system, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = 'rgba(0,0,0,0.85)';
+          ctx.fillText(String(loot.quantity), cx + 7, footY - 1);
+          ctx.fillStyle = '#fef08a';
+          ctx.fillText(String(loot.quantity), cx + 6, footY - 2);
+          ctx.restore();
+        }
+      }
+
+      // 6. Queue all visible entities into unified Y-sort list
+      entityHitBoxes.clear();
+      const entityOverlays = [];
+
+      for (const ent of entitiesById.values()) {
+        const { ex, ey, isMoving } = getInterpEntityPos(ent, t);
+        if (ex < minTx - 1 || ex > maxTx + 1 || ey < minTy - 1 || ey > maxTy + 2) continue;
+        drawables.push({
+          kind: 'entity',
+          sortY: ey + 0.90,
+          tieKey: `1_${ent.id}`,
+          ent,
+          ex,
+          ey,
+          isMoving,
+        });
+      }
+
+      // Painter's algorithm: north -> south
+      drawables.sort((a, b) => (a.sortY - b.sortY) || (a.tieKey < b.tieKey ? -1 : 1));
+
+      // 7. Render all Y-sorted upright objects and entities
+      for (const item of drawables) {
+        if (item.kind === 'object') {
+          const { obj, profile } = item;
+          const w = obj.width || 1;
+          const h = obj.height || 1;
+          const pw = w * tilePx;
+          const ph = h * tilePx;
+          const footX = toSX(obj.x + w / 2);
+          const footY = toSY(obj.y + h - 0.14);
+
+          let alpha = obj.available ? 1 : 0.42;
+          // Auto-fade tall canopy when player stands directly behind it
+          if (profile.canFadeOverPlayer && meScreenX !== null && item.sortY > meSortY) {
+            const canopyTop = footY - profile.heightTiles * tilePx;
+            const canopyHalfW = (profile.maxWidthTiles * tilePx) * 0.52;
+            if (
+              Math.abs(meScreenX - footX) < canopyHalfW &&
+              meScreenY < footY &&
+              meScreenY > canopyTop - tilePx * 0.2
+            ) {
+              alpha *= 0.48;
+            }
+          }
+
+          drawGroundShadow(footX, footY + tilePx * 0.04, profile.shadowRx * tilePx, profile.shadowRy * tilePx, 0.30 * alpha);
+
+          const meta = getObjectSpriteMeta(obj);
+          let topY = footY - tilePx;
+          if (meta) {
+            const box = drawAnchoredSprite(
+              meta,
+              footX,
+              footY,
+              profile.heightTiles * tilePx,
+              profile.maxWidthTiles * tilePx,
+              { alpha }
+            );
+            topY = box.top;
+          } else {
+            const res = drawFallback25DObject(obj, profile, footX, footY, pw, ph, alpha, now);
+            topY = res.top;
+          }
+
+          if (tilePx >= 30 && (obj.kind === 'bank_chest' || obj.kind === 'shrine' || obj.kind === 'shop_counter' || obj.kind === 'notice_board')) {
+            objectLabels.push({ name: obj.name, x: footX, y: topY - 4 });
+          }
+        } else {
+          const { ent, ex, ey, isMoving } = item;
+          const isSelf = ent.id === selfEntityId;
+          const vis = entityVisuals.get(ent.id) || syncEntityVisualState(ent);
+          const seed = (hashString(ent.id) % 1000) * 0.01;
+
+          const footX = toSX(ex + 0.5);
+          const footY = toSY(ey + 0.84);
+
+          // Walking stride bob & slight torso lean, or gathering/combat motion
+          let bobPx = 0;
+          let tiltRad = 0;
+          let breathScaleY = 1;
+          if (isMoving) {
+            const stride = Math.sin(t * Math.PI * 2);
+            bobPx = Math.abs(stride) * Math.min(5.5, tilePx * 0.11);
+            tiltRad = stride * 0.048 * vis.faceSign;
+          } else {
+            const act = String(ent.activity || '').toLowerCase();
+            if (act && act !== 'idle' && act !== 'resting' && act !== 'moving') {
+              const workWave = Math.sin(now * 0.010 + seed);
+              tiltRad = workWave * 0.08 * vis.faceSign;
+              bobPx = Math.max(0, workWave) * Math.min(3, tilePx * 0.06);
+            } else {
+              breathScaleY = 1 + Math.sin(now * 0.0032 + seed) * 0.016;
+            }
+          }
+
+          // Combat swing nudge
+          const swingAge = (now - (vis.lastSwingAt || 0)) / 260;
+          if (swingAge >= 0 && swingAge < 1) {
+            tiltRad += Math.sin(swingAge * Math.PI) * 0.16 * vis.faceSign;
+          }
+
+          // Ground shadow (slightly tightens at peak of stride)
+          const shadowScale = 1 - Math.min(0.16, (bobPx / Math.max(1, tilePx)) * 0.9);
+          const shadowRx = tilePx * (ent.visual_role === 'cow' ? 0.38 : 0.31) * shadowScale;
+          const shadowRy = tilePx * 0.15 * shadowScale;
+          drawGroundShadow(footX, footY + tilePx * 0.03, shadowRx, shadowRy, 0.36);
+
+          // Ground ring for self / outlaw (perspective ellipse on the ground plane!)
+          if (isSelf || ent.is_outlaw) {
+            ctx.save();
+            ctx.strokeStyle = isSelf ? 'rgba(250, 204, 21, 0.9)' : 'rgba(248, 113, 113, 0.9)';
+            ctx.lineWidth = isSelf ? 2.2 : 1.8;
+            ctx.beginPath();
+            ctx.ellipse(footX, footY + tilePx * 0.02, tilePx * 0.37, tilePx * 0.18, 0, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          const meta = getEntitySpriteMeta(ent);
+          let box;
+          if (meta) {
+            const targetH = tilePx * (ent.visual_role === 'cow' ? 1.15 : 1.38);
+            const maxW = tilePx * (ent.visual_role === 'cow' ? 1.35 : 1.22);
+            box = drawAnchoredSprite(meta, footX, footY, targetH, maxW, {
+              flipX: vis.faceSign < 0,
+              tiltRad,
+              bobPx,
+              scaleY: breathScaleY,
+            });
+          } else {
+            box = drawFallback25DEntity(ent, footX, footY, bobPx, tiltRad, vis.faceSign, isSelf);
+          }
+
+          entityHitBoxes.set(ent.id, {
+            left: box.left - 3,
+            top: box.top - 3,
+            right: box.right + 3,
+            bottom: box.bottom + 3,
+            sortY: item.sortY,
+          });
+          entityOverlays.push({ ent, isSelf, footX, footY, headY: box.top, torsoY: box.top + box.height * 0.45 });
+        }
+      }
+
+      // 8. Readable Overlays Pass (above all canopies & sprites)
+      // 8.1 Station labels
+      if (objectLabels.length > 0) {
+        ctx.save();
+        ctx.font = '600 10px -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        for (const lbl of objectLabels) {
+          ctx.fillStyle = 'rgba(0,0,0,0.78)';
+          ctx.fillText(lbl.name, lbl.x + 1, lbl.y + 1);
+          ctx.fillStyle = '#fde68a';
+          ctx.fillText(lbl.name, lbl.x, lbl.y);
+        }
+        ctx.restore();
+      }
+
+      // 8.2 Named Map Areas
       for (const area of namedAreas) {
         const ax = toSX(area.x + 0.5);
         const ay = toSY(area.y + 0.5);
@@ -2005,165 +2877,57 @@
         ctx.font = 'bold 11px ui-sans-serif, system-ui, sans-serif';
         const label = area.name || area.id;
         const tw = ctx.measureText(label).width;
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.68)';
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
         ctx.fillRect(ax - tw / 2 - 5, ay - r + 4, tw + 10, 16);
         ctx.fillStyle = '#bae6fd';
         ctx.fillText(label, ax - tw / 2, ay - r + 16);
         ctx.restore();
       }
 
-      // 3. Player planned path
-      if (me && me.path_remaining && me.path_remaining.length > 0) {
-        ctx.beginPath();
-        const startX = toSX(me.prev_x + (me.x - me.prev_x) * t + 0.5);
-        const startY = toSY(me.prev_y + (me.y - me.prev_y) * t + 0.5);
-        ctx.moveTo(startX, startY);
-        for (const pt of me.path_remaining) {
-          ctx.lineTo(toSX(pt[0] + 0.5), toSY(pt[1] + 0.5));
-        }
-        ctx.strokeStyle = 'rgba(250, 204, 21, 0.55)';
-        ctx.lineWidth = 2;
-        ctx.setLineDash([4, 4]);
-        ctx.stroke();
-        ctx.setLineDash([]);
-      }
+      // 8.3 Entity HP bars, Nameplates, and Speech Bubbles
+      const overlayById = new Map();
+      for (const ov of entityOverlays) {
+        overlayById.set(ov.ent.id, ov);
+        const { ent, isSelf, footX, footY, headY } = ov;
+        const showHp = ent.in_combat || ent.hp < ent.max_hp;
 
-      // 4. World objects
-      for (const obj of objectsById.values()) {
-        const w = obj.width || 1;
-        const h = obj.height || 1;
-        if (obj.x + w < minTx || obj.x > maxTx || obj.y + h < minTy || obj.y > maxTy) continue;
-        const sx = toSX(obj.x);
-        const sy = toSY(obj.y);
-        const pw = w * tilePx;
-        const ph = h * tilePx;
-
-        ctx.save();
-        if (!obj.available) ctx.globalAlpha = 0.38;
-        const spr = getObjectSprite(obj);
-        if (spr) {
-          ctx.imageSmoothingEnabled = false;
-          ctx.drawImage(spr, sx + 1, sy + 1, pw - 2, ph - 2);
-        } else {
-          ctx.fillStyle = obj.color || OBJ_COLORS[obj.kind] || '#64748b';
-          const pad = Math.max(2, tilePx * 0.14);
-          if (obj.kind.includes('tree')) {
-            ctx.beginPath();
-            ctx.arc(sx + pw / 2, sy + ph / 2, Math.min(pw, ph) * 0.38, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-            ctx.lineWidth = 1.5;
-            ctx.stroke();
-          } else {
-            ctx.fillRect(sx + pad, sy + pad, pw - pad * 2, ph - pad * 2);
-            ctx.strokeStyle = obj.structure_state === 'site' ? '#fbbf24' : 'rgba(255,255,255,0.22)';
-            ctx.lineWidth = 1.2;
-            ctx.strokeRect(sx + pad, sy + pad, pw - pad * 2, ph - pad * 2);
-          }
-        }
-        ctx.restore();
-
-        if (tilePx >= 32 && (obj.kind === 'bank_chest' || obj.kind === 'shrine' || obj.kind === 'shop_counter' || obj.kind === 'notice_board' || obj.structure_state === 'site')) {
-          ctx.font = '600 10px -apple-system, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillStyle = 'rgba(0,0,0,0.72)';
-          ctx.fillText(obj.name, sx + pw / 2 + 1, sy - 3);
-          ctx.fillStyle = '#fde68a';
-          ctx.fillText(obj.name, sx + pw / 2, sy - 4);
-        }
-      }
-
-      // 5. Ground loot
-      for (const loot of groundLoot) {
-        if (loot.x < minTx || loot.x > maxTx || loot.y < minTy || loot.y > maxTy) continue;
-        const cx = toSX(loot.x + 0.5);
-        const cy = toSY(loot.y + 0.5);
-        const r = Math.max(4, tilePx * 0.22);
-        ctx.fillStyle = loot.can_pickup ? '#22d3ee' : '#fbbf24';
-        ctx.beginPath();
-        ctx.moveTo(cx, cy - r);
-        ctx.lineTo(cx + r, cy);
-        ctx.lineTo(cx, cy + r);
-        ctx.lineTo(cx - r, cy);
-        ctx.closePath();
-        ctx.fill();
-        ctx.strokeStyle = '#080b10';
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-      }
-
-      // 6. Entities
-      for (const ent of entitiesById.values()) {
-        const ex = ent.prev_x + (ent.x - ent.prev_x) * t;
-        const ey = ent.prev_y + (ent.y - ent.prev_y) * t;
-        if (ex < minTx - 1 || ex > maxTx + 1 || ey < minTy - 1 || ey > maxTy + 1) continue;
-
-        const cx = toSX(ex + 0.5);
-        const cy = toSY(ey + 0.5);
-        const isSelf = ent.id === selfEntityId;
-        const r = Math.max(6, tilePx * 0.34);
-
-        const spr = getEntitySprite(ent);
-        if (spr) {
-          ctx.imageSmoothingEnabled = false;
-          ctx.drawImage(spr, cx - r * 1.15, cy - r * 1.15, r * 2.3, r * 2.3);
-        } else {
-          ctx.fillStyle = ent.color || ROLE_COLORS[ent.visual_role] || '#60a5fa';
-          ctx.beginPath();
-          ctx.arc(cx, cy, r, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        // Self ring / Outlaw ring / Combat ring
-        if (isSelf) {
-          ctx.strokeStyle = '#facc15';
-          ctx.lineWidth = 2.4;
-          ctx.beginPath();
-          ctx.arc(cx, cy, r + 2.5, 0, Math.PI * 2);
-          ctx.stroke();
-        } else if (ent.is_outlaw) {
-          ctx.strokeStyle = '#f87171';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(cx, cy, r + 2, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-
-        // HP bar when damaged or in combat
-        if (ent.in_combat || ent.hp < ent.max_hp) {
-          const bw = Math.max(24, tilePx * 0.72);
-          const bh = 4;
-          const bx = cx - bw / 2;
-          const by = cy - r - 8;
+        if (showHp) {
+          const bw = Math.max(26, tilePx * 0.76);
+          const bh = 4.5;
+          const bx = footX - bw / 2;
+          const by = headY - 9;
           const pct = Math.max(0, Math.min(1, ent.hp / Math.max(1, ent.max_hp)));
-          ctx.fillStyle = 'rgba(0,0,0,0.75)';
+          ctx.fillStyle = 'rgba(0,0,0,0.82)';
           ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
-          ctx.fillStyle = pct > 0.5 ? '#4ade80' : (pct > 0.25 ? '#fbbf24' : '#f87171');
+          ctx.fillStyle = '#991b1b';
+          ctx.fillRect(bx, by, bw, bh);
+          ctx.fillStyle = pct > 0.5 ? '#22c55e' : (pct > 0.25 ? '#fbbf24' : '#ef4444');
           ctx.fillRect(bx, by, bw * pct, bh);
         }
 
-        // Nameplate
         if (tilePx >= 24) {
+          ctx.save();
           ctx.font = isSelf ? '700 11px -apple-system, sans-serif' : '600 10.5px -apple-system, sans-serif';
           ctx.textAlign = 'center';
-          const labelY = cy + r + 12;
-          ctx.fillStyle = 'rgba(0,0,0,0.78)';
-          ctx.fillText(ent.name, cx + 1, labelY + 1);
-          ctx.fillStyle = isSelf ? '#fde68a' : '#e8edf4';
-          ctx.fillText(ent.name, cx, labelY);
+          const labelY = footY + Math.max(11, tilePx * 0.30);
+          ctx.fillStyle = 'rgba(0,0,0,0.84)';
+          ctx.fillText(ent.name, footX + 1, labelY + 1);
+          ctx.fillStyle = isSelf ? '#fde68a' : (ent.is_outlaw ? '#fca5a5' : '#e8edf4');
+          ctx.fillText(ent.name, footX, labelY);
+          ctx.restore();
         }
 
-        // Speech bubble
         const bubble = speechBubbles.get(ent.id);
         if (bubble) {
           if (now > bubble.expiresAt) {
             speechBubbles.delete(ent.id);
           } else {
+            ctx.save();
             const text = bubble.text.length > 44 ? bubble.text.slice(0, 43) + '…' : bubble.text;
             ctx.font = '600 11px -apple-system, sans-serif';
             const tw = ctx.measureText(text).width + 12;
-            const bx = cx - tw / 2;
-            const by = cy - r - 30;
+            const bx = footX - tw / 2;
+            const by = headY - (showHp ? 34 : 26);
             ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
             ctx.strokeStyle = '#d9a441';
             ctx.lineWidth = 1;
@@ -2173,39 +2937,41 @@
             ctx.stroke();
             ctx.fillStyle = '#fef08a';
             ctx.textAlign = 'center';
-            ctx.fillText(text, cx, by + 13.5);
+            ctx.fillText(text, footX, by + 13.5);
+            ctx.restore();
           }
         }
       }
 
-      // 7. Tap ripples
+      // 8.4 OSRS Yellow / Red Click Crosses
       for (let i = tapRipples.length - 1; i >= 0; i--) {
         const rp = tapRipples[i];
         const age = (now - rp.createdAt) / 420;
         if (age >= 1) { tapRipples.splice(i, 1); continue; }
-        ctx.strokeStyle = `rgba(250, 204, 21, ${(1 - age) * 0.8})`;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(toSX(rp.x), toSY(rp.y), 4 + age * (tilePx * 0.48), 0, Math.PI * 2);
-        ctx.stroke();
+        drawOsrsClickCross(toSX(rp.x), toSY(rp.y), age, rp.kind || 'walk');
       }
 
-      // 7.5 Combat hitsplats (OSRS-style red damage / blue 0-miss)
+      // 8.5 Combat hitsplats (OSRS-style red damage / blue 0-miss)
       for (let i = hitsplats.length - 1; i >= 0; i--) {
         const hs = hitsplats[i];
         const age = (now - hs.createdAt) / 1400;
         if (age >= 1) { hitsplats.splice(i, 1); continue; }
+        const ov = hs.targetId ? overlayById.get(hs.targetId) : null;
         const target = hs.targetId ? entitiesById.get(hs.targetId) : null;
-        const gx = target ? (target.prev_x + (target.x - target.prev_x) * t) : hs.x;
-        const gy = target ? (target.prev_y + (target.y - target.prev_y) * t) : hs.y;
-        const sx = toSX(gx + 0.5) + hs.ox;
-        const sy = toSY(gy + 0.5) + hs.oy - age * 18;
+        let sx, sy;
+        if (ov) {
+          sx = ov.footX + hs.ox;
+          sy = ov.torsoY + hs.oy - age * 18;
+        } else {
+          const pos = target ? getInterpEntityPos(target, t) : { ex: hs.x, ey: hs.y };
+          sx = toSX(pos.ex + 0.5) + hs.ox;
+          sy = toSY(pos.ey + 0.45) + hs.oy - age * 18;
+        }
         const alpha = age > 0.7 ? Math.max(0, 1 - (age - 0.7) / 0.3) : 1;
         const isHit = hs.damage > 0;
         const rad = Math.max(10, Math.min(14, tilePx * 0.34));
         ctx.save();
         ctx.globalAlpha = alpha;
-        // Classic starburst/splat diamond-octagon silhouette
         ctx.beginPath();
         const spikes = 8;
         for (let s = 0; s < spikes * 2; s++) {
@@ -2230,7 +2996,7 @@
         ctx.restore();
       }
 
-      // 8. Day/night ambient tint
+      // 9. Day/night ambient tint
       if (worldTime) {
         if (worldTime.phase === 'night') {
           ctx.fillStyle = 'rgba(8, 15, 35, 0.34)';
